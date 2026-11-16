@@ -633,7 +633,7 @@
   <revision>
     <username>root@192.168.1.50</username>
     <description>/api/unbound/settings/setHostOverride/43f8b416-3a01-47ec-a132-74599d8962da made changes</description>
-    <time>1787516984.50</time>
+    <time>1794245644.33</time>
   </revision>
   <OPNsense>
     <wireguard>
@@ -1111,7 +1111,7 @@
       <queues/>
       <rules/>
     </TrafficShaper>
-    <unboundplus version="1.0.15" persisted_at="1787516984.50" description="Unbound configuration">
+    <unboundplus version="1.0.15" persisted_at="1794245644.33" description="Unbound configuration">
       <general>
         <enabled>1</enabled>
         <port>53</port>
@@ -1360,10 +1360,10 @@
           <mxprio/>
           <mx/>
           <ttl/>
-          <server>10.69.69.139</server>
+          <server>10.69.69.40</server>
           <txtdata/>
           <addptr>1</addptr>
-          <description>fleet host (3800xt)</description>
+          <description>3800xt VM</description>
         </host>
         <host uuid="10a66380-e3e7-48c9-9749-67337a418c11">
           <enabled>1</enabled>
@@ -1373,10 +1373,10 @@
           <mxprio/>
           <mx/>
           <ttl/>
-          <server>10.69.69.116</server>
+          <server>10.69.69.41</server>
           <txtdata/>
           <addptr>1</addptr>
-          <description>fleet host (fx8200)</description>
+          <description>fx8200 VM</description>
         </host>
         <host uuid="bd4c5db4-1d6a-44e8-8a23-83a8de29fc6f">
           <enabled>1</enabled>
@@ -1451,10 +1451,10 @@
           <mxprio/>
           <mx/>
           <ttl/>
-          <server>10.69.69.133</server>
+          <server>10.69.69.50</server>
           <txtdata/>
           <addptr>1</addptr>
-          <description>ops dashboard, home LAN</description>
+          <description>service VM</description>
         </host>
       </hosts>
       <aliases/>
