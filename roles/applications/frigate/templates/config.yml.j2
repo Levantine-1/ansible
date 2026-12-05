@@ -162,9 +162,10 @@ cameras:
       # detect.enabled note above) -- there are no motion events to retain
       # separately, so continuous is the only retention that means anything.
       #
-      # See frigate_retain_days in install.yml for how this number is derived
-      # and why it MUST be checked against the hypervisor's filesystem rather
-      # than the guest's.
+      # Deliberately far longer than the disk can hold: rotation is by disk
+      # space (Frigate deletes the oldest footage when <1h of space is left),
+      # not by age, so a long outage can't make startup delete everything.
+      # See frigate_retain_days / frigate_ballast_gib in install.yml.
       continuous:
         days: {{ frigate_retain_days }}
       motion:

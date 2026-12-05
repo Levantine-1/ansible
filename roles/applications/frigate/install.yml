@@ -48,10 +48,41 @@
     # /media/frigate/recordings held 10 day-directories with nothing ever
     # deleted while both host and guest fell a flat -7.95 GB/hour.
     #
-    # 8 days at ~178GB/day is ~1424GB, which leaves real headroom. Re-derive
-    # this from measured GB/day whenever a camera is added or its bitrate
-    # changes; do not assume the old figure still holds.
-    frigate_retain_days: 8
+    # 8 days at ~178GB/day was ~1424GB.
+    #
+    # 2026-12-05: retention is now by DISK SPACE, not age. Age-based
+    # retention counts back from *now*, so when fx8200 came back after 19
+    # days off (11-16 -> 12-05) Frigate's startup cleanup deleted every
+    # recording on the disk (~1.5TB), and the catch-up fstrim punched it out
+    # of the host image 30 minutes later -- unrecoverable. What we want is a
+    # ring buffer: always keep the newest footage the disk can hold, however
+    # long the system was off.
+    #
+    # Frigate already has that: its StorageMaintainer (frigate/storage.py,
+    # checked in 0.17.2) runs every 5 min and, when free space drops below
+    # one hour of recording, deletes the oldest segments until an hour is
+    # free. So age retention is set far beyond what the disk can hold and
+    # never fires; the disk-space cleanup does all the rotation.
+    #
+    # That makes the host-vs-guest rule above load-bearing: the guest will
+    # now actually run to "full", so "full" must arrive in the guest before
+    # it does on the host. Frigate measures shutil.disk_usage().free, which
+    # is space available to NON-root (ext4's 5% reserve already excluded):
+    # ~1772 GiB, still more than the host can back (~1740 GiB = the image's
+    # share of /mnt/nvr-hdd, non-root view). frigate_ballast_gib closes the
+    # gap -- see the ballast task below. Usable ~1585 GiB = ~9.5 days at
+    # ~166 GiB/day.
+    frigate_retain_days: 365
+    # Steady state on the host (measured 2026-12-05, GiB): the image holds
+    # the guest's footage minus the ballast (never written), plus ~31 of
+    # guest ext4 metadata, plus up to an hour (~7) of deleted-not-yet-
+    # trimmed footage:
+    #   image     ~= (1772 - 7) - ballast + 31 + 7 = 1803 - ballast
+    #   host free ~= 1740 - image                   = ballast - 63
+    # 180 leaves ~117 GiB (~6%) free on /mnt/nvr-hdd: clear of
+    # NVRHostDiskCritical's 4% floor, which therefore still means "broken".
+    # Re-derive if a disk, the host volume or ext4's reserve changes.
+    frigate_ballast_gib: 180
     frigate_media_path: /media/frigate
     frigate_config_path: /opt/frigate/config
 
@@ -144,6 +175,20 @@
       changed_when: false
       failed_when: footage_disk.stdout | trim not in frigate_media_source.stdout
 
+    - name: Reserve ballast so the guest fills before the host does
+      # fallocate on ext4 only records unwritten extents: no data is written,
+      # so the sparse image on fx8200 does not grow, but the guest (and so
+      # Frigate's free-space check) sees the space as used. That is exactly
+      # the gap between the guest's and the host's capacity -- see
+      # frigate_ballast_gib. Outside recordings/ so Frigate never touches it.
+      # Deleting it re-opens the host-overflow risk; resize by changing the
+      # var and removing the file, then re-run.
+      command: >-
+        fallocate -l {{ frigate_ballast_gib }}G
+        {{ frigate_media_path }}/RESERVED-ballast-do-not-delete
+      args:
+        creates: "{{ frigate_media_path }}/RESERVED-ballast-do-not-delete"
+
     # --- reclaiming deleted footage on the hypervisor ------------------
     # The footage disk is a sparse RAW image on fx8200. Deleting a recording
     # inside this VM only frees the block here; the host image keeps it
@@ -166,18 +211,22 @@
         state: directory
         mode: "0755"
 
-    - name: Trim the footage disk daily rather than weekly
+    # Hourly since 2026-12-05: with disk-space rotation the guest runs full
+    # permanently, so every hour of untrimmed deletes is an hour of footage
+    # the host still holds on top of a full guest. ext4 only re-trims block
+    # groups freed since the last pass, so an hourly run is cheap.
+    - name: Trim the footage disk hourly rather than weekly
       copy:
         dest: /etc/systemd/system/fstrim.timer.d/override.conf
         mode: "0644"
         # The empty OnCalendar= is required: it clears the vendor weekly
-        # schedule. Without it systemd ADDS daily to the existing weekly
+        # schedule. Without it systemd ADDS hourly to the existing weekly
         # rather than replacing it.
         content: |
           # Managed by ansible (roles/applications/frigate). See install.yml.
           [Timer]
           OnCalendar=
-          OnCalendar=daily
+          OnCalendar=hourly
       register: frigate_fstrim_override
 
     - name: Reload systemd so the fstrim schedule change is picked up
@@ -185,7 +234,7 @@
         daemon_reload: yes
       when: frigate_fstrim_override.changed
 
-    - name: Enable the (now daily) fstrim timer
+    - name: Enable the (now hourly) fstrim timer
       systemd:
         name: fstrim.timer
         enabled: yes

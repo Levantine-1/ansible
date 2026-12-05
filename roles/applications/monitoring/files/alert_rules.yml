@@ -43,7 +43,7 @@ groups:
       # state, not a fault.
       #
       # /mnt/nvr-hdd is the hypervisor filesystem holding that VM's disk
-      # image. It sits at ~8% free in normal operation and cannot be expected
+      # image. It sits at ~6% free in normal operation and cannot be expected
       # to recover: the image is sparse and never shrinks while the VM disk
       # is discard=ignore, so committed space is not reclaimable in place.
       # Left in this rule it fired continuously (2026-09-01) at a severity
@@ -61,18 +61,20 @@ groups:
         annotations:
           summary: "{{ $labels.instance }} filesystem {{ $labels.mountpoint }} below 10% free space"
 
-      # The NVR disk gets its own, much lower threshold. Frigate's own
-      # emergency cleanup keeps roughly an hour of space free, so crossing
-      # below 2% means retention has actually stopped working rather than
-      # that the disk is doing its job. Worth alerting on precisely because
-      # silent retention failure is invisible otherwise.
+      # The NVR disk gets its own, absolute threshold. Since 2026-12-05
+      # rotation is by disk space (roles/applications/frigate/install.yml):
+      # Frigate deliberately runs the disk to ~1h of recording free (~7GiB,
+      # ~0.4%) and deletes the oldest footage from there, so it hovers
+      # between roughly 6 and 15GiB free. Under 2GiB for 15 minutes means
+      # that cleanup has stopped keeping up. (Was "< 2%" under age-based
+      # retention, which would now fire permanently.)
       - alert: NVRRetentionFailing
-        expr: (node_filesystem_avail_bytes{mountpoint="/media/frigate"} / node_filesystem_size_bytes{mountpoint="/media/frigate"}) * 100 < 2
-        for: 30m
+        expr: node_filesystem_avail_bytes{mountpoint="/media/frigate"} < 2 * 1024 * 1024 * 1024
+        for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.instance }} NVR disk below 2% free -- Frigate retention is not keeping up"
+          summary: "{{ $labels.instance }} NVR disk below 2GiB free -- Frigate's oldest-first cleanup is not keeping up"
 
       # The two rules above both watch the GUEST. Neither can see the
       # constraint that actually bites first: the hypervisor filesystem
@@ -105,13 +107,15 @@ groups:
             The hypervisor filesystem backing the Frigate VM is trending toward
             exhaustion. In steady state this should be flat, because Frigate
             deletes as much as it writes. A sustained decline means retention is
-            not keeping up: check retain_days x measured GB/day against THIS
-            filesystem, not the guest's. Adding a camera without re-deriving
-            that number is what caused the 2026-09-01 incident.
+            not keeping up: check the Frigate VM's hourly fstrim and the
+            ballast (frigate_ballast_gib) against THIS filesystem, not the
+            guest's. A short dip during the very first fill (~9 days after
+            the disk was empty) is expected and settles by itself.
 
-      # Absolute floor, deliberately set BELOW the ~8% steady state so it
-      # means "actually out of room" rather than "normal". Kept as a backstop
-      # in case the disk fills faster than the 6h trend window can react to.
+      # Absolute floor, deliberately set BELOW the steady state (~6% since
+      # 2026-12-05, set by frigate_ballast_gib) so it means "actually out of
+      # room" rather than "normal". Kept as a backstop in case the disk fills
+      # faster than the 6h trend window can react to.
       - alert: NVRHostDiskCritical
         expr: (node_filesystem_avail_bytes{mountpoint="/mnt/nvr-hdd"} / node_filesystem_size_bytes{mountpoint="/mnt/nvr-hdd"}) * 100 < 4
         for: 15m
@@ -122,8 +126,9 @@ groups:
           description: >-
             At this point QEMU may be unable to extend the VM's sparse disk
             image, which surfaces inside the guest as I/O errors rather than as
-            a disk-full condition Frigate can handle. Reduce frigate_retain_days
-            immediately.
+            a disk-full condition Frigate can handle. Grow the guest-side
+            ballast (frigate_ballast_gib in roles/applications/frigate) and
+            check the hourly fstrim is running in the Frigate VM.
 
       # See InstanceDown's comment above -- same revert, same reason.
       - alert: ProbeFailed
