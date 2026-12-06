@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 CONFIG_PATH = os.environ.get("FLEET_RECOVERY_CONFIG", "/etc/fleet-recovery/config.json")
 DISABLED_FLAG = "/etc/fleet-recovery/disabled"
 LOOP_SECONDS = 30
+# A Vault-dependent unit is re-run at most this often (see phase_vault).
+VAULT_RERUN_COOLDOWN = 6 * 3600
 
 OK, PROGRESS, WAIT, PROBLEM, VAULT_SEALED = "ok", "progress", "wait", "problem", "vault_sealed"
 
@@ -555,13 +557,49 @@ class Recovery:
             return PROBLEM
         if body.get("sealed"):
             return VAULT_SEALED
+        # Each unit is re-run at most once per VAULT_RERUN_COOLDOWN, tracked in
+        # a file that outlives a run (the run state is wiped at the end, and
+        # the timer starts a new run every 15 min). A job that fails again
+        # after Vault is back is failing for its own reasons, and re-running
+        # it every 30s loops forever: 2026-12-06, the GitHub PAT was expired,
+        # so vault-secrets-backup failed at `git push` and was re-run ~120
+        # times in an hour, each run leaving another unpushed commit.
+        # Report it instead; it doesn't stop the fleet counting as healthy.
+        reruns = self._load_reruns()
+        now = self.ops.now()
         for unit in self.cfg.get("vault_dependent_units", []):
             ok, out = self.ops.local(["systemctl", "is-failed", unit])
-            if out.strip() == "failed":
-                self.act(f"re-run {unit} (failed while Vault was unavailable)",
-                         lambda unit=unit: self.ops.local(
-                             ["sh", "-c", f"systemctl reset-failed {unit} && systemctl start --no-block {unit}"]))
+            if out.strip() != "failed":
+                continue
+            if now - reruns.get(unit, 0) < VAULT_RERUN_COOLDOWN:
+                self.note(f"{unit} failed again after it was re-run with Vault up, so it's failing "
+                          f"for another reason; not retrying for "
+                          f"{VAULT_RERUN_COOLDOWN // 3600}h. Check `journalctl -u {unit}`.")
+                continue
+            self.act(f"re-run {unit} (failed while Vault was unavailable)",
+                     lambda unit=unit: self.ops.local(
+                         ["sh", "-c", f"systemctl reset-failed {unit} && systemctl start --no-block {unit}"]))
+            if not self.dry_run:
+                reruns[unit] = now
+                self._save_reruns(reruns)
         return OK
+
+    def _reruns_path(self):
+        return os.path.join(os.path.dirname(self.state_path), "vault-unit-reruns.json")
+
+    def _load_reruns(self):
+        try:
+            with open(self._reruns_path()) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _save_reruns(self, reruns):
+        try:
+            with open(self._reruns_path(), "w") as f:
+                json.dump(reruns, f)
+        except OSError:
+            pass
 
     # ---- phase 6 ---------------------------------------------------------
     def sweep(self):

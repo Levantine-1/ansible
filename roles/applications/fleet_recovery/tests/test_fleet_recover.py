@@ -64,6 +64,7 @@ class FakeFleet:
         self.dns = True
         self.lan_ip = "10.69.69.50"
         self.failed_units = set()
+        self.sticky_units = set()  # fail again even after a re-run
         self.commands = []
         self.tickets = {}
         self.articles = []
@@ -135,7 +136,9 @@ class FakeFleet:
         if argv[0] == "ip":
             return True, f"2: eth0    inet {self.lan_ip}/24 brd 10.69.69.255 scope global"
         if argv[0] == "sh" and "reset-failed" in argv[2]:
-            self.failed_units.discard(argv[2].split()[2])
+            unit = argv[2].split()[2]
+            if unit not in self.sticky_units:
+                self.failed_units.discard(unit)
             return True, ""
         return True, ""
 
@@ -389,6 +392,31 @@ class Runs(unittest.TestCase):
         self.assertEqual(rec.run(), 0)
         self.assertEqual(len(f.tickets), 1)
         self.assertIn("Recovery started", f.articles)
+
+    def test_vault_unit_failing_for_its_own_reasons_is_not_looped(self):
+        # 2026-12-06: vault-secrets-backup failed at `git push` (expired PAT)
+        # and was re-run every 30s for an hour. A unit that fails again with
+        # Vault up gets one re-run per cooldown, across runs, not per loop.
+        f = FakeFleet()
+        f.nginx = "failed"  # keeps the run looping for a while
+        f.failed_units.add("vault-secrets-backup.service")
+        f.sticky_units.add("vault-secrets-backup.service")
+        rec, d = make(f)
+        self.assertEqual(rec.run(), 0)
+        reruns = lambda: sum("reset-failed" in c for c in f.actions())
+        self.assertEqual(reruns(), 1)
+
+        # The timer's next run (fresh state) within the cooldown: no re-run.
+        f.t += 15 * 60
+        rec2 = fr.Recovery(rec.cfg, f, os.path.join(d, "state.json"), log=lambda m: None)
+        self.assertEqual(rec2.run(), 0)
+        self.assertEqual(reruns(), 1)
+
+        # After the cooldown it gets one more try.
+        f.t += fr.VAULT_RERUN_COOLDOWN
+        rec3 = fr.Recovery(rec.cfg, f, os.path.join(d, "state.json"), log=lambda m: None)
+        self.assertEqual(rec3.run(), 0)
+        self.assertEqual(reruns(), 2)
 
 
 if __name__ == "__main__":
