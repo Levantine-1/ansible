@@ -35,14 +35,24 @@
     - name: Start nginx-proxy container
       docker_container:
         name: nginx-proxy
-        image: jwilder/nginx-proxy
+        image: jwilder/nginx-proxy:latest
         state: started
         detach: yes
+        # Kept identical to configure-jwilder-nginx-proxy-container.yml, which
+        # owns this container's config (443 + the wildcard certs). This copy
+        # once had port 80 only, and because docker_container reconciles by
+        # default, running it recreated nginx-proxy without HTTPS (2026-12-12).
+        # `ignore` below means it now only ever starts the existing container;
+        # the full spec here matters only if it has to create one from scratch.
         volumes:
           - /var/run/docker.sock:/tmp/docker.sock:ro
+          - /opt/nginx-certs:/etc/nginx/certs:ro
         ports:
           - "80:80"
+          - "443:443"
         restart_policy: unless-stopped
+        comparisons:
+          '*': ignore
       when:
         - container_action in ['start', 'restart']
         - "'nginx-proxy' in container_names"
