@@ -3,9 +3,14 @@
   hosts: VMWareDockerHosts
   become: true
 
+  # Defaults matter: Semaphore applies a template's survey defaults only to
+  # tasks started from the UI. Its "Nightly container restart" schedule
+  # passes no vars at all, so without these every scheduled run died on
+  # "'container_names_string' is undefined" (failing nightly since Nov 2026).
+  # The default is every container this host knows about, nginx-proxy first.
   vars:
-    container_names: "{{ container_names_string.split(',') }}"
-    container_action: "{{ container_action_string }}"
+    container_names: "{{ (container_names_string | default((['nginx-proxy'] + (supported_containers | list)) | join(','))).split(',') }}"
+    container_action: "{{ container_action_string | default('restart') }}"
 
   tasks:
     - name: Validate Supported Containers
@@ -48,6 +53,14 @@
         state: started
         env: "{{ supported_containers[item].env_vars | default([]) }}"
         restart_policy: unless-stopped
+        # Start the container as it is; never reconcile its config. Containers
+        # with `vault_secrets` (livecam, thisper) get secrets merged into their
+        # env at deploy time (deployDockerImage.yml), which this playbook
+        # doesn't have -- so comparing env would make docker_container
+        # recreate them without their secrets (or fail: no image given here).
+        # Changing a container's config is the deploy playbook's job.
+        comparisons:
+          '*': ignore
       loop: "{{ container_names }}"
       when:
         - container_action in ['start', 'restart']

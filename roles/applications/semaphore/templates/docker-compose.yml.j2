@@ -1,6 +1,19 @@
 services:
   semaphore:
-    image: semaphoreui/semaphore:latest
+    # Pinned, with hvac added. Unpinned `latest` is what broke every deploy
+    # (Nov-Dec 2026): from v2.19.x Semaphore runs playbooks with its own
+    # bundled ansible venv (/opt/semaphore/apps/ansible/<ver>/venv), which
+    # has no hvac, so every `hashi_vault` lookup failed to load. The host's
+    # python3-hvac and the repo's requirements.txt never reach that venv.
+    # The venv ships inside the image, owned by the image's own user, so
+    # installing into it at build time is enough. To upgrade: bump the tag,
+    # rerun install.yml, and run any Deploy Container task to confirm.
+    image: levantine/semaphore:v2.19.17-hvac
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM semaphoreui/semaphore:v2.19.17
+        RUN for venv in /opt/semaphore/apps/ansible/*/venv; do "$$venv/bin/pip" install --no-cache-dir hvac; done
     container_name: semaphore
     restart: unless-stopped
     # network_mode: host, not a port mapping -- Semaphore's ansible-playbook

@@ -28,8 +28,10 @@
         mode: "0640"
       register: compose_file
 
-    - name: Pull latest Semaphore image
-      command: docker compose pull
+    # Built, not pulled: the image is the pinned upstream release plus hvac
+    # (see the compose template for why). --pull refreshes the pinned base.
+    - name: Build Semaphore image (pinned upstream + hvac)
+      command: docker compose build --pull
       args:
         chdir: /opt/semaphore
 
