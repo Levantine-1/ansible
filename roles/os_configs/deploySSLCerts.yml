@@ -78,6 +78,19 @@
         proxy_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
+    # all.yml runs this play before installDocker.yml and
+    # configure-jwilder-nginx-proxy-container.yml, so on a freshly built
+    # docker host (first hit bootstrapping dockerhost2, 2026-12) neither the
+    # directory nor nginx-proxy exists yet. Create the directory here; the
+    # reload below only runs once nginx-proxy is actually up.
+    - name: Create the nginx-proxy certs directory
+      file:
+        path: /opt/nginx-certs
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Deploy the wildcard certificate for nginx-proxy
       # Same files and names as configure-jwilder-nginx-proxy-container.yml.
       copy:
@@ -99,11 +112,18 @@
     # shut nginx down: tried 2026-10-25 and every dockerhost1 site went down
     # until the container was restarted. `nginx -s reload` swaps the cert in
     # without dropping live connections (verified the same day).
+    - name: Check whether nginx-proxy is running
+      command: docker ps -q --filter name=^nginx-proxy$
+      register: nginx_proxy_running
+      changed_when: false
+      failed_when: false   # docker itself may not be installed yet on a fresh host
+      when: proxy_certs.changed
+
     - name: Check the nginx-proxy config before reloading
       command: docker exec nginx-proxy nginx -t
       changed_when: false
-      when: proxy_certs.changed
+      when: proxy_certs.changed and (nginx_proxy_running.stdout | default('')) | length > 0
 
     - name: Reload nginx-proxy to serve the new certificate
       command: docker exec nginx-proxy nginx -s reload
-      when: proxy_certs.changed
+      when: proxy_certs.changed and (nginx_proxy_running.stdout | default('')) | length > 0
