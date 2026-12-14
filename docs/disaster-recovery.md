@@ -36,7 +36,7 @@ deliberately testing that the IaC still works).
 | `pi-hole` | Lower stakes than the other two, but still deliberately excluded — no reason to churn it in a "just rebuild the broken stuff" pass. |
 | `service` | Runs this rebuild — can't destroy itself mid-orchestration. Also hosts Semaphore, monitoring, the local Docker registry, and (as of 2026-08-22) the fleet's apt/Docker-Hub package cache (`roles/applications/apt_cache_mirror/`) — living here means the cache survives every soft-DR rebuild automatically, no separate exclusion-list entry needed. |
 
-**Non-critical tier — fair game:** `dockerhost1`, `pxdbc1`, `pxdbc2`,
+**Non-critical tier — fair game:** `dockerhost1`, `dockerhost2`, `pxdbc1`, `pxdbc2`,
 `pxdbc3`, `proxysql`, `kube-c-00`, `theia`, `vmwarebastion`,
 `incident-agent`.
 
@@ -181,7 +181,11 @@ lines across, since nothing does it automatically.
 - `kubectl get pods`: DataGateway pods `Running`/`Ready`.
 - GitHub: all 9 runners `online` (Actions API, or the repo's Settings →
   Actions → Runners page).
-- `docker ps` on `dockerhost1`: all 9 app containers `Up`.
+- `docker ps` on the docker hosts (one per hypervisor, see `docker_host` in
+  `group_vars/DockerHosts`): `dockerhost1` runs livecam + nginx-proxy,
+  `dockerhost2` the other 8 apps + nginx-proxy, all `Up`. The edge routing
+  on `vmwarebastion` (`/etc/nginx/conf.d/00-docker-upstreams.conf`) maps
+  each hostname to its host.
 - Prometheus `probe_success` (`http://service.internal.levantine.io/prometheus`):
   all blackbox HTTP targets green.
 - `POST /generateToken` against DataGateway's NodePort returns `200`.
@@ -414,7 +418,7 @@ survive that:
 
 | Comes back by itself | Needs a human |
 |---|---|
-| OPNsense, pi-hole, dockerhost1 + all app containers, incident-agent, vmwarebastion, theia, frigate, proxysql, k8s control plane, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design) · **Percona/Galera** (all 3 nodes refuse to start) · DataGateway (crash-loops until Percona is up) · `service`'s home-LAN IP (see step 5) |
+| OPNsense, pi-hole, dockerhost1 + dockerhost2 and all app containers, incident-agent, vmwarebastion, theia, frigate, proxysql, k8s control plane, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design) · **Percona/Galera** (all 3 nodes refuse to start) · DataGateway (crash-loops until Percona is up) · `service`'s home-LAN IP (see step 5) |
 
 ### Steps
 
