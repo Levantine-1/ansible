@@ -89,11 +89,12 @@ check("frigate probe failure has a rule", rule is not None and rule["action"] ==
 rule = config.match_restart_rule("ProbeFailed", "dockerhost1", "livecam")
 check("livecam probe failure has a rule", rule is not None, str(rule))
 
-rule = config.match_restart_rule("ProbeFailed", "dockerhost1", "processmining")
+# The demo apps moved to dockerhost2 (one docker host per hypervisor, 2026-12).
+rule = config.match_restart_rule("ProbeFailed", "dockerhost2", "processmining")
 check("service-parameterised rule substitutes the container name",
       rule is not None and rule["target"] == "processmining", str(rule))
 
-rule = config.match_restart_rule("ProbeFailed", "dockerhost1", None)
+rule = config.match_restart_rule("ProbeFailed", "dockerhost2", None)
 check("service-parameterised rule refuses when service is unknown", rule is None, str(rule))
 
 rule = config.match_restart_rule("HighCPUUsage", "dockerhost1", None)
