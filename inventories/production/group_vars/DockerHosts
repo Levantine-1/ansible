@@ -1,9 +1,16 @@
+# Containers on the docker hosts. `docker_host` says which host runs each
+# one (one docker host per hypervisor: dockerhost1 on the 3800XT,
+# dockerhost2 on the FX8200). It drives deploys (deployDockerImage.yml),
+# the nightly restart (manageDockerContainerState.yml) and the edge
+# routing on vmwarebastion (nginx_reverse_proxy). nginx-proxy has none:
+# every docker host runs its own.
 supported_containers:
   nginx-proxy:
     env_vars:
       foo: bar
 
   portfolio:
+    docker_host: dockerhost2
     env_vars:
       # www. included: DNS has always pointed it at the bastion, but without
       # it here nginx-proxy had no vhost for it and answered 503 (found
@@ -11,6 +18,7 @@ supported_containers:
       VIRTUAL_HOST: levantine.io,www.levantine.io
 
   thisper:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: thisper.levantine.io
       DATA_GATEWAY_URL: http://kube-c-00.internal.levantine.io:30080
@@ -23,6 +31,7 @@ supported_containers:
           DATA_GATEWAY_API_KEY: api_key
 
   livecam:
+    docker_host: dockerhost1
     env_vars:
       # Two hostnames: the public one relays via the AWS bastion, the -lan
       # one resolves to this host directly so home traffic never leaves the
@@ -85,25 +94,31 @@ supported_containers:
       - /opt/livecam/data:/app/data
 
   processmining:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: processmining.levantine.io
 
   pet-care:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: pet-care.levantine.io
 
   dental-care:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: dental-care.levantine.io
 
   education-platform:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: education-platform.levantine.io
 
   real-estate:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: real-estate.levantine.io
 
   booking-movie-ticket:
+    docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: booking-movie-ticket.levantine.io

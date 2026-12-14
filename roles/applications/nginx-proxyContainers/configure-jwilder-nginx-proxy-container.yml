@@ -1,6 +1,6 @@
 ---
 - name: Pull and run nginx-proxy container
-  hosts: VMWareDockerHosts
+  hosts: DockerHosts
   gather_facts: yes
   become: yes
 

@@ -1,6 +1,6 @@
 ---
 - name: Deploy Docker Image
-  hosts: VMWareDockerHosts
+  hosts: DockerHosts
   gather_facts: true
   become: true
 
@@ -15,6 +15,14 @@
       debug:
         msg: "Checking to see if container is supported"
       failed_when: container_name == 'nginx-proxy' or container_name not in supported_containers
+
+    # One docker host per hypervisor: only the host named in the container's
+    # `docker_host` (group_vars/DockerHosts) deploys it. Every other docker
+    # host stops here, so the GitHub Actions -> Semaphore "Deploy Container"
+    # flow needs no per-app host argument.
+    - name: Skip hosts that don't run this container
+      meta: end_host
+      when: inventory_hostname_short != supported_containers[container_name].docker_host
 
     - name: Set local registry image reference
       # Pulled from service's local registry (populated by
@@ -42,7 +50,7 @@
     # Generic Vault -> env var injection, replacing the hardcoded
     # DATA_GATEWAY_API_KEY_PATH handling that used to live here (which its
     # own comment flagged as temporary). A container declares what it needs
-    # in group_vars/VMWareDockerHosts:
+    # in group_vars/DockerHosts:
     #
     #   vault_secrets:
     #     - path: kv/data/livecam/admin

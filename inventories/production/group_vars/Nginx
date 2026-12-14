@@ -2,4 +2,7 @@ reverse_proxy_configs:
     upstream:
         proxy_pass_location: "https://vmwarebastion.vpn.prod.levantine.io"
     downstream:
-        proxy_pass_location: "http://dockerhost1.internal.levantine.io"
+        # $docker_upstream picks the docker host by hostname -- defined in
+        # nginx_reverse_proxy/templates/docker_upstreams.j2 from `docker_host`
+        # in group_vars/DockerHosts (one docker host per hypervisor).
+        proxy_pass_location: "http://$docker_upstream"

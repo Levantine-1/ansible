@@ -3,7 +3,7 @@
 # https://www.digitalocean.com/community/tutorials/how-to-use-ansible-to-install-and-set-up-docker-on-ubuntu-20-04
 
 - name: Install Docker
-  hosts: VMWareDockerHosts:service:DataGatewayK8Cluster
+  hosts: DockerHosts:service:DataGatewayK8Cluster
   become: true
 
   tasks:
@@ -53,7 +53,7 @@
       # downloadDockerImage.yml/deployDockerImage.yml to move images
       # between hosts, replacing the old base64-over-SSH fetch mechanism
       # that failed on large images) without TLS. Scoped to
-      # VMWareDockerHosts only -- service itself never needs this (it only
+      # DockerHosts only -- service itself never needs this (it only
       # ever pushes to its own localhost:5000, which Docker already trusts
       # as insecure by default), and DataGatewayK8Cluster hosts manage
       # their own separate daemon.json for their own local registry in
@@ -71,7 +71,7 @@
           }
         dest: /etc/docker/daemon.json
       register: daemon_json
-      when: "'VMWareDockerHosts' in group_names"
+      when: "'DockerHosts' in group_names"
 
     - name: Add registry-mirrors to daemon.json (service)
       copy:

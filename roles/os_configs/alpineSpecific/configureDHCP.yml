@@ -1,6 +1,6 @@
 ---
 - name: Ensure dhclient service is enabled and started (Alpine Linux)
-  hosts: VMWareDockerHosts
+  hosts: DockerHosts
   become: true
   tasks:
   # NOTE: 2023-12-21 Alpine boxes do not have internet at this time, this is to be re-enabled when they do

@@ -27,6 +27,16 @@
         mode: '0644'
       loop: "{{ domains }}"
 
+    - name: Configure per-hostname docker host routing (downstream only)
+      # Defines the $docker_upstream that the downstream proxy_pass_location
+      # (group_vars/Nginx) uses -- see the template header.
+      template:
+        src: "templates/docker_upstreams.j2"
+        dest: "/etc/nginx/conf.d/00-docker-upstreams.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      when: rp_flow is defined and rp_flow == "downstream"
     - name: Configure Theia One Off Reverse Proxy DownStream
       copy:
         src: "downstream/files/theia_reverse_proxy_downstream.conf"
@@ -70,6 +80,11 @@
         daemon_reload: yes
       when: nginx_restart_override.changed
 
+    - name: Test the Nginx configuration before restarting
+      # A broken config + restart takes every site down at once; failing
+      # here leaves the running nginx serving the previous config instead.
+      command: nginx -t
+      changed_when: false
     - name: Restart Nginx
       service:
         name: nginx

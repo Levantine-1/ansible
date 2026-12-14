@@ -114,6 +114,12 @@ hosts:
     vm_id: 105
     critical: false
 
+  dockerhost2:
+    fqdn: dockerhost2.internal.levantine.io
+    hypervisor: fx8200
+    vm_id: 115
+    critical: false
+
   frigate:
     fqdn: frigate.internal.levantine.io
     hypervisor: fx8200
@@ -162,13 +168,13 @@ probe_targets:
   "http://service.internal.levantine.io:3000": {host: service, service: semaphore}
   "http://service.internal.levantine.io:8080": {host: service, service: zammad}
   "http://vault.internal.levantine.io:8200/v1/sys/health": {host: vault, service: vault}
-  "https://thisper.levantine.io": {host: dockerhost1, service: thisper}
-  "https://processmining.levantine.io": {host: dockerhost1, service: processmining}
-  "https://pet-care.levantine.io": {host: dockerhost1, service: pet-care}
-  "https://dental-care.levantine.io": {host: dockerhost1, service: dental-care}
-  "https://education-platform.levantine.io": {host: dockerhost1, service: education-platform}
-  "https://real-estate.levantine.io": {host: dockerhost1, service: real-estate}
-  "https://booking-movie-ticket.levantine.io": {host: dockerhost1, service: booking-movie-ticket}
+  "https://thisper.levantine.io": {host: dockerhost2, service: thisper}
+  "https://processmining.levantine.io": {host: dockerhost2, service: processmining}
+  "https://pet-care.levantine.io": {host: dockerhost2, service: pet-care}
+  "https://dental-care.levantine.io": {host: dockerhost2, service: dental-care}
+  "https://education-platform.levantine.io": {host: dockerhost2, service: education-platform}
+  "https://real-estate.levantine.io": {host: dockerhost2, service: real-estate}
+  "https://booking-movie-ticket.levantine.io": {host: dockerhost2, service: booking-movie-ticket}
   "https://livecam-lan.levantine.io/login": {host: dockerhost1, service: livecam}
   "http://frigate.internal.levantine.io:5000/api/version": {host: frigate, service: frigate}
   "http://kube-c-00.internal.levantine.io:30080/mousey": {host: kube-c-00, service: datagateway}

@@ -1,28 +1,52 @@
 ---
 - name: Manage Docker Containers
-  hosts: VMWareDockerHosts
+  hosts: DockerHosts
   become: true
 
   # Defaults matter: Semaphore applies a template's survey defaults only to
   # tasks started from the UI. Its "Nightly container restart" schedule
   # passes no vars at all, so without these every scheduled run died on
   # "'container_names_string' is undefined" (failing nightly since Nov 2026).
-  # The default is every container this host knows about, nginx-proxy first.
+  # The default is every container, nginx-proxy first.
+  #
+  # One docker host per hypervisor: each host acts only on the containers
+  # whose `docker_host` (group_vars/DockerHosts) is that host, plus its own
+  # nginx-proxy -- so a name given for the other host is skipped here, not
+  # started on the wrong one.
+  #
+  # Actions: start | stop | restart, and remove_strays, which removes any
+  # known container this host does NOT own (left behind when a container
+  # moves to the other docker host). It ignores container_names_string.
   vars:
-    container_names: "{{ (container_names_string | default((['nginx-proxy'] + (supported_containers | list)) | join(','))).split(',') }}"
+    requested_containers: "{{ (container_names_string | default((['nginx-proxy'] + (supported_containers | list)) | join(','))).split(',') }}"
+    owned_containers: "{{ ['nginx-proxy'] + (supported_containers | dict2items | selectattr('value.docker_host', 'defined') | selectattr('value.docker_host', 'equalto', inventory_hostname_short) | map(attribute='key') | list) }}"
+    container_names: "{{ requested_containers | select('in', owned_containers) | list }}"
+    stray_containers: "{{ supported_containers | dict2items | selectattr('value.docker_host', 'defined') | rejectattr('value.docker_host', 'equalto', inventory_hostname_short) | map(attribute='key') | list }}"
     container_action: "{{ container_action_string | default('restart') }}"
 
   tasks:
     - name: Validate Supported Containers
       debug:
         msg: 'Validating {{ item_name }}'
-      loop: "{{ container_names }}"
+      loop: "{{ requested_containers }}"
       loop_control: # Think of this like a for loop "For item in container_names"
         loop_var: item_name
       failed_when: item_name != 'nginx-proxy' and item_name not in supported_containers
       register: unsupported_containers
 
+    - name: Validate action
+      assert:
+        that: container_action in ['start', 'stop', 'restart', 'remove_strays']
+        fail_msg: "container_action_string must be start, stop, restart or remove_strays"
+
 # It's assumed anything after the validate step should work
+
+    - name: Remove containers that belong to another docker host
+      docker_container:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ stray_containers }}"
+      when: container_action == 'remove_strays'
 
     - name: Stop Docker containers
       docker_container:

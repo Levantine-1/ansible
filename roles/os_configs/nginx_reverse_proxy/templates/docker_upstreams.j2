@@ -1,0 +1,30 @@
+# Managed by ansible (roles/os_configs/nginx_reverse_proxy). Do not edit.
+#
+# Routes each app hostname to the docker host that runs it -- one docker
+# host per hypervisor since 2026-12 (dockerhost1 on the 3800XT, dockerhost2
+# on the FX8200). Built from `docker_host` + VIRTUAL_HOST in the ansible
+# repo's group_vars/DockerHosts, so moving a container is a one-line change
+# there plus a rerun of deployRPConfigs.yml.
+#
+# Named upstream blocks are resolved once at startup, which is why
+# reverse_proxy.j2 can `proxy_pass http://$docker_upstream` without a
+# runtime `resolver`. Unknown hostnames go to dockerhost1, as before the split.
+{% set containers = hostvars[groups['DockerHosts'][0]]['supported_containers'] %}
+{% set ns = namespace(hosts=['dockerhost1']) %}
+{% for name, c in containers.items() if c.docker_host is defined and c.docker_host not in ns.hosts %}
+{% set ns.hosts = ns.hosts + [c.docker_host] %}
+{% endfor %}
+{% for h in ns.hosts | sort %}
+upstream {{ h }} {
+  server {{ h }}.internal.levantine.io:80;
+}
+{% endfor %}
+
+map $host $docker_upstream {
+  default dockerhost1;
+{% for name, c in containers | dictsort if c.docker_host is defined and (c.env_vars | default({})).VIRTUAL_HOST is defined %}
+{% for vhost in c.env_vars.VIRTUAL_HOST.split(',') %}
+  {{ vhost | trim }} {{ c.docker_host }};  # {{ name }}
+{% endfor %}
+{% endfor %}
+}

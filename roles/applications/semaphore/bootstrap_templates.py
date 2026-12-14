@@ -205,7 +205,7 @@ docker_services = ["nginx-proxy", "portfolio", "real-estate", "booking-movie-tic
 manage_docker_template_id = make_template(
     "Manage Docker Containers",
     "roles/applications/nginx-proxyContainers/manageDockerContainerState.yml",
-    arguments=["-l", "VMWareDockerHosts"],
+    arguments=["-l", "DockerHosts"],
     survey_vars=[
         {
             "name": "container_action_string",
@@ -213,7 +213,7 @@ manage_docker_template_id = make_template(
             "type": "enum",
             "required": True,
             "default_value": "restart",
-            "values": [{"name": a, "value": a} for a in ["restart", "start", "stop"]],
+            "values": [{"name": a, "value": a} for a in ["restart", "start", "stop", "remove_strays"]],
         },
         {
             "name": "container_names_string",

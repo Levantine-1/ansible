@@ -1,5 +1,6 @@
 ---
-# Deploys livecam's per-user permission config to dockerhost1, where
+# Deploys livecam's per-user permission config to the docker host that runs
+# livecam (its `docker_host` in group_vars/DockerHosts -- dockerhost1), where
 # deployDockerImage.yml mounts it read-only into the container.
 #
 # Separate from the container deploy on purpose: changing who can see which
@@ -10,10 +11,14 @@
 #   ansible-playbook -i inventories/production/production.ini \
 #     roles/applications/livecam/deploy_permissions.yml
 - name: Deploy livecam permissions config
-  hosts: VMWareDockerHosts
+  hosts: DockerHosts
   become: yes
 
   tasks:
+    - name: Skip docker hosts that don't run livecam
+      meta: end_host
+      when: inventory_hostname_short != supported_containers['livecam'].docker_host
+
     - name: Create the livecam config and data directories
       file:
         path: "{{ item }}"

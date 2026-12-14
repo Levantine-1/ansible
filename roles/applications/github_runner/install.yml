@@ -14,7 +14,12 @@
 # one runner pool across a group of repos here; every repo needs its own
 # separate registration.
 - name: Install GitHub Actions self-hosted runners
-  hosts: VMWareDockerHosts
+  # dockerhost1 only, deliberately. With one docker host per hypervisor
+  # (2026-12) the app containers split across two hosts, but the runners are
+  # CI machinery, not hosted apps: they stay on dockerhost1, which has the
+  # measured CI headroom (see terraform/proxmox/vms.tf) and where all ten are
+  # registered as dockerhost1-<repo>.
+  hosts: dockerhost1.internal.levantine.io
   become: yes
   gather_facts: yes
 

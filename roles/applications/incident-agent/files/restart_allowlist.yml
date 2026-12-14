@@ -70,7 +70,10 @@ rules:
     target: frigate
     verify: {type: http, url: "http://frigate.internal.levantine.io:5000/api/version"}
 
-  # --- dockerhost1 app containers ---------------------------------------
+  # --- docker host app containers ---------------------------------------
+  # livecam runs on dockerhost1; every other app on dockerhost2 (one docker
+  # host per hypervisor, 2026-12 -- see `docker_host` in the ansible repo's
+  # group_vars/DockerHosts).
   # Portfolio/demo apps. Nothing here has a real user or any persistent state
   # that a container restart endangers -- the databases live elsewhere
   # (PerconaCluster), which is exactly why these are safe and pxdbc* is not.
@@ -82,8 +85,8 @@ rules:
     verify: {type: http, url: "https://livecam-lan.levantine.io/login"}
 
   - alert: ProbeFailed
-    host: dockerhost1
-    # No `service:` -- matches any of the other jwilder-fronted demo apps on
+    host: dockerhost2
+    # No `service:` -- matches any of the jwilder-fronted demo apps on
     # this host. The container name is taken from the probe target's `service`
     # in fleet.yml, which is where nginx-proxy's VIRTUAL_HOST routing already
     # maps a URL onto a container.
