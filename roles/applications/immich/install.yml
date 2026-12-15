@@ -1,0 +1,214 @@
+---
+# Immich (photo and video library) on its own VM on the 3800XT, being
+# evaluated (2026-12). Immich ships only as Docker Compose; it runs here in a
+# dedicated VM rather than on a docker host so its machine-learning jobs and
+# its vector Postgres stay away from dockerhost1's CI runners and livecam.
+#
+# Storage: the two data disks terraform/proxmox/vms.tf gives this VM (scsi1 on
+# the OCZ SSD, scsi2 on SSD1TB), each ext4, merged with mergerfs into
+# /mnt/photos -- Immich's upload location. No redundancy, by choice: if a
+# disk dies only the files on it are lost, not the pool. Backups (the 32TB
+# array, later S3) are separate. The database lives on the system disk --
+# Immich doesn't support it on a FUSE filesystem.
+#
+# Reached as pics.levantine.io (bastion -> vmwarebastion) and
+# pics-lan.levantine.io (service, free at home).
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/immich/install.yml -e hashicorp_vault_token=...
+- name: Install Immich
+  hosts: Immich
+  become: yes
+
+  vars:
+    immich_version: v3.4.2
+    immich_dir: /opt/immich
+    immich_upload_location: /mnt/photos
+    immich_db_location: /opt/immich/postgres
+    immich_timezone: America/Los_Angeles
+    # Of the VM's 4 cores; see the compose template.
+    immich_ml_cpus: 2
+    immich_branches:
+      - { id: scsi1, path: /mnt/disk1 }   # SSD240GB (OCZ), 212G
+      - { id: scsi2, path: /mnt/disk2 }   # SSD1TB, 300G
+    immich_vault_secret: kv/data/immich/app
+
+  tasks:
+    # --- data disks -------------------------------------------------------
+    # Addressed by-id, which maps straight to terraform's `interface`, never
+    # by kernel name (sdb/sdc ordering is not stable). Same guards as
+    # roles/applications/frigate: never format the disk holding /.
+    - name: Identify the root disk, so it can never be a format target
+      shell: |
+        set -o pipefail
+        lsblk -no PKNAME "$(findmnt -no SOURCE /)"
+      args:
+        executable: /bin/bash
+      register: root_disk
+      changed_when: false
+
+    - name: Resolve each data disk to its current kernel device
+      command: readlink -f /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-{{ item.id }}
+      loop: "{{ immich_branches }}"
+      register: branch_dev
+      changed_when: false
+
+    - name: Refuse to touch the disk holding the root filesystem
+      assert:
+        that: item.stdout | trim | basename != root_disk.stdout | trim
+        fail_msg: "{{ item.item.id }} resolved to the root disk ({{ item.stdout }}). Refusing to format."
+      loop: "{{ branch_dev.results }}"
+      loop_control:
+        label: "{{ item.item.id }}"
+
+    - name: Check whether each data disk already has a filesystem
+      command: "blkid -o value -s TYPE {{ item.stdout | trim }}"
+      loop: "{{ branch_dev.results }}"
+      loop_control:
+        label: "{{ item.item.id }}"
+      register: branch_blkid
+      changed_when: false
+      failed_when: false
+
+    - name: Format blank data disks (ext4)
+      filesystem:
+        fstype: ext4
+        dev: "{{ item.item.stdout | trim }}"
+      loop: "{{ branch_blkid.results }}"
+      loop_control:
+        label: "{{ item.item.item.id }}"
+      when: item.stdout == ""
+
+    - name: Mount each data disk (by-id in fstab too)
+      mount:
+        path: "{{ item.path }}"
+        src: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-{{ item.id }}
+        fstype: ext4
+        opts: defaults,nofail
+        state: mounted
+      loop: "{{ immich_branches }}"
+
+    # --- the pool -------------------------------------------------------------
+    - name: Install mergerfs
+      apt:
+        name: mergerfs
+        state: present
+        update_cache: yes
+
+    - name: Mount the photo pool
+      mount:
+        path: "{{ immich_upload_location }}"
+        src: "{{ immich_branches | map(attribute='path') | join(':') }}"
+        fstype: fuse.mergerfs
+        # mfs: new files go to the branch with the most free space.
+        # minfreespace: stop writing to a branch with under 20G left.
+        # x-systemd.requires: never mount the pool over a missing branch.
+        opts: >-
+          cache.files=partial,dropcacheonclose=true,category.create=mfs,minfreespace=20G,fsname=photos,nofail{% for b in immich_branches %},x-systemd.requires={{ b.path }}{% endfor %}
+        state: mounted
+
+    - name: Fail unless /mnt/photos is really the mergerfs pool
+      command: findmnt -no FSTYPE --mountpoint {{ immich_upload_location }}
+      register: pool_fstype
+      changed_when: false
+      failed_when: pool_fstype.stdout | trim != 'fuse.mergerfs'
+
+    # Docker (and so Immich) must not start before the pool is mounted, or
+    # Immich would write into the empty /mnt/photos directory on the root
+    # disk. Immich's own .immich marker check would also refuse to start,
+    # but this keeps it from ever getting that far.
+    - name: Create the docker drop-in directory
+      file:
+        path: /etc/systemd/system/docker.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Make docker wait for the photo pool at boot
+      copy:
+        dest: /etc/systemd/system/docker.service.d/immich-photos.conf
+        content: |
+          [Unit]
+          RequiresMountsFor={{ immich_upload_location }}
+        mode: "0644"
+      register: docker_dropin
+
+    - name: Reload systemd after the docker drop-in
+      systemd:
+        daemon_reload: yes
+      when: docker_dropin.changed
+
+    # --- database password (generated once, kept in Vault) ------------------
+    - name: Read the Immich secret from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ immich_vault_secret }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: immich_secret
+      no_log: true
+
+    - name: Create the Immich secret in Vault on first install
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ immich_vault_secret }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        # A-Za-z0-9 only: Immich's own guidance for DB_PASSWORD.
+        body:
+          data:
+            db_password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=32) }}"
+      when: immich_secret.status == 404
+      no_log: true
+
+    - name: Read the Immich secret back
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ immich_vault_secret }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: immich_secret
+      no_log: true
+
+    - name: Keep the database password for the templates
+      set_fact:
+        immich_db_password: "{{ immich_secret.json.data.data.db_password }}"
+      no_log: true
+
+    # --- Immich -------------------------------------------------------------
+    - name: Create the Immich directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0750"
+      loop:
+        - "{{ immich_dir }}"
+        - "{{ immich_db_location }}"
+
+    - name: Deploy docker-compose.yml
+      template:
+        src: templates/docker-compose.yml.j2
+        dest: "{{ immich_dir }}/docker-compose.yml"
+        mode: "0640"
+
+    - name: Deploy .env
+      template:
+        src: templates/immich.env.j2
+        dest: "{{ immich_dir }}/.env"
+        mode: "0600"
+      no_log: true
+
+    - name: Start Immich
+      command: docker compose up -d --remove-orphans
+      args:
+        chdir: "{{ immich_dir }}"
+      register: compose_up
+      changed_when: "'Started' in compose_up.stderr or 'Created' in compose_up.stderr or 'Recreated' in compose_up.stderr"
+
+    - name: Wait for the Immich server to answer
+      uri:
+        url: http://127.0.0.1:2283/api/server/ping
+      register: ping
+      until: ping.status == 200
+      retries: 40
+      delay: 15

@@ -46,6 +46,7 @@ monitored_hosts:
     - { name: theia, host: theia.internal.levantine.io }
     - { name: dockerhost1, host: dockerhost1.internal.levantine.io }
     - { name: dockerhost2, host: dockerhost2.internal.levantine.io }
+    - { name: immich, host: immich.internal.levantine.io }
     - { name: vault, host: vault.internal.levantine.io }
     - { name: service, host: service.internal.levantine.io }
     - { name: pxdbc1, host: pxdbc1.internal.levantine.io }
