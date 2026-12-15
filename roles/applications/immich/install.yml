@@ -33,6 +33,8 @@
       - { id: scsi1, path: /mnt/disk1 }   # SSD240GB (OCZ), 212G
       - { id: scsi2, path: /mnt/disk2 }   # SSD1TB, 300G
     immich_vault_secret: kv/data/immich/app
+    mergerfs_version: "2.42.0"
+    mergerfs_sha256: 6b01dde3bf9c4b45ca85c716d4eb46f41e0e6354268fed13a7a1d5790333b793
 
   tasks:
     # --- data disks -------------------------------------------------------
@@ -90,11 +92,21 @@
       loop: "{{ immich_branches }}"
 
     # --- the pool -------------------------------------------------------------
-    - name: Install mergerfs
+    # Upstream's release, not Debian's: bookworm ships mergerfs 2.33.5, which
+    # rejects the `nofail` fstab option outright ("fuse: unknown option"), and
+    # without nofail a missing branch would drop the VM into emergency mode at
+    # boot. Pinned by version and checked against GitHub's published digest.
+    - name: Download mergerfs {{ mergerfs_version }}
+      get_url:
+        url: "https://github.com/trapexit/mergerfs/releases/download/{{ mergerfs_version }}/mergerfs_{{ mergerfs_version }}.debian-bookworm_amd64.deb"
+        dest: "/opt/mergerfs_{{ mergerfs_version }}.deb"
+        checksum: "sha256:{{ mergerfs_sha256 }}"
+        mode: "0644"
+
+    - name: Install mergerfs {{ mergerfs_version }}
       apt:
-        name: mergerfs
+        deb: "/opt/mergerfs_{{ mergerfs_version }}.deb"
         state: present
-        update_cache: yes
 
     - name: Mount the photo pool
       mount:
