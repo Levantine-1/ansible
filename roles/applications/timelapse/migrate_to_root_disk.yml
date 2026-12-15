@@ -66,7 +66,13 @@
       changed_when: false
       failed_when: verify.rc != 0 or (verify.stdout | trim | length) > 0
 
-    - name: Unmount the old disk and drop it from fstab
+    # Explicit: `mount state=absent` only unmounts when the fstab entry is
+    # still there, so on a re-run (entry already removed) it silently left
+    # the disk mounted.
+    - name: Unmount the old disk
+      command: umount {{ timelapse_data }}
+
+    - name: Drop the old disk from fstab
       mount:
         path: "{{ timelapse_data }}"
         state: absent
