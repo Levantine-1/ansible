@@ -1,0 +1,43 @@
+# Managed by ansible (roles/applications/immich/lan_proxy.yml). Do not edit.
+#
+# Immich's LAN entrance, on `service` -- the same pattern as livecam-lan
+# (roles/applications/livecam/templates/livecam-lan.conf.j2): the home LAN
+# can't route to 192.168.1.0/24, and service is the one VM on both networks.
+# Viewing and uploading at home stay local, never crossing the AWS bastion.
+
+server {
+    listen 80;
+    server_name {{ pics_lan_hostname }};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name {{ pics_lan_hostname }};
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    # Phone video backups can be several GB each.
+    client_max_body_size 50000M;
+
+    location / {
+        proxy_pass http://{{ pics_lan_upstream }};
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+
+        # Websockets (live UI updates).
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        # Stream uploads and downloads rather than spooling them on service.
+        proxy_request_buffering off;
+        proxy_buffering         off;
+        proxy_read_timeout      600s;
+        proxy_send_timeout      600s;
+        send_timeout            600s;
+    }
+}

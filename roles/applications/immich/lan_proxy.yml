@@ -1,0 +1,64 @@
+---
+# Immich's LAN entrance: https://pics-lan.levantine.io on service, proxied to
+# the immich VM. Same pattern as roles/applications/livecam/lan_proxy.yml,
+# whose nginx systemd drop-in (wait for internal DNS, Restart=on-failure)
+# already covers this vhost too, so it isn't repeated here.
+#
+# The Route53 record (terraform route53/hosted_zones/levantine.io.tf) and an
+# OPNsense Unbound host override for internal clients point at service.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/immich/lan_proxy.yml
+- name: Deploy the Immich LAN reverse proxy
+  hosts: service
+  become: yes
+
+  vars:
+    pics_lan_hostname: pics-lan.levantine.io
+    pics_lan_listen_address: 10.69.69.50
+    pics_lan_upstream: immich.internal.levantine.io:2283
+
+  tasks:
+    - name: Verify the wildcard certificate is present
+      stat:
+        path: /etc/nginx/certs/levantine.io/fullchain.pem
+      register: pics_lan_cert
+
+    - name: Fail if the certificate is missing
+      fail:
+        msg: >-
+          /etc/nginx/certs/levantine.io/fullchain.pem is missing on {{ inventory_hostname }}.
+          Run roles/os_configs/deploySSLCerts.yml first.
+      when: not pics_lan_cert.stat.exists
+
+    - name: Deploy the pics-lan nginx site config
+      template:
+        src: templates/pics-lan.conf.j2
+        dest: /etc/nginx/conf.d/pics-lan.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: pics_lan_conf
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: pics_lan_conf.changed
+
+    - name: Check that the vhost answers locally and reaches Immich
+      command: >-
+        curl -sS --max-time 15
+        --resolve {{ pics_lan_hostname }}:443:{{ pics_lan_listen_address }}
+        -o /dev/null -w '%{http_code} %{ssl_verify_result}'
+        https://{{ pics_lan_hostname }}/api/server/ping
+      register: pics_lan_probe
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: pics_lan_probe.stdout == "200 0"
