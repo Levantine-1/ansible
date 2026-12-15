@@ -440,6 +440,57 @@ groups:
         annotations:
           summary: "Timelapse: {{ $value }} camera-days are waiting to be uploaded to S3"
 
+      # S3 is the only long-term copy: the local disk keeps ~30 days
+      # (TIMELAPSE_LOCAL_DAYS in timelapse.py). Everything above trusts the
+      # app's own uploaded.json; these three don't, so a backup that "works"
+      # while nothing actually lands in S3 cannot go unnoticed for years.
+      #
+      # Fed by the backup job listing S3 itself. 2 days = one missed night
+      # of slack, so a short outage stays quiet but a stopped or lying
+      # backup does not.
+      - alert: TimelapseS3Unverified
+        expr: >-
+          (time() - timelapse_s3_verified_day_timestamp) > 2 * 86400
+          and on(camera) timelapse_camera_enabled == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Timelapse: S3 has not confirmed a new day for {{ $labels.camera }} in {{ $value | humanizeDuration }}"
+          description: >-
+            S3 itself (not uploaded.json) has no recent archive for this
+            camera. Check `journalctl -u timelapse-backup` on service and
+            .state/s3_verify.json under /srv/timelapse. List the bucket
+            prod-levantine-timelapse-archive to see what is really there.
+
+      - alert: TimelapsePruneBlocked
+        expr: timelapse_prune_blocked_days > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Timelapse: {{ $value }} old camera-days kept locally because S3 can't confirm them"
+          description: >-
+            uploaded.json says these days were uploaded, but S3 doesn't list
+            them at the recorded size in DEEP_ARCHIVE, so they were not
+            deleted. They are listed in prune_blocked_days in
+            /srv/timelapse/.state/backup.json. Re-upload them (remove their
+            uploaded.json entries and run timelapse-backup) before anything else.
+
+      # Without this, every timelapse alert above goes quiet -- not firing --
+      # if the dashboard app that exports these metrics stops.
+      - alert: TimelapseMetricsMissing
+        expr: up{job="timelapse"} == 0 or absent(up{job="timelapse"}) or absent(timelapse_last_backup_success_timestamp)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Timelapse: monitoring is blind -- the timelapse metrics are missing"
+          description: >-
+            The ops dashboard's timelapse app (/timelapse/metrics on service)
+            isn't being scraped, so no timelapse alert can fire. Check the
+            ops-dashboard service on service.
+
       # Either already nearly full, or on course to be within 60 days at
       # the last week's rate -- months of warning to grow the disk.
       - alert: TimelapseDiskFilling
@@ -450,7 +501,10 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Timelapse disk on service will be full within 60 days (or is under 10% free)"
+          summary: "Timelapse: service's root disk (which holds /srv/timelapse) will be full within 60 days (or is under 10% free)"
           description: >-
-            Grow the scsi1 disk in terraform/proxmox/service.tf (SSD1TB has
-            spare space), then `resize2fs` it online.
+            Since 2026-12 the frames live on service's root disk, and only
+            the last TIMELAPSE_LOCAL_DAYS (30) stay there -- older days are
+            pruned once S3 confirms them. If this fires, either something
+            else is filling the root disk, or pruning has stopped (check
+            TimelapsePruneBlocked and `journalctl -u timelapse-backup`).

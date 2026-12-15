@@ -168,6 +168,11 @@ def main():
         def put_object(self, **kw):
             self.puts.append({**kw, "Body": kw["Body"].read()})
 
+        def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000):
+            return {"Contents": [{"Key": p["Key"], "Size": len(p["Body"]),
+                                  "StorageClass": p["StorageClass"]}
+                                 for p in self.puts if p["Key"].startswith(Prefix)][:MaxKeys]}
+
     s3 = FakeS3()
     today = datetime(2026, 10, 24, 3, 0, tzinfo=timezone.utc)
     pending = t.pending_days(today)
@@ -188,6 +193,52 @@ def main():
     rc = t.backup(today, client=s3)
     check("a second backup run uploads nothing", rc == 0 and len(s3.puts) == 1, len(s3.puts))
     check("backup state records success", "last_success_ts" in json.load(open(t.BACKUP_STATE)))
+
+    # --- S3 verification: S3 itself, not uploaded.json, is the source of truth
+    verify = json.load(open(t.S3_VERIFY_STATE))
+    oct23 = datetime(2026, 10, 23, tzinfo=timezone.utc).timestamp()
+    check("verify records the newest day S3 confirms",
+          verify.get("baby-ptz", {}).get("verified_day_ts") == oct23 and "error" not in verify["baby-ptz"],
+          verify)
+
+    uploaded = json.load(open(t.UPLOADED_FILE))
+    ghost = dict(uploaded)
+    ghost["the-boiz/20261023"] = {"key": "the-boiz/2026/the-boiz_20261023.tar", "bytes": 123,
+                                  "frames": 1, "ts": 0}
+    t.verify_s3(s3, ghost)
+    verify = json.load(open(t.S3_VERIFY_STATE))
+    check("an upload S3 does not have never counts as verified",
+          "verified_day_ts" not in verify.get("the-boiz", {}) and "error" in verify.get("the-boiz", {}),
+          verify)
+
+    # --- local prune: only days S3 confirms, only once they are old enough
+    t.SOURCES = (("camera", camera_ok),)
+    t.capture(datetime(2026, 10, 24, 1, 0, tzinfo=timezone.utc))   # today
+    t.capture(datetime(2026, 10, 22, 1, 0, tzinfo=timezone.utc))   # an old day S3 will NOT confirm
+    t.capture(datetime(2026, 10, 21, 1, 0, tzinfo=timezone.utc))   # an old day never uploaded
+    mismatched = dict(uploaded)
+    mismatched["baby-ptz/20261022"] = {"key": "baby-ptz/2026/baby-ptz_20261022.tar", "bytes": 999,
+                                       "frames": 1, "ts": 0}
+    oct23_dir = t.day_dir("baby-ptz", datetime(2026, 10, 23, tzinfo=timezone.utc))
+    t.LOCAL_DAYS = 30
+    blocked = t.prune_local(s3, mismatched, today)
+    check("nothing is pruned while it is inside the local window",
+          blocked == [] and os.path.isdir(oct23_dir), blocked)
+    t.LOCAL_DAYS = 0   # everything before `today` is now old enough
+    blocked = t.prune_local(s3, mismatched, today)
+    check("an uploaded day that S3 confirms is deleted locally", not os.path.exists(oct23_dir))
+    check("a day S3 does not confirm is kept and reported as blocked",
+          blocked == ["baby-ptz/20261022"]
+          and os.path.isdir(t.day_dir("baby-ptz", datetime(2026, 10, 22, tzinfo=timezone.utc))), blocked)
+    check("a day that was never uploaded is kept, and is not 'blocked'",
+          os.path.isdir(t.day_dir("baby-ptz", datetime(2026, 10, 21, tzinfo=timezone.utc))))
+    check("today is never pruned",
+          os.path.isdir(t.day_dir("baby-ptz", datetime(2026, 10, 24, tzinfo=timezone.utc))))
+    t.LOCAL_DAYS = 30
+    # Leave the never-uploaded and mismatched days out of the backup checks below.
+    for d in (21, 22):
+        import shutil
+        shutil.rmtree(t.day_dir("baby-ptz", datetime(2026, 10, d, tzinfo=timezone.utc)))
 
     class BrokenS3:
         def put_object(self, **kw):

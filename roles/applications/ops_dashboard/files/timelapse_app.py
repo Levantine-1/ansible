@@ -254,6 +254,19 @@ def metrics_text(now=None):
            [({}, last_ok)])
     metric("timelapse_backup_pending_days", "Completed camera-days not yet in S3.",
            [({}, len(pending))])
+    # S3 is the only long-term copy (the local disk keeps ~30 days), so these
+    # come from checks against S3 itself, not from uploaded.json. For an
+    # enabled camera never verified yet, the moment it was enabled stands in
+    # -- so "enabled but nothing ever confirmed in S3" goes stale and alerts
+    # instead of the sample simply being absent.
+    verify = read_json(os.path.join(STATE_DIR, "s3_verify.json"), {})
+    metric("timelapse_s3_verified_day_timestamp",
+           "Newest UTC day whose archive S3 itself confirms (size + DEEP_ARCHIVE).",
+           [({"camera": c}, max(verify.get(c, {}).get("verified_day_ts", 0), enabled_since(cfg, c)))
+            for c in enabled])
+    metric("timelapse_prune_blocked_days",
+           "Old local camera-days kept because S3 could not confirm their archive.",
+           [({}, len(backup.get("prune_blocked_days", [])))])
     free, size = disk_usage()
     if free is not None:
         metric("timelapse_disk_free_bytes", "Free space on the timelapse disk.", [({}, free)])

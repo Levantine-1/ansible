@@ -14,8 +14,17 @@ it does one job and exits. Everything it knows lives on the data disk
                            dashboard's settings page, only read here
     .state/capture.json    per-camera last success/error, for the dashboard
                            and its /metrics
-    .state/backup.json     last backup run
+    .state/backup.json     last backup run, and what the local prune kept back
     .state/uploaded.json   which camera-days are already in S3
+    .state/s3_verify.json  per camera, the newest day S3 itself confirms
+
+S3 is the archive; the local disk keeps only the last TIMELAPSE_LOCAL_DAYS
+(default 30) for the ops dashboard's viewer. After each backup run, a day
+older than that is deleted locally only once uploaded.json records it AND S3
+lists the object with the recorded size and DEEP_ARCHIVE class -- the app's
+own bookkeeping is never trusted alone, because once the local copy is gone
+S3 is the only one. Listing needs no read access to the archive (the IAM
+user is write-only by design: PutObject + ListBucket).
 
 Names are UTC so a DST change can never produce two 01:30s or skip one;
 the dashboard shows local time.
@@ -25,6 +34,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -42,6 +52,8 @@ STATE_DIR = os.path.join(DATA, ".state")
 CAPTURE_STATE = os.path.join(STATE_DIR, "capture.json")
 BACKUP_STATE = os.path.join(STATE_DIR, "backup.json")
 UPLOADED_FILE = os.path.join(STATE_DIR, "uploaded.json")
+S3_VERIFY_STATE = os.path.join(STATE_DIR, "s3_verify.json")
+LOCAL_DAYS = int(os.environ.get("TIMELAPSE_LOCAL_DAYS", "30"))
 
 CAMERA_USERNAME = os.environ.get("CAMERA_USERNAME", "")
 CAMERA_PASSWORD = os.environ.get("CAMERA_PASSWORD", "")
@@ -358,14 +370,113 @@ def s3_client():
     return boto3.client("s3")
 
 
+def s3_object(client, key):
+    """(size, storage_class) of an S3 object as S3 itself reports it, or None.
+
+    A prefix listing rather than HeadObject: the backup user is deliberately
+    write-only (PutObject + ListBucket, no GetObject), and a listing carries
+    the size and class without granting any read of the archive.
+    """
+    resp = client.list_objects_v2(Bucket=S3_BUCKET, Prefix=key, MaxKeys=5)
+    for obj in resp.get("Contents", []):
+        if obj["Key"] == key:
+            return obj["Size"], obj.get("StorageClass", "STANDARD")
+    return None
+
+
+def confirmed_in_s3(client, entry):
+    """True only if S3 holds the uploaded.json entry's object, at its recorded
+    size, in DEEP_ARCHIVE."""
+    found = s3_object(client, entry["key"])
+    return found is not None and found[0] == entry["bytes"] and found[1] == "DEEP_ARCHIVE"
+
+
+def parse_day_key(k):
+    """'camera/YYYYMMDD' -> (camera, aware UTC midnight)."""
+    camera, ymd = k.rsplit("/", 1)
+    return camera, datetime.strptime(ymd, "%Y%m%d").replace(tzinfo=timezone.utc)
+
+
+def verify_s3(client, uploaded):
+    """Per camera, confirm its newest uploaded day is really in S3.
+
+    Writes S3_VERIFY_STATE: {camera: {verified_day_ts, checked_ts[, error]}}.
+    verified_day_ts only advances when S3 confirms, so it goes stale -- and
+    TimelapseS3Unverified fires -- if uploads stop, or if uploaded.json
+    claims an upload S3 does not have.
+    """
+    newest = {}
+    for k, entry in uploaded.items():
+        camera, day = parse_day_key(k)
+        if camera not in newest or day > newest[camera][0]:
+            newest[camera] = (day, entry)
+    state = read_json(S3_VERIFY_STATE, {})
+    for camera, (day, entry) in sorted(newest.items()):
+        rec = state.setdefault(camera, {})
+        rec["checked_ts"] = time.time()
+        try:
+            if confirmed_in_s3(client, entry):
+                rec["verified_day_ts"] = day.timestamp()
+                rec.pop("error", None)
+            else:
+                rec["error"] = f"{entry['key']} missing or mismatched in S3"
+                log(f"verify: {rec['error']}")
+        except Exception as e:
+            rec["error"] = f"{entry['key']}: {type(e).__name__}: {e}"
+            log(f"verify: FAILED {rec['error']}")
+    write_json(S3_VERIFY_STATE, state)
+
+
+def prune_local(client, uploaded, today=None):
+    """Delete local camera-days older than LOCAL_DAYS that S3 confirms.
+
+    Returns the camera-day keys kept back only because S3 could not confirm
+    them (reported as timelapse_prune_blocked_days). Days that are simply
+    recent, or not yet uploaded, are not "blocked": they are kept by design.
+    """
+    today = (today or datetime.now(timezone.utc)).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = today - timedelta(days=LOCAL_DAYS)
+    blocked = []
+    for camera in camera_dirs():
+        for day in frame_days(camera):
+            if day >= cutoff:
+                continue
+            k = day_key(camera, day)
+            entry = uploaded.get(k)
+            if entry is None:
+                continue  # not uploaded yet: backup() owns it
+            try:
+                ok = confirmed_in_s3(client, entry)
+            except Exception as e:
+                log(f"prune: S3 check failed for {k}: {e}")
+                ok = False
+            if not ok:
+                blocked.append(k)
+                log(f"prune: KEEPING {k} -- S3 does not confirm {entry['key']}")
+                continue
+            shutil.rmtree(day_dir(camera, day))
+            # Drop the month/year directories once they are empty.
+            for parent in (os.path.dirname(day_dir(camera, day)),
+                           os.path.dirname(os.path.dirname(day_dir(camera, day)))):
+                try:
+                    os.rmdir(parent)
+                except OSError:
+                    break
+            log(f"prune: removed local {k} (in S3 as {entry['key']})")
+    return blocked
+
+
 def backup(today=None, client=None):
-    """Upload each pending camera-day. Returns a process exit code."""
+    """Upload each pending camera-day, then verify S3 and prune old local days.
+    Returns a process exit code."""
     state = read_json(BACKUP_STATE, {})
     uploaded = read_json(UPLOADED_FILE, {})
     todo = pending_days(today)
     if not todo:
         log("backup: nothing pending")
-    client = client or (s3_client() if todo else None)
+    # Always needed now: verification and pruning run even on a night with
+    # nothing to upload.
+    client = client or s3_client()
     failed = 0
 
     for camera, day in todo:
@@ -396,6 +507,22 @@ def backup(today=None, client=None):
         state["last_success_ts"] = time.time()
     state["last_run_ts"] = time.time()
     os.makedirs(STATE_DIR, exist_ok=True)
+
+    # Independent of the uploads above: confirm against S3 itself, then free
+    # local space only where S3 has the day. Neither can lose data -- a
+    # failure here just leaves frames on disk and makes an alert fire.
+    try:
+        verify_s3(client, uploaded)
+    except Exception as e:
+        log(f"verify: FAILED: {e}")
+    try:
+        blocked = prune_local(client, uploaded, today)
+        state["prune_blocked_days"] = blocked
+        state["last_prune_ts"] = time.time()
+    except Exception as e:
+        log(f"prune: FAILED: {e}")
+        state["last_prune_error"] = f"{type(e).__name__}: {e}"
+
     write_json(BACKUP_STATE, state)
     return 1 if failed else 0
 

@@ -1,0 +1,90 @@
+---
+# One-off (2026-12): move /srv/timelapse off its dedicated 500G disk (scsi1)
+# onto service's root disk, so terraform can remove that disk and give the
+# SSD space to Immich. Kept for the record; install.yml no longer manages a
+# disk at all.
+#
+# Copies EVERYTHING (not just the last 30 days): nothing is deleted here.
+# The old days are removed later only by timelapse.py's prune, which first
+# checks that S3 itself holds each one. The copy is verified file-for-file
+# before the old disk is unmounted; any mismatch stops the play with the old
+# disk still mounted and the timers stopped, for a human to look at.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/timelapse/migrate_to_root_disk.yml
+- name: Move timelapse data onto the root disk
+  hosts: service
+  become: yes
+
+  vars:
+    timelapse_data: /srv/timelapse
+    staging: /srv/timelapse.root-staging
+
+  tasks:
+    - name: Find what /srv/timelapse is mounted from (empty once migrated)
+      command: findmnt -no SOURCE --mountpoint {{ timelapse_data }}
+      register: current_mount
+      changed_when: false
+      failed_when: false
+
+    - name: Already migrated -- nothing to do
+      meta: end_play
+      when: current_mount.rc != 0 or not current_mount.stdout
+
+    - name: Stop the capture and backup timers (and any run in progress)
+      systemd:
+        name: "{{ item }}"
+        state: stopped
+      loop:
+        - timelapse-capture.timer
+        - timelapse-backup.timer
+        - timelapse-capture.service
+        - timelapse-backup.service
+
+    - name: Make sure the root disk has room (data plus 5G margin)
+      shell: |
+        set -o pipefail
+        need=$(( $(du -sxk {{ timelapse_data }} | cut -f1) + 5242880 ))
+        free=$(df -k --output=avail / | tail -1)
+        [ "$free" -gt "$need" ]
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Copy everything to a staging directory on the root disk
+      command: rsync -aHAX --delete {{ timelapse_data }}/ {{ staging }}/
+
+    - name: Verify the copy file-for-file (names, sizes, checksums)
+      command: rsync -aHAXnc --delete --itemize-changes {{ timelapse_data }}/ {{ staging }}/
+      register: verify
+      changed_when: false
+      failed_when: verify.rc != 0 or (verify.stdout | trim | length) > 0
+
+    - name: Unmount the old disk and drop it from fstab
+      mount:
+        path: "{{ timelapse_data }}"
+        state: absent
+
+    - name: Put the copy in place
+      shell: |
+        set -e
+        # mount state=absent may already have removed the (empty) mount point.
+        if [ -d {{ timelapse_data }} ]; then rmdir {{ timelapse_data }}; fi
+        mv {{ staging }} {{ timelapse_data }}
+      args:
+        executable: /bin/bash
+
+    - name: Confirm /srv/timelapse is now plain root-disk storage
+      command: findmnt -no TARGET --target {{ timelapse_data }}
+      register: target
+      changed_when: false
+      failed_when: target.stdout | trim != '/'
+
+    - name: Start the timers again
+      systemd:
+        name: "{{ item }}"
+        state: started
+      loop:
+        - timelapse-capture.timer
+        - timelapse-backup.timer

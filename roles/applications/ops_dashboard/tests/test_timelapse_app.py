@@ -168,6 +168,23 @@ def main():
     m = parse_metrics(c.get("/timelapse/metrics").get_data(as_text=True))
     check("uploaded days are no longer pending", m.get("timelapse_backup_pending_days") == 0, m)
 
+    # S3 verification comes from S3 itself (s3_verify.json), never from
+    # uploaded.json: with nothing verified yet, an enabled camera reports its
+    # enable time, so TimelapseS3Unverified can fire rather than stay silent.
+    check("never-verified camera falls back to its enable time",
+          m.get('timelapse_s3_verified_day_timestamp{camera="baby-ptz"}') == now - 10 * 86400, m)
+    check("no blocked prune days reported when the backup recorded none",
+          m.get("timelapse_prune_blocked_days") == 0, m)
+    with open(os.path.join(a.STATE_DIR, "s3_verify.json"), "w") as f:
+        json.dump({"baby-ptz": {"verified_day_ts": yesterday.timestamp(), "checked_ts": now}}, f)
+    with open(os.path.join(a.STATE_DIR, "backup.json"), "w") as f:
+        json.dump({"prune_blocked_days": ["baby-ptz/20261001"]}, f)
+    m = parse_metrics(c.get("/timelapse/metrics").get_data(as_text=True))
+    check("the newest S3-confirmed day is reported",
+          m.get('timelapse_s3_verified_day_timestamp{camera="baby-ptz"}') == yesterday.timestamp(), m)
+    check("days the prune kept back are counted", m.get("timelapse_prune_blocked_days") == 1, m)
+    os.remove(os.path.join(a.STATE_DIR, "backup.json"))
+
     # An enabled camera that has never produced a frame goes stale from
     # when it was enabled, rather than being silently absent.
     c.post("/timelapse/settings", data={"enabled": ["baby-ptz", "the-gurlz"]})
