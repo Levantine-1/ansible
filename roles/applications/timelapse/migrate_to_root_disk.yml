@@ -71,11 +71,23 @@
         path: "{{ timelapse_data }}"
         state: absent
 
+    # Load-bearing. Without it systemd keeps the old fstab-generated
+    # srv-timelapse.mount unit, and the timelapse units' RequiresMountsFor=
+    # remounts the old disk over the new directory the moment the timers
+    # start again -- exactly what the first run of this play did.
+    - name: Make systemd forget the old fstab mount unit
+      systemd:
+        daemon_reload: yes
+
     - name: Put the copy in place
       shell: |
         set -e
         # mount state=absent may already have removed the (empty) mount point.
-        if [ -d {{ timelapse_data }} ]; then rmdir {{ timelapse_data }}; fi
+        # A non-empty one is an earlier copy hidden under the old mount (the
+        # first run): keep it aside rather than delete anything here.
+        if [ -d {{ timelapse_data }} ]; then
+          rmdir {{ timelapse_data }} 2>/dev/null || mv {{ timelapse_data }} {{ timelapse_data }}.superseded-$(date +%s)
+        fi
         mv {{ staging }} {{ timelapse_data }}
       args:
         executable: /bin/bash
@@ -93,3 +105,9 @@
       loop:
         - timelapse-capture.timer
         - timelapse-backup.timer
+
+    - name: Confirm starting the timers did not bring the old disk back
+      command: findmnt -no TARGET --target {{ timelapse_data }}
+      register: target_after
+      changed_when: false
+      failed_when: target_after.stdout | trim != '/'
