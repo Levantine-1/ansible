@@ -32,6 +32,11 @@
       meta: end_play
       when: current_mount.rc != 0 or not current_mount.stdout
 
+    - name: Install rsync (not part of service's baseline)
+      apt:
+        name: rsync
+        state: present
+
     - name: Stop the capture and backup timers (and any run in progress)
       systemd:
         name: "{{ item }}"
