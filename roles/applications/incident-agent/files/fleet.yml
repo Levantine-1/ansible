@@ -120,6 +120,12 @@ hosts:
     vm_id: 115
     critical: false
 
+  immich:
+    fqdn: immich.internal.levantine.io
+    hypervisor: 3800xt
+    vm_id: 116
+    critical: false
+
   frigate:
     fqdn: frigate.internal.levantine.io
     hypervisor: fx8200
@@ -175,6 +181,7 @@ probe_targets:
   "https://education-platform.levantine.io": {host: dockerhost2, service: education-platform}
   "https://real-estate.levantine.io": {host: dockerhost2, service: real-estate}
   "https://booking-movie-ticket.levantine.io": {host: dockerhost2, service: booking-movie-ticket}
+  "https://pics.levantine.io": {host: immich, service: immich}
   "https://livecam-lan.levantine.io/login": {host: dockerhost1, service: livecam}
   "http://frigate.internal.levantine.io:5000/api/version": {host: frigate, service: frigate}
   "http://kube-c-00.internal.levantine.io:30080/mousey": {host: kube-c-00, service: datagateway}
