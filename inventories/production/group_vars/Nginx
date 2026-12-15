@@ -6,3 +6,15 @@ reverse_proxy_configs:
         # nginx_reverse_proxy/templates/docker_upstreams.j2 from `docker_host`
         # in group_vars/DockerHosts (one docker host per hypervisor).
         proxy_pass_location: "http://$docker_upstream"
+
+# Sites that are not containers on a docker host. Each gets its own upstream
+# in the downstream map (docker_upstreams.j2) and, on BOTH proxy layers, a
+# dedicated server block (edge_routes.j2) with large uploads, long
+# timeouts and websocket upgrade -- client_max_body_size can't come from a
+# variable, so a per-host block is the only clean way to raise it.
+edge_routes:
+    pics.levantine.io:
+        upstream: immich
+        server: immich.internal.levantine.io:2283
+        # Phone video backups can be several GB each.
+        max_body_size: 50000M

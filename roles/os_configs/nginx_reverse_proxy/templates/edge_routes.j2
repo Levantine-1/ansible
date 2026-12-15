@@ -1,0 +1,40 @@
+# Managed by ansible (roles/os_configs/nginx_reverse_proxy). Do not edit.
+#
+# Dedicated server blocks for `edge_routes` (group_vars/Nginx) -- sites that
+# need what the generic per-domain block doesn't give: large uploads, long
+# timeouts and websocket upgrade (Immich's web UI). An exact server_name
+# wins over reverse_proxy.j2's *.levantine.io wildcard, so only these hosts
+# are affected. Rendered on both layers: the bastion forwards to
+# vmwarebastion as usual; vmwarebastion's $docker_upstream map
+# (docker_upstreams.j2) sends the host to its own upstream.
+{% for host, r in (edge_routes | default({})) | dictsort %}
+server {
+  listen 443 ssl;
+  server_name {{ host }};
+  ssl_certificate /etc/nginx/certs/levantine.io/fullchain.pem;
+  ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+  client_max_body_size {{ r.max_body_size | default('1m') }};
+
+  location / {
+    proxy_pass {{ reverse_proxy_configs[rp_flow].proxy_pass_location }};
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+
+    # Websockets (live UI updates).
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+
+    # Stream big uploads and downloads instead of spooling them to this
+    # host's small disk, and give them time to finish.
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    send_timeout 600s;
+  }
+}
+{% endfor %}

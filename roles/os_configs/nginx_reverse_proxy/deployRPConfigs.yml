@@ -37,6 +37,16 @@
         group: root
         mode: '0644'
       when: rp_flow is defined and rp_flow == "downstream"
+    - name: Configure dedicated server blocks for edge routes (both layers)
+      # Large uploads / long timeouts / websockets for sites like Immich --
+      # see templates/edge_routes.j2. Rendered empty when there are none.
+      template:
+        src: "templates/edge_routes.j2"
+        dest: "/etc/nginx/conf.d/10-edge-routes.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      when: rp_flow is defined
     - name: Configure Theia One Off Reverse Proxy DownStream
       copy:
         src: "downstream/files/theia_reverse_proxy_downstream.conf"

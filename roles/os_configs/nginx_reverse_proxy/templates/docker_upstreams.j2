@@ -19,6 +19,12 @@ upstream {{ h }} {
   server {{ h }}.internal.levantine.io:80;
 }
 {% endfor %}
+{# Non-container sites (edge_routes in group_vars/Nginx), e.g. Immich's VM. #}
+{% for host, r in (edge_routes | default({})) | dictsort %}
+upstream {{ r.upstream }} {
+  server {{ r.server }};
+}
+{% endfor %}
 
 map $host $docker_upstream {
   default dockerhost1;
@@ -26,5 +32,8 @@ map $host $docker_upstream {
 {% for vhost in c.env_vars.VIRTUAL_HOST.split(',') %}
   {{ vhost | trim }} {{ c.docker_host }};  # {{ name }}
 {% endfor %}
+{% endfor %}
+{% for host, r in (edge_routes | default({})) | dictsort %}
+  {{ host }} {{ r.upstream }};  # edge route
 {% endfor %}
 }
