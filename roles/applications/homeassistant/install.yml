@@ -276,13 +276,16 @@
           delay: 5
 
     # --- first install: owner account, created by us so nobody else can -----
+    # HA removes this endpoint (404) once onboarding is finished.
     - name: Ask which onboarding steps are done
       uri:
         url: "{{ ha_url }}/api/onboarding"
+        status_code: [200, 404]
       register: onboarding
 
     - name: Onboard (first install only)
       when: >-
+        onboarding.status == 200 and
         onboarding.json | selectattr('step', 'equalto', 'user')
         | selectattr('done', 'equalto', false) | list | length > 0
       block:
