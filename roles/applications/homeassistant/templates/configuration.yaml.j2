@@ -14,9 +14,10 @@ homeassistant:
   packages: !include_dir_named packages
   auth_providers:
     # No login from the home network (10.69.69.0/24 -- the user's choice:
-    # any device on the home Wi-Fi gets in). Only works because http:
-    # below trusts exactly the real proxies, so the client IP HA sees is
-    # the true one and can't be forged from outside.
+    # any device on the home Wi-Fi gets in). Only works because HA trusts
+    # X-Forwarded-For from exactly the real proxies (.storage/http, written
+    # by the role), so the client IP HA sees is the true one and can't be
+    # forged from outside.
     - type: trusted_networks
       trusted_networks:
         - 10.69.69.0/24
@@ -28,23 +29,12 @@ homeassistant:
 # app), person, etc.
 default_config:
 
-http:
-  use_x_forwarded_for: true
-  # ONLY the actual proxy hops, never a whole subnet:
-  #   {% endraw %}{{ ha_nginx_proxy_ip }}{% raw %}  nginx-proxy on the dedicated {% endraw %}{{ ha_network }}{% raw %} network.
-  #                    Not the docker bridge: dockerhost1 also runs the GitHub
-  #                    runners, and trusting the host's own gateway would let
-  #                    a workflow forge a home-network IP and skip the login.
-  #   192.168.1.50     service (ha-lan.levantine.io)
-  #   192.168.1.10     vmwarebastion (ha.levantine.io)
-  #   10.0.0.1         the AWS bastion, over WireGuard
-  trusted_proxies:
-    - {% endraw %}{{ ha_nginx_proxy_ip }}{% raw %}
-    - 192.168.1.50
-    - 192.168.1.10
-    - 10.0.0.1
-  ip_ban_enabled: true
-  login_attempts_threshold: 10
+# No `http:` block, on purpose. Since 2026.x Home Assistant keeps the HTTP
+# settings in .storage/http, and a YAML http: block only lands in a
+# "pending" slot that reverts after 5 minutes unless confirmed in the UI --
+# which left every proxied request answered 400 (2026-12-17). The role
+# writes the reverse-proxy settings straight into .storage/http's stable
+# slot instead: see "HTTP settings" in install.yml (ha_http_settings).
 
 recorder:
   # Keeps the 4G data disk from ever filling.

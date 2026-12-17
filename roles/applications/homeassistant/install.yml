@@ -210,6 +210,71 @@
       retries: 40
       delay: 5
 
+    # --- HTTP settings (reverse proxy trust) ---------------------------------
+    # Home Assistant keeps these in .storage/http, not configuration.yaml: a
+    # YAML http: block only becomes "pending" and reverts after 5 minutes
+    # unless someone confirms it in the UI, after which every proxied
+    # request got a 400. So they're written straight into the file's
+    # `stable` slot, with HA stopped (it rewrites the file while running).
+    # Only when they differ, so a normal run doesn't restart HA.
+    - name: Read Home Assistant's HTTP settings
+      slurp:
+        src: "{{ ha_config }}/.storage/http"
+      register: http_storage_raw
+
+    - name: Work out whether the proxy settings need writing
+      set_fact:
+        http_storage: "{{ http_storage_raw.content | b64decode | from_json }}"
+        http_wanted:
+          server_port: 8123
+          use_x_forwarded_for: true
+          # ONLY the actual proxy hops, never a subnet: nginx-proxy at its fixed
+          # address on ha_proxy (not the docker bridge -- dockerhost1 also runs
+          # the CI runners, and trusting the host gateway would let a workflow
+          # forge a home-network IP), service, vmwarebastion, and the AWS
+          # bastion over WireGuard.
+          trusted_proxies:
+            - "{{ ha_nginx_proxy_ip }}/32"
+            - 192.168.1.50/32
+            - 192.168.1.10/32
+            - 10.0.0.1/32
+          ip_ban_enabled: true
+          login_attempts_threshold: 10
+
+    - name: Write the proxy settings into the stable slot
+      when: >-
+        http_storage.data.pending is not none
+        or (http_storage.data.stable | dict2items | selectattr('key', 'in', http_wanted.keys() | list) | items2dict)
+           != http_wanted
+      block:
+        - name: Stop Home Assistant (it rewrites the file while running)
+          community.docker.docker_container:
+            name: homeassistant
+            state: stopped
+
+        - name: Write .storage/http (HA's own 3.2 format, its other stable fields kept)
+          copy:
+            dest: "{{ ha_config }}/.storage/http"
+            mode: "0600"
+            content: >-
+              {{ http_storage | combine({'data': {'stable': http_storage.data.stable | combine(http_wanted),
+                                                  'pending': None,
+                                                  'yaml_migration_done': True}}, recursive=True)
+                 | to_nice_json(indent=2) }}
+
+        - name: Start Home Assistant again
+          community.docker.docker_container:
+            name: homeassistant
+            state: started
+
+        - name: Wait for Home Assistant to answer again
+          uri:
+            url: "{{ ha_url }}/manifest.json"
+          register: ha_up_again
+          until: ha_up_again.status == 200
+          retries: 40
+          delay: 5
+
     # --- first install: owner account, created by us so nobody else can -----
     - name: Ask which onboarding steps are done
       uri:
