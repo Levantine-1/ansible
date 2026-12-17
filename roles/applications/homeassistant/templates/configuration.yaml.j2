@@ -1,11 +1,11 @@
-# Managed by ansible (roles/applications/homeassistant). Do not edit in HA:
-# changes here are overwritten on the next deploy. Templated with [[ ]] so
-# Home Assistant's own {{ }} templates pass through untouched.
+{% raw %}# Managed by ansible (roles/applications/homeassistant). Do not edit in HA:
+# changes here are overwritten on the next deploy. Home Assistant's own
+# template syntax sits inside raw blocks so ansible leaves it alone.
 
 homeassistant:
   name: Home
   unit_system: us_customary
-  time_zone: [[ ha_timezone ]]
+  time_zone: {% endraw %}{{ ha_timezone }}{% raw %}
   country: US
   currency: USD
   external_url: https://ha.levantine.io
@@ -31,7 +31,7 @@ default_config:
 http:
   use_x_forwarded_for: true
   # ONLY the actual proxy hops, never a whole subnet:
-  #   [[ ha_nginx_proxy_ip ]]  nginx-proxy on the dedicated [[ ha_network ]] network.
+  #   {% endraw %}{{ ha_nginx_proxy_ip }}{% raw %}  nginx-proxy on the dedicated {% endraw %}{{ ha_network }}{% raw %} network.
   #                    Not the docker bridge: dockerhost1 also runs the GitHub
   #                    runners, and trusting the host's own gateway would let
   #                    a workflow forge a home-network IP and skip the login.
@@ -39,7 +39,7 @@ http:
   #   192.168.1.10     vmwarebastion (ha.levantine.io)
   #   10.0.0.1         the AWS bastion, over WireGuard
   trusted_proxies:
-    - [[ ha_nginx_proxy_ip ]]
+    - {% endraw %}{{ ha_nginx_proxy_ip }}{% raw %}
     - 192.168.1.50
     - 192.168.1.10
     - 10.0.0.1
@@ -54,9 +54,9 @@ recorder:
 # integration provides climate.hvac, which has modes, fan and swing like
 # the real unit. Remove this (and point ac_entity at the real AC) once
 # the Midea integration is set up.
-[% if ha_use_demo_ac %]
+{% endraw %}{% if ha_use_demo_ac %}{% raw %}
 demo:
-[% endif %]
+{% endraw %}{% endif %}{% raw %}
 
 lovelace:
   dashboards:
@@ -67,3 +67,4 @@ lovelace:
       icon: mdi:air-conditioner
       show_in_sidebar: true
       require_admin: false
+{% endraw %}

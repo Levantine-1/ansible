@@ -12,7 +12,7 @@
 # state kept in HA itself is the user account and, once the AC is on Wi-Fi,
 # the Midea integration's config entry.
 #
-# Networking: HA sits on a small dedicated docker network ([[ ha_network ]]) with
+# Networking: HA sits on a small dedicated docker network (ha_proxy) with
 # nginx-proxy at a fixed address, and trusts X-Forwarded-For from exactly
 # that address (plus the outer proxies). That keeps the login-free home
 # network (trusted_networks) unforgeable -- see configuration.yaml.j2.
@@ -136,18 +136,15 @@
         creates: "{{ ha_config }}/custom_components/midea_ac/manifest.json"
       notify: restart homeassistant
 
-    # --- configuration (HA's own {{ }} templates pass through: [[ ]] here) --
+    # --- configuration -------------------------------------------------------
     - name: Deploy configuration.yaml, the AC package and the dashboard
       template:
         src: "templates/{{ item.src }}"
         dest: "{{ ha_config }}/{{ item.dest }}"
         mode: "0644"
-        variable_start_string: "[["
-        variable_end_string: "]]"
-        block_start_string: "[%"
-        block_end_string: "%]"
-        comment_start_string: "[#"
-        comment_end_string: "#]"
+        # Off so a newline right after a {% raw %}/{% endraw %} tag survives;
+        # Home Assistant's own template syntax sits inside those raw blocks.
+        trim_blocks: no
       loop:
         - { src: configuration.yaml.j2, dest: configuration.yaml }
         - { src: ac_control.yaml.j2, dest: packages/ac_control.yaml }

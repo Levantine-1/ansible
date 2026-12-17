@@ -1,4 +1,4 @@
-# Managed by ansible (roles/applications/homeassistant). AC control:
+{% raw %}# Managed by ansible (roles/applications/homeassistant). AC control:
 # defaults, sleep boost, and undoing manual changes after a while.
 #
 # The model: the helpers below ARE the app's settings ("defaults"). Nothing
@@ -10,7 +10,7 @@
 # starts timer.ac_override_reset; when it finishes, the desired state is
 # pushed again.
 #
-# The AC entity is [[ ac_entity ]] -- set by ac_entity in the role, so the
+# The AC entity is {% endraw %}{{ ac_entity }}{% raw %} -- set by ac_entity in the role, so the
 # real Midea unit replaces the demo stand-in with a one-line change.
 
 input_number:
@@ -32,7 +32,7 @@ input_number:
     mode: box
 
 # No `initial:` anywhere, so every value survives restarts. First-install
-# values are set once by the role (temperature [[ ac_initial_temp ]]°F, boost [[ ac_initial_boost_temp ]]°F);
+# values are set once by the role (temperature {% endraw %}{{ ac_initial_temp }}{% raw %}°F, boost {% endraw %}{{ ac_initial_boost_temp }}{% raw %}°F);
 # for the selects, the first option is the first-install value.
 input_select:
   ac_default_mode:
@@ -48,16 +48,16 @@ input_select:
     name: Fan speed
     icon: mdi:fan
     options:
-[% for m in ac_fan_modes %]
-      - "[[ m ]]"
-[% endfor %]
+{% endraw %}{% for m in ac_fan_modes %}{% raw %}
+      - "{% endraw %}{{ m }}{% raw %}"
+{% endraw %}{% endfor %}{% raw %}
   ac_default_swing:
     name: Vent swing
     icon: mdi:arrow-oscillating
     options:
-[% for m in ac_swing_modes %]
-      - "[[ m ]]"
-[% endfor %]
+{% endraw %}{% for m in ac_swing_modes %}{% raw %}
+      - "{% endraw %}{{ m }}{% raw %}"
+{% endraw %}{% endfor %}{% raw %}
 
 timer:
   sleep_boost:
@@ -67,7 +67,7 @@ timer:
   ac_override_reset:
     name: Manual override resets in
     icon: mdi:hand-back-left
-    duration: "[[ '%02d:%02d:00' | format(ac_override_minutes // 60, ac_override_minutes % 60) ]]"
+    duration: "{% endraw %}{{ '%02d:%02d:00' | format(ac_override_minutes // 60, ac_override_minutes % 60) }}{% raw %}"
     restore: true
 
 template:
@@ -96,7 +96,7 @@ script:
       # this runs from the same state change that updates the sensor, and
       # could otherwise read it a moment before it refreshes.
       - variables:
-          ac: "[[ ac_entity ]]"
+          ac: "{% endraw %}{{ ac_entity }}{% raw %}"
           boosting: "{{ is_state('timer.sleep_boost', 'active') }}"
           want_mode: "{{ 'cool' if boosting else states('input_select.ac_default_mode') }}"
           want_temp: >
@@ -167,8 +167,7 @@ script:
         target:
           entity_id: timer.sleep_boost
         data:
-          # Clamped to 15..60 minutes. (Spaced "[ [" on purpose: "[[" is the
-          # ansible variable delimiter in this template.)
+          # Clamped to 15..60 minutes. 
           duration: "{{ [ [15, (minutes | int)] | max, 60 ] | min * 60 }}"
       - action: timer.cancel
         target:
@@ -226,12 +225,12 @@ automation:
     alias: AC - manual change detected
     description: >
       The AC changed and HA didn't do it (its buttons or remote) -- start the
-      [[ ac_override_minutes ]]-minute timer that puts the app's settings back.
+      {% endraw %}{{ ac_override_minutes }}{% raw %}-minute timer that puts the app's settings back.
     mode: restart
     triggers:
       # No to/from: fires on attribute changes too (temperature, fan, swing).
       - trigger: state
-        entity_id: [[ ac_entity ]]
+        entity_id: {% endraw %}{{ ac_entity }}{% raw %}
     conditions:
       - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
       # parent_id is set on everything HA's own automations do.
@@ -242,7 +241,7 @@ automation:
       - delay: "00:00:10"
       - condition: "{{ is_state('script.ac_apply_desired', 'off') }}"
       - variables:
-          ac: "[[ ac_entity ]]"
+          ac: "{% endraw %}{{ ac_entity }}{% raw %}"
           want_mode: "{{ states('sensor.ac_desired_state') }}"
           differs: >
             {% set d = 'sensor.ac_desired_state' %}
@@ -278,3 +277,4 @@ automation:
     actions:
       - delay: "00:00:30"
       - action: script.ac_apply_desired
+{% endraw %}
