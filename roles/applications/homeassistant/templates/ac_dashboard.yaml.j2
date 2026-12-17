@@ -1,0 +1,122 @@
+# Managed by ansible (roles/applications/homeassistant). Built-in cards only.
+#
+# The controls edit the DEFAULTS (input_* helpers), not the AC directly; the
+# automations in packages/ac_control.yaml push them to the AC. So what this
+# page shows is always "what the AC should be doing".
+title: AC
+views:
+  - title: AC
+    path: ac
+    icon: mdi:air-conditioner
+    max_columns: 3
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: Settings
+            icon: mdi:tune
+          - type: tile
+            entity: input_number.ac_default_temp
+            name: Temperature
+            features_position: bottom
+            features:
+              - type: numeric-input
+                style: buttons
+          - type: tile
+            entity: input_select.ac_default_mode
+            name: Mode
+            features_position: bottom
+            features:
+              - type: select-options
+          - type: tile
+            entity: input_select.ac_default_fan
+            name: Fan speed
+            features_position: bottom
+            features:
+              - type: select-options
+          - type: tile
+            entity: input_select.ac_default_swing
+            name: Vent swing
+            features_position: bottom
+            features:
+              - type: select-options
+
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: Sleep boost
+            icon: mdi:sleep
+          - type: tile
+            entity: input_number.sleep_boost_temp
+            name: Boost temperature
+            features_position: bottom
+            features:
+              - type: numeric-input
+                style: buttons
+          - type: grid
+            columns: 4
+            square: false
+            cards:
+[% for m in [15, 30, 45, 60] %]
+              - type: button
+                name: "[[ m ]] min"
+                icon: mdi:timer-play-outline
+                show_state: false
+                tap_action:
+                  action: perform-action
+                  perform_action: script.sleep_boost_start
+                  data:
+                    minutes: "[[ m ]]"
+[% endfor %]
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: timer.sleep_boost
+                state_not: idle
+            card:
+              type: horizontal-stack
+              cards:
+                - type: tile
+                  entity: timer.sleep_boost
+                  name: Boost ends in
+                  state_content: remaining_time
+                - type: button
+                  name: Cancel boost
+                  icon: mdi:close-circle-outline
+                  show_state: false
+                  tap_action:
+                    action: perform-action
+                    perform_action: script.sleep_boost_cancel
+
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: Status
+            icon: mdi:information-outline
+          - type: tile
+            entity: [[ ac_entity ]]
+            name: AC right now
+            # Read-only here: changing the AC directly would just count as
+            # a manual override. Use the settings above.
+            tap_action:
+              action: none
+            icon_tap_action:
+              action: none
+          - type: tile
+            entity: sensor.ac_desired_state
+            name: App wants
+            state_content:
+              - state
+              - temperature
+              - fan_mode
+              - swing_mode
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: timer.ac_override_reset
+                state_not: idle
+            card:
+              type: tile
+              entity: timer.ac_override_reset
+              name: Manual change - app settings return in
+              state_content: remaining_time

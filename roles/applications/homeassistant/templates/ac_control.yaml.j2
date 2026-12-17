@@ -1,0 +1,280 @@
+# Managed by ansible (roles/applications/homeassistant). AC control:
+# defaults, sleep boost, and undoing manual changes after a while.
+#
+# The model: the helpers below ARE the app's settings ("defaults"). Nothing
+# sets the AC except script.ac_apply_desired, which pushes the desired state:
+#   - while timer.sleep_boost runs: cool at the boost temperature, with the
+#     default fan and swing;
+#   - otherwise: the defaults.
+# A change to the AC that HA didn't make (its physical buttons, its remote)
+# starts timer.ac_override_reset; when it finishes, the desired state is
+# pushed again.
+#
+# The AC entity is [[ ac_entity ]] -- set by ac_entity in the role, so the
+# real Midea unit replaces the demo stand-in with a one-line change.
+
+input_number:
+  ac_default_temp:
+    name: Temperature
+    icon: mdi:thermometer
+    min: 60
+    max: 86
+    step: 1
+    unit_of_measurement: "°F"
+    mode: box
+  sleep_boost_temp:
+    name: Boost temperature
+    icon: mdi:snowflake-thermometer
+    min: 60
+    max: 86
+    step: 1
+    unit_of_measurement: "°F"
+    mode: box
+
+# No `initial:` anywhere, so every value survives restarts. First-install
+# values are set once by the role (temperature [[ ac_initial_temp ]]°F, boost [[ ac_initial_boost_temp ]]°F);
+# for the selects, the first option is the first-install value.
+input_select:
+  ac_default_mode:
+    name: Mode
+    icon: mdi:air-conditioner
+    options:
+      - cool
+      - heat
+      - dry
+      - fan_only
+      - "off"
+  ac_default_fan:
+    name: Fan speed
+    icon: mdi:fan
+    options:
+[% for m in ac_fan_modes %]
+      - "[[ m ]]"
+[% endfor %]
+  ac_default_swing:
+    name: Vent swing
+    icon: mdi:arrow-oscillating
+    options:
+[% for m in ac_swing_modes %]
+      - "[[ m ]]"
+[% endfor %]
+
+timer:
+  sleep_boost:
+    name: Sleep boost
+    icon: mdi:sleep
+    restore: true
+  ac_override_reset:
+    name: Manual override resets in
+    icon: mdi:hand-back-left
+    duration: "[[ '%02d:%02d:00' | format(ac_override_minutes // 60, ac_override_minutes % 60) ]]"
+    restore: true
+
+template:
+  - sensor:
+      - name: AC desired state
+        unique_id: ac_desired_state
+        icon: mdi:target
+        state: >
+          {{ 'cool' if is_state('timer.sleep_boost', 'active') else states('input_select.ac_default_mode') }}
+        attributes:
+          temperature: >
+            {{ (states('input_number.sleep_boost_temp') if is_state('timer.sleep_boost', 'active')
+                else states('input_number.ac_default_temp')) | float(0) }}
+          fan_mode: "{{ states('input_select.ac_default_fan') }}"
+          swing_mode: "{{ states('input_select.ac_default_swing') }}"
+          boosting: "{{ is_state('timer.sleep_boost', 'active') }}"
+
+script:
+  ac_apply_desired:
+    alias: AC - apply desired state
+    icon: mdi:sync
+    mode: queued
+    max: 10
+    sequence:
+      # Computed from the helpers directly, not from sensor.ac_desired_state:
+      # this runs from the same state change that updates the sensor, and
+      # could otherwise read it a moment before it refreshes.
+      - variables:
+          ac: "[[ ac_entity ]]"
+          boosting: "{{ is_state('timer.sleep_boost', 'active') }}"
+          want_mode: "{{ 'cool' if boosting else states('input_select.ac_default_mode') }}"
+          want_temp: >
+            {{ (states('input_number.sleep_boost_temp') if boosting
+                else states('input_number.ac_default_temp')) | float(0) }}
+          want_fan: "{{ states('input_select.ac_default_fan') }}"
+          want_swing: "{{ states('input_select.ac_default_swing') }}"
+      - if: "{{ want_mode == 'off' }}"
+        then:
+          - if: "{{ not is_state(ac, 'off') }}"
+            then:
+              - action: climate.set_hvac_mode
+                target:
+                  entity_id: "{{ ac }}"
+                data:
+                  hvac_mode: "off"
+          - stop: "The AC is meant to be off."
+      - if: "{{ not is_state(ac, want_mode) }}"
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: "{{ ac }}"
+            data:
+              hvac_mode: "{{ want_mode }}"
+      - if: >
+          {{ want_mode in ['cool', 'heat', 'dry']
+             and ((state_attr(ac, 'temperature') | float(0)) - want_temp) | abs >= 0.5 }}
+        then:
+          - action: climate.set_temperature
+            target:
+              entity_id: "{{ ac }}"
+            data:
+              temperature: "{{ want_temp }}"
+      - if: >
+          {{ want_fan in (state_attr(ac, 'fan_modes') or [])
+             and state_attr(ac, 'fan_mode') != want_fan }}
+        then:
+          - action: climate.set_fan_mode
+            target:
+              entity_id: "{{ ac }}"
+            data:
+              fan_mode: "{{ want_fan }}"
+      - if: >
+          {{ want_swing in (state_attr(ac, 'swing_modes') or [])
+             and state_attr(ac, 'swing_mode') != want_swing }}
+        then:
+          - action: climate.set_swing_mode
+            target:
+              entity_id: "{{ ac }}"
+            data:
+              swing_mode: "{{ want_swing }}"
+
+  sleep_boost_start:
+    alias: Sleep boost - start
+    icon: mdi:sleep
+    mode: restart
+    fields:
+      minutes:
+        name: Minutes
+        required: true
+        default: 30
+        selector:
+          select:
+            options: ["15", "30", "45", "60"]
+    sequence:
+      # Starting while a boost runs restarts it with the new length.
+      - action: timer.start
+        target:
+          entity_id: timer.sleep_boost
+        data:
+          # Clamped to 15..60 minutes. (Spaced "[ [" on purpose: "[[" is the
+          # ansible variable delimiter in this template.)
+          duration: "{{ [ [15, (minutes | int)] | max, 60 ] | min * 60 }}"
+      - action: timer.cancel
+        target:
+          entity_id: timer.ac_override_reset
+      - action: script.ac_apply_desired
+
+  sleep_boost_cancel:
+    alias: Sleep boost - cancel
+    icon: mdi:close
+    sequence:
+      # The ac_boost_ended automation puts the defaults back.
+      - action: timer.cancel
+        target:
+          entity_id: timer.sleep_boost
+
+automation:
+  - id: ac_defaults_changed
+    alias: AC - settings changed
+    description: A default or the boost temperature changed in the app -- push it to the AC.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_number.ac_default_temp
+          - input_select.ac_default_mode
+          - input_select.ac_default_fan
+          - input_select.ac_default_swing
+          - input_number.sleep_boost_temp
+    conditions:
+      # Not the restore at startup (from_state is none then).
+      - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
+      - "{{ trigger.from_state.state not in ['unknown', 'unavailable'] }}"
+    actions:
+      - action: timer.cancel
+        target:
+          entity_id: timer.ac_override_reset
+      - action: script.ac_apply_desired
+
+  - id: ac_boost_ended
+    alias: AC - sleep boost ended
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.sleep_boost
+      - trigger: event
+        event_type: timer.cancelled
+        event_data:
+          entity_id: timer.sleep_boost
+    actions:
+      - action: script.ac_apply_desired
+
+  - id: ac_manual_override
+    alias: AC - manual change detected
+    description: >
+      The AC changed and HA didn't do it (its buttons or remote) -- start the
+      [[ ac_override_minutes ]]-minute timer that puts the app's settings back.
+    mode: restart
+    triggers:
+      # No to/from: fires on attribute changes too (temperature, fan, swing).
+      - trigger: state
+        entity_id: [[ ac_entity ]]
+    conditions:
+      - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
+      # parent_id is set on everything HA's own automations do.
+      - "{{ trigger.to_state.context.parent_id is none }}"
+    actions:
+      # Let any in-flight apply finish (its mode, temperature and fan calls
+      # land one after another), then judge the state as it settled.
+      - delay: "00:00:10"
+      - condition: "{{ is_state('script.ac_apply_desired', 'off') }}"
+      - variables:
+          ac: "[[ ac_entity ]]"
+          want_mode: "{{ states('sensor.ac_desired_state') }}"
+          differs: >
+            {% set d = 'sensor.ac_desired_state' %}
+            {{ not is_state(ac, want_mode)
+               or (want_mode in ['cool', 'heat', 'dry']
+                   and ((state_attr(ac, 'temperature') | float(0)) - (state_attr(d, 'temperature') | float(0))) | abs >= 0.5)
+               or (want_mode != 'off' and state_attr(d, 'fan_mode') in (state_attr(ac, 'fan_modes') or [])
+                   and state_attr(ac, 'fan_mode') != state_attr(d, 'fan_mode'))
+               or (want_mode != 'off' and state_attr(d, 'swing_mode') in (state_attr(ac, 'swing_modes') or [])
+                   and state_attr(ac, 'swing_mode') != state_attr(d, 'swing_mode')) }}
+      - condition: "{{ differs }}"
+      - action: timer.start
+        target:
+          entity_id: timer.ac_override_reset
+
+  - id: ac_override_reset_done
+    alias: AC - put the app's settings back
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.ac_override_reset
+    actions:
+      - action: script.ac_apply_desired
+
+  - id: ac_startup
+    alias: AC - apply on startup
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - delay: "00:00:30"
+      - action: script.ac_apply_desired

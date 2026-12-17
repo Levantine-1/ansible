@@ -1,0 +1,69 @@
+# Managed by ansible (roles/applications/homeassistant). Do not edit in HA:
+# changes here are overwritten on the next deploy. Templated with [[ ]] so
+# Home Assistant's own {{ }} templates pass through untouched.
+
+homeassistant:
+  name: Home
+  unit_system: us_customary
+  time_zone: [[ ha_timezone ]]
+  country: US
+  currency: USD
+  external_url: https://ha.levantine.io
+  internal_url: https://ha-lan.levantine.io
+  # The AC logic lives in packages/ (helpers, scripts, automations together).
+  packages: !include_dir_named packages
+  auth_providers:
+    # No login from the home network (10.69.69.0/24 -- the user's choice:
+    # any device on the home Wi-Fi gets in). Only works because http:
+    # below trusts exactly the real proxies, so the client IP HA sees is
+    # the true one and can't be forged from outside.
+    - type: trusted_networks
+      trusted_networks:
+        - 10.69.69.0/24
+      allow_bypass_login: true
+    # Normal login everywhere else (https://ha.levantine.io).
+    - type: homeassistant
+
+# The usual built-ins: frontend, history, logbook, mobile_app (the phone
+# app), person, etc.
+default_config:
+
+http:
+  use_x_forwarded_for: true
+  # ONLY the actual proxy hops, never a whole subnet:
+  #   [[ ha_nginx_proxy_ip ]]  nginx-proxy on the dedicated [[ ha_network ]] network.
+  #                    Not the docker bridge: dockerhost1 also runs the GitHub
+  #                    runners, and trusting the host's own gateway would let
+  #                    a workflow forge a home-network IP and skip the login.
+  #   192.168.1.50     service (ha-lan.levantine.io)
+  #   192.168.1.10     vmwarebastion (ha.levantine.io)
+  #   10.0.0.1         the AWS bastion, over WireGuard
+  trusted_proxies:
+    - [[ ha_nginx_proxy_ip ]]
+    - 192.168.1.50
+    - 192.168.1.10
+    - 10.0.0.1
+  ip_ban_enabled: true
+  login_attempts_threshold: 10
+
+recorder:
+  # Keeps the 4G data disk from ever filling.
+  purge_keep_days: 30
+
+# Stand-in for the Midea AC until it's on Wi-Fi: Home Assistant's demo
+# integration provides climate.hvac, which has modes, fan and swing like
+# the real unit. Remove this (and point ac_entity at the real AC) once
+# the Midea integration is set up.
+[% if ha_use_demo_ac %]
+demo:
+[% endif %]
+
+lovelace:
+  dashboards:
+    ac-control:
+      mode: yaml
+      filename: dashboards/ac.yaml
+      title: AC
+      icon: mdi:air-conditioner
+      show_in_sidebar: true
+      require_admin: false

@@ -1,0 +1,39 @@
+# Managed by ansible (roles/applications/homeassistant/lan_proxy.yml). Do not edit.
+#
+# Home Assistant's LAN entrance, on `service` -- the livecam-lan / pics-lan
+# pattern: the home LAN can't route to 192.168.1.0/24, service is on both.
+#
+# X-Forwarded-For carries the real home-LAN client address through to HA,
+# which trusts this hop (192.168.1.50) and so skips the login for
+# 10.69.69.0/24 (trusted_networks). Set, not appended, so nothing a client
+# sends in that header survives this hop.
+
+server {
+    listen 80;
+    server_name {{ ha_lan_hostname }};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name {{ ha_lan_hostname }};
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    location / {
+        # dockerhost1's nginx-proxy routes by Host to the HA container.
+        proxy_pass http://{{ ha_lan_upstream }};
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+
+        # Websockets: HA's whole UI runs over one.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}

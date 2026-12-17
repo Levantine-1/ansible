@@ -114,6 +114,29 @@
       # every app container below.
       register: container_start
 
+    # A recreated nginx-proxy is only on the default bridge. Put it back on
+    # any extra network that exists on this host (group_vars/DockerHosts:
+    # nginx_proxy_extra_networks), at its fixed address -- e.g. ha_proxy,
+    # where Home Assistant trusts X-Forwarded-For from that exact address.
+    - name: List docker networks on this host
+      command: docker network ls --format '{{ "{{" }}.Name{{ "}}" }}'
+      register: host_networks
+      changed_when: false
+
+    - name: List the networks nginx-proxy is on
+      command: docker inspect -f '{{ "{{" }}range $k, $v := .NetworkSettings.Networks{{ "}}" }}{{ "{{" }}$k{{ "}}" }} {{ "{{" }}end{{ "}}" }}' nginx-proxy
+      register: proxy_networks
+      changed_when: false
+
+    - name: Re-attach nginx-proxy to its extra networks
+      command: docker network connect --ip {{ item.ipv4_address }} {{ item.name }} nginx-proxy
+      loop: "{{ nginx_proxy_extra_networks | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when:
+        - item.name in host_networks.stdout_lines
+        - item.name not in proxy_networks.stdout.split()
+
     - name: Restart nginx-proxy container if image was pulled
       docker_container:
         name: nginx-proxy

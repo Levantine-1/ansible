@@ -18,3 +18,8 @@ edge_routes:
         server: immich.internal.levantine.io:2283
         # Phone video backups can be several GB each.
         max_body_size: 50000M
+    # No upstream/server: a container on a docker host, already routed by the
+    # VIRTUAL_HOST map -- this entry only adds the dedicated server block
+    # (websockets and long timeouts for Home Assistant's live UI).
+    ha.levantine.io:
+        max_body_size: 100M

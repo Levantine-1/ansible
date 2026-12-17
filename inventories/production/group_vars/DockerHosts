@@ -122,3 +122,21 @@ supported_containers:
     docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: booking-movie-ticket.levantine.io
+
+  # Home Assistant (the Midea AC). Third-party image, deployed by
+  # roles/applications/homeassistant/install.yml -- NOT by the ECR
+  # "Deploy Container" pipeline. Listed here so the nightly restart,
+  # remove_strays and the edge routing map (VIRTUAL_HOST) all know about it.
+  homeassistant:
+    docker_host: dockerhost1
+    env_vars:
+      VIRTUAL_HOST: ha.levantine.io,ha-lan.levantine.io
+      VIRTUAL_PORT: "8123"
+
+# Extra docker networks nginx-proxy must be on, with a fixed address, where
+# they exist on a host. Re-attached by configure-jwilder-nginx-proxy-
+# container.yml whenever it (re)creates nginx-proxy. ha_proxy is Home
+# Assistant's: HA trusts X-Forwarded-For only from 172.30.0.2, so the
+# address must not change (see roles/applications/homeassistant).
+nginx_proxy_extra_networks:
+  - { name: ha_proxy, ipv4_address: 172.30.0.2 }

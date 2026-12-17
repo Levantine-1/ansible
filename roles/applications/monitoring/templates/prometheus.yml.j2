@@ -92,6 +92,8 @@ scrape_configs:
           - https://booking-movie-ticket.levantine.io
           # Immich (roles/applications/immich), on its own VM, not a docker host.
           - https://pics.levantine.io
+          # Home Assistant (roles/applications/homeassistant), on dockerhost1.
+          - https://ha.levantine.io/manifest.json
           # livecam probes /login, not /: everything else there is behind a
           # session now, so / answers 302 and http_2xx would read a healthy
           # app as down. /login is the deepest unauthenticated page that

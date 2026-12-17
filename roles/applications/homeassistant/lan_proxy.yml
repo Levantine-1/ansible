@@ -1,0 +1,64 @@
+---
+# Home Assistant's LAN entrance: https://ha-lan.levantine.io on service, proxied to
+# dockerhost1 (nginx-proxy routes by Host to the HA container). Same pattern as roles/applications/livecam/lan_proxy.yml,
+# whose nginx systemd drop-in (wait for internal DNS, Restart=on-failure)
+# already covers this vhost too, so it isn't repeated here.
+#
+# The Route53 record (terraform route53/hosted_zones/levantine.io.tf) and an
+# OPNsense Unbound host override for internal clients point at service.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/homeassistant/lan_proxy.yml
+- name: Deploy the Home Assistant LAN reverse proxy
+  hosts: service
+  become: yes
+
+  vars:
+    ha_lan_hostname: ha-lan.levantine.io
+    ha_lan_listen_address: 10.69.69.50
+    ha_lan_upstream: dockerhost1.internal.levantine.io
+
+  tasks:
+    - name: Verify the wildcard certificate is present
+      stat:
+        path: /etc/nginx/certs/levantine.io/fullchain.pem
+      register: ha_lan_cert
+
+    - name: Fail if the certificate is missing
+      fail:
+        msg: >-
+          /etc/nginx/certs/levantine.io/fullchain.pem is missing on {{ inventory_hostname }}.
+          Run roles/os_configs/deploySSLCerts.yml first.
+      when: not ha_lan_cert.stat.exists
+
+    - name: Deploy the ha-lan nginx site config
+      template:
+        src: templates/ha-lan.conf.j2
+        dest: /etc/nginx/conf.d/ha-lan.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: ha_lan_conf
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: ha_lan_conf.changed
+
+    - name: Check that the vhost answers locally and reaches Home Assistant
+      command: >-
+        curl -sS --max-time 15
+        --resolve {{ ha_lan_hostname }}:443:{{ ha_lan_listen_address }}
+        -o /dev/null -w '%{http_code} %{ssl_verify_result}'
+        https://{{ ha_lan_hostname }}/manifest.json
+      register: ha_lan_probe
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: ha_lan_probe.stdout == "200 0"

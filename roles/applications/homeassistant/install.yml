@@ -1,0 +1,330 @@
+---
+# Home Assistant, for the Midea portable AC: a container on the docker host
+# named by supported_containers.homeassistant.docker_host (dockerhost1),
+# capped at 1 CPU / 768MB -- it controls one AC, it doesn't need a VM.
+#
+# Persistent data (config, SQLite history -- purged at 30 days -- and logs)
+# lives on its own 4G disk (scsi1, terraform/proxmox/vms.tf), mounted at
+# /opt/homeassistant, so it survives a rebuild of the host's root disk.
+#
+# Everything HA runs is YAML from this role: configuration.yaml, the AC logic
+# (packages/ac_control.yaml) and the dashboard (dashboards/ac.yaml). The only
+# state kept in HA itself is the user account and, once the AC is on Wi-Fi,
+# the Midea integration's config entry.
+#
+# Networking: HA sits on a small dedicated docker network ([[ ha_network ]]) with
+# nginx-proxy at a fixed address, and trusts X-Forwarded-For from exactly
+# that address (plus the outer proxies). That keeps the login-free home
+# network (trusted_networks) unforgeable -- see configuration.yaml.j2.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/homeassistant/install.yml -e hashicorp_vault_token=...
+- name: Install Home Assistant
+  hosts: DockerHosts
+  become: yes
+
+  vars:
+    ha_version: "2026.12.2"
+    ha_image: "ghcr.io/home-assistant/home-assistant:{{ ha_version }}"
+    ha_data: /opt/homeassistant
+    ha_config: /opt/homeassistant/config
+    ha_timezone: America/Los_Angeles
+    ha_network: ha_proxy
+    ha_subnet: 172.30.0.0/24
+    ha_gateway: 172.30.0.1
+    ha_nginx_proxy_ip: 172.30.0.2
+    ha_ip: 172.30.0.3
+    ha_url: "http://{{ ha_ip }}:8123"
+    ha_username: levantine
+    ha_vault_secret: kv/data/homeassistant/admin
+    # Midea Smart AC (mill1000/midea-ac-py, msmart-ng): local LAN control.
+    # No release assets upstream, so the tag's source archive is pinned by
+    # its sha256. Needs Home Assistant >= 2026.11.0 (its hacs.json).
+    midea_ac_version: "2026.11.1"
+    midea_ac_sha256: e9ec416a346bb7ec2a9c805fb8fd93d2be921fa9086a76faf884a2b1723f2f9e
+
+    # --- the AC -----------------------------------------------------------
+    # Until the Midea unit is on Wi-Fi, HA's demo climate.hvac stands in.
+    # To switch: set ha_use_demo_ac false, ac_entity to the real entity, and
+    # the two mode lists to its fan_modes / swing_modes (first = default).
+    ha_use_demo_ac: true
+    ac_entity: climate.hvac
+    ac_fan_modes: ["auto_low", "auto_high", "on_low", "on_high"]
+    ac_swing_modes: ["off", "auto", "1", "2", "3"]
+    ac_override_minutes: 30
+    ac_initial_temp: 76
+    ac_initial_boost_temp: 74
+
+  tasks:
+    - name: Skip docker hosts that don't run Home Assistant
+      meta: end_host
+      when: inventory_hostname_short != supported_containers['homeassistant'].docker_host
+
+    # --- data disk ------------------------------------------------------
+    - name: Identify the root disk, so it can never be a format target
+      shell: |
+        set -o pipefail
+        lsblk -no PKNAME "$(findmnt -no SOURCE /)"
+      args:
+        executable: /bin/bash
+      register: root_disk
+      changed_when: false
+
+    - name: Resolve the data disk (scsi1) to its current kernel device
+      command: readlink -f /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+      register: data_disk
+      changed_when: false
+
+    - name: Refuse to touch the disk holding the root filesystem
+      assert:
+        that: data_disk.stdout | trim | basename != root_disk.stdout | trim
+        fail_msg: "scsi1 resolved to the root disk ({{ data_disk.stdout }}). Refusing to format."
+
+    - name: Check whether the data disk already has a filesystem
+      command: "blkid -o value -s TYPE {{ data_disk.stdout | trim }}"
+      register: data_blkid
+      changed_when: false
+      failed_when: false
+
+    - name: Format the data disk (ext4) if blank
+      filesystem:
+        fstype: ext4
+        dev: "{{ data_disk.stdout | trim }}"
+      when: data_blkid.stdout == ""
+
+    - name: Mount the data disk at {{ ha_data }}
+      mount:
+        path: "{{ ha_data }}"
+        src: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+        fstype: ext4
+        opts: defaults,nofail
+        state: mounted
+
+    - name: Fail unless {{ ha_data }} is really the data disk
+      command: findmnt -no SOURCE --mountpoint {{ ha_data }}
+      register: ha_mount
+      changed_when: false
+      failed_when: ha_mount.stdout | trim != data_disk.stdout | trim
+
+    - name: Create the config directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ ha_config }}"
+        - "{{ ha_config }}/packages"
+        - "{{ ha_config }}/dashboards"
+        - "{{ ha_config }}/custom_components"
+
+    # --- Midea integration (ready for when the AC is on Wi-Fi) ------------
+    - name: Download midea-ac-py {{ midea_ac_version }}
+      get_url:
+        url: "https://codeload.github.com/mill1000/midea-ac-py/tar.gz/refs/tags/{{ midea_ac_version }}"
+        dest: "{{ ha_data }}/midea-ac-py-{{ midea_ac_version }}.tar.gz"
+        checksum: "sha256:{{ midea_ac_sha256 }}"
+        mode: "0644"
+
+    - name: Install it as custom_components/midea_ac
+      unarchive:
+        src: "{{ ha_data }}/midea-ac-py-{{ midea_ac_version }}.tar.gz"
+        dest: "{{ ha_config }}/custom_components"
+        remote_src: yes
+        include: ["midea-ac-py-{{ midea_ac_version }}/custom_components/midea_ac"]
+        extra_opts: ["--strip-components=2"]
+        creates: "{{ ha_config }}/custom_components/midea_ac/manifest.json"
+      notify: restart homeassistant
+
+    # --- configuration (HA's own {{ }} templates pass through: [[ ]] here) --
+    - name: Deploy configuration.yaml, the AC package and the dashboard
+      template:
+        src: "templates/{{ item.src }}"
+        dest: "{{ ha_config }}/{{ item.dest }}"
+        mode: "0644"
+        variable_start_string: "[["
+        variable_end_string: "]]"
+        block_start_string: "[%"
+        block_end_string: "%]"
+        comment_start_string: "[#"
+        comment_end_string: "#]"
+      loop:
+        - { src: configuration.yaml.j2, dest: configuration.yaml }
+        - { src: ac_control.yaml.j2, dest: packages/ac_control.yaml }
+        - { src: ac_dashboard.yaml.j2, dest: dashboards/ac.yaml }
+      notify: restart homeassistant
+
+    # --- network ------------------------------------------------------------
+    - name: Create the dedicated network shared with nginx-proxy
+      community.docker.docker_network:
+        name: "{{ ha_network }}"
+        ipam_config:
+          - subnet: "{{ ha_subnet }}"
+            gateway: "{{ ha_gateway }}"
+
+    - name: List the containers on it
+      command: docker network inspect -f '{{ "{{" }}range .Containers{{ "}}" }}{{ "{{" }}.Name{{ "}}" }} {{ "{{" }}end{{ "}}" }}' {{ ha_network }}
+      register: net_members
+      changed_when: false
+
+    # configure-jwilder-nginx-proxy-container.yml re-attaches this too, via
+    # nginx_proxy_extra_networks, if it ever recreates nginx-proxy.
+    - name: Attach nginx-proxy at its fixed address
+      command: docker network connect --ip {{ ha_nginx_proxy_ip }} {{ ha_network }} nginx-proxy
+      when: "'nginx-proxy' not in net_members.stdout.split()"
+
+    # --- container ------------------------------------------------------------
+    - name: Check the configuration before (re)starting
+      command: >-
+        docker run --rm -v {{ ha_config }}:/config {{ ha_image }}
+        python -m homeassistant --script check_config --config /config
+      register: check_config
+      changed_when: false
+      failed_when: check_config.rc != 0 or 'Failed config' in check_config.stdout
+
+    - name: Run Home Assistant
+      community.docker.docker_container:
+        name: homeassistant
+        image: "{{ ha_image }}"
+        state: started
+        restart_policy: unless-stopped
+        cpus: 1
+        memory: 768m
+        networks_cli_compatible: yes
+        networks:
+          - name: "{{ ha_network }}"
+            ipv4_address: "{{ ha_ip }}"
+        volumes:
+          - "{{ ha_config }}:/config"
+        env:
+          TZ: "{{ ha_timezone }}"
+          VIRTUAL_HOST: "{{ supported_containers['homeassistant'].env_vars.VIRTUAL_HOST }}"
+          VIRTUAL_PORT: "8123"
+      register: ha_container
+
+    - name: Apply config changes now
+      meta: flush_handlers
+
+    - name: Wait for Home Assistant to answer
+      uri:
+        url: "{{ ha_url }}/manifest.json"
+      register: ha_up
+      until: ha_up.status == 200
+      retries: 40
+      delay: 5
+
+    # --- first install: owner account, created by us so nobody else can -----
+    - name: Ask which onboarding steps are done
+      uri:
+        url: "{{ ha_url }}/api/onboarding"
+      register: onboarding
+
+    - name: Onboard (first install only)
+      when: >-
+        onboarding.json | selectattr('step', 'equalto', 'user')
+        | selectattr('done', 'equalto', false) | list | length > 0
+      block:
+        - name: Generate the owner's password
+          set_fact:
+            ha_password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=24) }}"
+          no_log: true
+
+        # Stored BEFORE the account exists, so it can never be lost.
+        - name: Store the credentials in Vault
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/{{ ha_vault_secret }}"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              data:
+                username: "{{ ha_username }}"
+                password: "{{ ha_password }}"
+          no_log: true
+
+        - name: Create the owner account
+          uri:
+            url: "{{ ha_url }}/api/onboarding/users"
+            method: POST
+            body_format: json
+            body:
+              client_id: "{{ ha_url }}/"
+              name: Levantine
+              username: "{{ ha_username }}"
+              password: "{{ ha_password }}"
+              language: en
+          register: ha_user
+          no_log: true
+
+        - name: Exchange the onboarding code for tokens
+          uri:
+            url: "{{ ha_url }}/auth/token"
+            method: POST
+            body_format: form-urlencoded
+            body:
+              grant_type: authorization_code
+              code: "{{ ha_user.json.auth_code }}"
+              client_id: "{{ ha_url }}/"
+          register: ha_tokens
+          no_log: true
+
+        - name: Finish the remaining onboarding steps
+          uri:
+            url: "{{ ha_url }}/api/onboarding/{{ item.path }}"
+            method: POST
+            headers:
+              Authorization: "Bearer {{ ha_tokens.json.access_token }}"
+            body_format: json
+            body: "{{ item.body }}"
+          loop:
+            - { path: core_config, body: {} }
+            - { path: analytics, body: {} }
+            - { path: integration, body: { client_id: "{{ ha_url }}/", redirect_uri: "{{ ha_url }}/?auth_callback=1" } }
+          loop_control:
+            label: "{{ item.path }}"
+          no_log: true
+
+        - name: Keep the refresh token in Vault too (for scripted checks)
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/{{ ha_vault_secret }}"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              data:
+                username: "{{ ha_username }}"
+                password: "{{ ha_password }}"
+                refresh_token: "{{ ha_tokens.json.refresh_token }}"
+          no_log: true
+
+        # input_numbers start at their minimum the first time ever; set the
+        # intended first values once. Afterwards they're the user's.
+        - name: Set the first-install temperatures
+          uri:
+            url: "{{ ha_url }}/api/services/input_number/set_value"
+            method: POST
+            headers:
+              Authorization: "Bearer {{ ha_tokens.json.access_token }}"
+            body_format: json
+            body:
+              entity_id: "{{ item.entity }}"
+              value: "{{ item.value }}"
+          loop:
+            - { entity: input_number.ac_default_temp, value: "{{ ac_initial_temp }}" }
+            - { entity: input_number.sleep_boost_temp, value: "{{ ac_initial_boost_temp }}" }
+          loop_control:
+            label: "{{ item.entity }}"
+          register: set_initial
+          until: set_initial.status == 200
+          retries: 12
+          delay: 5
+
+  handlers:
+    - name: restart homeassistant
+      community.docker.docker_container:
+        name: homeassistant
+        state: started
+        restart: yes
+      when: ha_container is defined and not ha_container.changed

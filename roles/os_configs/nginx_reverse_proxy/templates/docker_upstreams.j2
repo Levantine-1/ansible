@@ -20,7 +20,7 @@ upstream {{ h }} {
 }
 {% endfor %}
 {# Non-container sites (edge_routes in group_vars/Nginx), e.g. Immich's VM. #}
-{% for host, r in (edge_routes | default({})) | dictsort %}
+{% for host, r in (edge_routes | default({})) | dictsort if r.upstream is defined %}
 upstream {{ r.upstream }} {
   server {{ r.server }};
 }
@@ -33,7 +33,7 @@ map $host $docker_upstream {
   {{ vhost | trim }} {{ c.docker_host }};  # {{ name }}
 {% endfor %}
 {% endfor %}
-{% for host, r in (edge_routes | default({})) | dictsort %}
+{% for host, r in (edge_routes | default({})) | dictsort if r.upstream is defined %}
   {{ host }} {{ r.upstream }};  # edge route
 {% endfor %}
 }
