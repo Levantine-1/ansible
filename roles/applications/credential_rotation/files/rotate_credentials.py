@@ -305,6 +305,153 @@ class DatagatewayDbUser(ProxysqlField):
         return f"sbuser changed in MySQL + ProxySQL, login through ProxySQL OK, DataGateway redeployed (Semaphore task {task})"
 
 
+SEMAPHORE = "http://127.0.0.1:13000"
+ZAMMAD = "http://127.0.0.1:18080"
+GRAFANA = "http://127.0.0.1:3001"
+ANSIBLE = ("cd /home/automation/ansible && sudo -u automation ansible-playbook -i inventories/production/production.ini "
+           "--user automation --private-key /home/automation/.ssh/automation.pem ")
+
+
+def http(url, body=None, headers=None, method=None):
+    h = dict(headers or {})
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["Content-Type"] = "application/json"
+    r = urllib.request.Request(url, data=data, headers=h, method=method or ("POST" if data is not None else "GET"))
+    with urllib.request.urlopen(r, timeout=30) as x:
+        raw = x.read()
+        try:
+            return x.status, (json.loads(raw) if raw else None), x.headers
+        except ValueError:
+            return x.status, raw.decode(errors="replace"), x.headers
+
+
+def basic(user, pw):
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
+
+
+def run_playbook(path):
+    p = subprocess.run(ANSIBLE + path + " 2>&1 | tail -3", shell=True, capture_output=True, text=True)
+    if "failed=0" not in p.stdout or "unreachable=0" not in p.stdout:
+        raise RuntimeError(f"{path}: {p.stdout.strip()[-300:]}")
+
+
+def semaphore_session(pw):
+    _, _, hdrs = http(f"{SEMAPHORE}/api/auth/login", {"auth": "admin", "password": pw})
+    return {"Cookie": hdrs.get("Set-Cookie").split(";")[0]}
+
+
+class SemaphoreAdmin:
+    """Semaphore's admin login. Scripts read it from Vault when they run;
+    people reach Semaphore through the ops dashboard's token autologin."""
+    name, kv_path, interval = "semaphore-admin", "semaphore/admin", 90
+    stamp = "admin_password_rotated_at"
+
+    def current(self):
+        return kv_read(self.kv_path)
+
+    def rotate(self):
+        old, new = self.current()["admin_password"], new_password()
+        sess = semaphore_session(old)
+        uid = http(f"{SEMAPHORE}/api/user", headers=sess)[1]["id"]
+        http(f"{SEMAPHORE}/api/users/{uid}/password", {"password": new}, sess)
+        semaphore_session(new)  # proves it
+        kv_update(self.kv_path, {"admin_password": new}, self.stamp)
+        return "admin password changed, login OK"
+
+
+class SemaphoreCiToken:
+    """The Semaphore API token GitHub Actions uses (read from Vault on each
+    run via OIDC, so nothing to redeploy)."""
+    name, kv_path, interval = "semaphore-ci-token", "semaphore/ci_api_token", 90
+
+    def current(self):
+        return kv_read(self.kv_path)
+
+    def rotate(self):
+        old = self.current()["token"]
+        sess = semaphore_session(kv_read("semaphore/admin")["admin_password"])
+        tok = http(f"{SEMAPHORE}/api/user/tokens", {}, sess)[1]["id"]
+        assert http(f"{SEMAPHORE}/api/projects", headers={"Authorization": f"Bearer {tok}"})[0] == 200
+        kv_update(self.kv_path, {"token": tok, "purpose": "GitHub Actions -> Semaphore deploys (read via Vault OIDC)"})
+        try:
+            http(f"{SEMAPHORE}/api/user/tokens/{old}", headers=sess, method="DELETE")
+            gone = "old token deleted"
+        except urllib.error.HTTPError as e:
+            gone = f"old token NOT deleted ({e.code}: owned by another user?)"
+        return f"new token stored; {gone}"
+
+
+class GrafanaAdmin:
+    """Grafana's admin login (monitoring stack on service)."""
+    name, kv_path, interval = "grafana-admin", "monitoring/admin", 90
+
+    def current(self):
+        return kv_read(self.kv_path)
+
+    def rotate(self):
+        new = new_password()
+        p = subprocess.run(["docker", "exec", "-i", "grafana", "grafana", "cli", "admin", "reset-admin-password",
+                            "--password-from-stdin"], input=new + "\n", capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError(p.stderr.strip()[-200:])
+        assert http(f"{GRAFANA}/api/user", headers=basic("admin", new))[0] == 200
+        kv_update(self.kv_path, {"grafana_admin_password": new})
+        return "admin password reset, API login OK"
+
+
+class ZammadAdmin:
+    """Zammad's automation admin account (password; its API token is
+    separate, below). People log in through the dashboard's SSO."""
+    name, kv_path, interval = "zammad-admin", "zammad/admin", 90
+    stamp = "admin_password_rotated_at"
+
+    def current(self):
+        return kv_read(self.kv_path)
+
+    def rotate(self):
+        cur, new = self.current(), new_password()
+        tok = {"Authorization": f"Token token={cur['api_token']}"}
+        me = http(f"{ZAMMAD}/api/v1/users/me", headers=tok)[1]
+        http(f"{ZAMMAD}/api/v1/users/{me['id']}", {"password": new}, tok, method="PUT")
+        assert http(f"{ZAMMAD}/api/v1/users/me", headers=basic(cur["admin_email"], new))[0] == 200
+        kv_update(self.kv_path, {"admin_password": new}, self.stamp)
+        return "admin password changed, login OK"
+
+
+class ZammadApiToken:
+    """Zammad API token of the admin account, used by the alert relay
+    (monitoring) and the incident agent -- both get it at deploy time, so
+    both are redeployed before the old token is deleted."""
+    name, kv_path, interval = "zammad-api-token", "zammad/admin", 90
+    stamp = "api_token_rotated_at"
+
+    def current(self):
+        return kv_read(self.kv_path)
+
+    def rotate(self):
+        cur = self.current()
+        oldh = {"Authorization": f"Token token={cur['api_token']}"}
+        tokens = http(f"{ZAMMAD}/api/v1/user_access_token", headers=oldh)[1]
+        tokens = tokens.get("tokens", tokens) if isinstance(tokens, dict) else tokens
+        perms = sorted({p for t in tokens for p in (t.get("preferences") or {}).get("permission", [])}) or ["admin", "ticket.agent"]
+        name = "automation-" + NOW.strftime("%Y%m%d")
+        created = http(f"{ZAMMAD}/api/v1/user_access_token", {"name": name, "permission": perms}, oldh)[1]
+        newtok = created["token"]
+        newh = {"Authorization": f"Token token={newtok}"}
+        assert http(f"{ZAMMAD}/api/v1/users/me", headers=newh)[0] == 200
+        kv_update(self.kv_path, {"api_token": newtok}, self.stamp)
+        run_playbook("roles/applications/monitoring/install.yml")
+        run_playbook("roles/applications/incident-agent/install.yml")
+        removed = 0
+        for t in tokens:
+            if t.get("name") != name and t.get("id") != created.get("id"):
+                http(f"{ZAMMAD}/api/v1/user_access_token/{t['id']}", headers=newh, method="DELETE")
+                removed += 1
+        return f"token {name} ({len(perms)} permissions), relay + incident agent redeployed, {removed} old token(s) deleted"
+
+
 HANDLERS = [
     ProxmoxToken("proxmox-token-3800xt", "10.69.69.40", "proxmox/api_token", env_file=PROXMOX_ENV),
     ProxmoxToken("proxmox-token-fx8200", "10.69.69.41", "proxmox/host2/api_token"),
@@ -313,6 +460,11 @@ HANDLERS = [
     ProxysqlAdmin(),
     ProxysqlMonitor(),
     DatagatewayDbUser(),
+    SemaphoreAdmin(),
+    SemaphoreCiToken(),
+    GrafanaAdmin(),
+    ZammadAdmin(),
+    ZammadApiToken(),
 ]
 
 
