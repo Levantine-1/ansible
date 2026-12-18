@@ -1,0 +1,175 @@
+---
+# Percona XtraDB Cluster TLS from Vault's internal CA (Vault plan, phase 4).
+#
+# Each node gets its own certificate from pki_int/issue/internal (1 year,
+# for its name and IP); Galera's node-to-node channel, SST and MySQL's own
+# TLS all use it (paths in templates/mysqld.cnf.j2, unchanged). It replaces
+# the MySQL auto-generated set that used to be shared through
+# kv/percona_cluster/certificates -- that set's CA key was in the leaked KV
+# dump, so the old CA must end up untrusted.
+#
+# Galera nodes verify each other against ca.pem, so a CA change is a
+# three-step rolling migration (-e percona_tls_phase=...):
+#   trust   ca.pem = old CA + Vault CA; certificates unchanged
+#   switch  each node moves to its Vault certificate (both CAs still trusted)
+#   final   ca.pem = Vault CA only; the old CA key is deleted. The default,
+#           and the steady state: rerun to renew (certs older than ~8 months
+#           are re-issued; renewal is weekly via ssh-host-certs' sibling
+#           timer, percona-certs.timer on service).
+# Nodes go one at a time (serial: 1). A node only restarts when the cluster
+# is whole (3 nodes, Synced), and the run stops unless it rejoins Synced.
+#
+# Fresh cluster: run with -e percona_tls_restart=false before bootstrapping.
+- name: Percona cluster certificates from Vault
+  hosts: PerconaCluster
+  become: yes
+  serial: 1
+  gather_facts: yes
+
+  vars:
+    percona_tls_phase: final
+    percona_tls_restart: true
+    percona_cert_renew_seconds: "{{ 125 * 86400 }}"   # re-issue with <125 days left
+    percona_cluster_size: 3
+    mysql_dir: /var/lib/mysql
+
+  tasks:
+    - name: Check the phase
+      assert:
+        that: percona_tls_phase in ['trust', 'switch', 'final']
+
+    - name: Root password for status queries
+      set_fact:
+        percona_creds: "{{ lookup('hashi_vault', 'secret=kv/data/percona_cluster/pxc-cluster ' ~ vault_lookup_auth ~ ' url=' ~ hashicorp.vault.address) }}"
+      no_log: true
+
+    - name: Vault CA chain (intermediate + root, public endpoint)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/ca_chain"
+        return_content: yes
+      delegate_to: localhost
+      become: no
+      register: vault_ca_chain
+
+    - name: Keep a copy of the old (MySQL auto-generated) CA during the migration
+      shell: |
+        if [ ! -f {{ mysql_dir }}/legacy-ca.pem ] && \
+           ! openssl x509 -in {{ mysql_dir }}/ca.pem -noout -issuer | grep -q "Levantine Homelab"; then
+          cp -p {{ mysql_dir }}/ca.pem {{ mysql_dir }}/legacy-ca.pem && echo copied
+        fi
+      register: legacy_copy
+      changed_when: "'copied' in legacy_copy.stdout"
+      when: percona_tls_phase != 'final'
+
+    - name: Read the old CA
+      slurp:
+        src: "{{ mysql_dir }}/legacy-ca.pem"
+      register: legacy_ca
+      when: percona_tls_phase != 'final'
+
+    - name: Does the current certificate need (re)issuing?
+      shell: >
+        openssl x509 -in {{ mysql_dir }}/server-cert.pem -noout -checkend {{ percona_cert_renew_seconds }} >/dev/null
+        && openssl x509 -in {{ mysql_dir }}/server-cert.pem -noout -issuer | grep -q "Levantine Homelab Intermediate CA"
+      register: cert_ok
+      failed_when: false
+      changed_when: false
+
+    - name: Issue this node's certificate
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/issue/internal"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          common_name: "{{ inventory_hostname }}"
+          ip_sans: "{{ ansible_default_ipv4.address }}"
+          ttl: 8760h
+      delegate_to: localhost
+      become: no
+      register: issued
+      no_log: true
+      when: percona_tls_phase != 'trust' and cert_ok.rc != 0
+
+    - name: Write the CA bundle
+      copy:
+        content: >-
+          {{ ((legacy_ca.content | b64decode | trim ~ '\n') if percona_tls_phase != 'final' else '')
+             ~ (vault_ca_chain.content | trim) ~ '\n' }}
+        dest: "{{ mysql_dir }}/ca.pem"
+        owner: mysql
+        group: mysql
+        mode: "0644"
+      register: ca_file
+
+    - name: Write the certificate (with its intermediate) and key
+      copy:
+        content: "{{ item.content }}"
+        dest: "{{ mysql_dir }}/{{ item.name }}"
+        owner: mysql
+        group: mysql
+        mode: "{{ item.mode }}"
+      loop:
+        - name: server-cert.pem
+          mode: "0644"
+          content: "{{ issued.json.data.certificate | default('') | trim }}\n{{ issued.json.data.issuing_ca | default('') | trim }}\n"
+        - name: server-key.pem
+          mode: "0600"
+          content: "{{ issued.json.data.private_key | default('') | trim }}\n"
+      loop_control:
+        label: "{{ item.name }}"
+      register: cert_files
+      no_log: true
+      when: issued is not skipped
+
+    - name: Remove the old CA's private key and the migration copy
+      file:
+        path: "{{ mysql_dir }}/{{ item }}"
+        state: absent
+      loop: [ca-key.pem, legacy-ca.pem]
+      when: percona_tls_phase == 'final'
+
+    - name: Restart this node, only while the cluster is whole
+      when: percona_tls_restart | bool and (ca_file is changed or cert_files is changed)
+      block:
+        - name: Cluster must be complete and this node Synced before a restart
+          command: >
+            mysql -N -B -e "SHOW STATUS WHERE Variable_name IN
+            ('wsrep_cluster_size','wsrep_local_state_comment')"
+          environment:
+            MYSQL_PWD: "{{ percona_creds.root_password }}"
+          register: pre_status
+          changed_when: false
+          failed_when: >-
+            (pre_status.stdout_lines | select('match', 'wsrep_cluster_size') | first | default('x 0')).split() | last | int != percona_cluster_size | int
+            or 'Synced' not in pre_status.stdout
+
+        - name: Restart mysql
+          service:
+            name: mysql
+            state: restarted
+
+        - name: Wait until the node is back, Synced, cluster whole
+          command: >
+            mysql -N -B -e "SHOW STATUS WHERE Variable_name IN
+            ('wsrep_cluster_size','wsrep_local_state_comment')"
+          environment:
+            MYSQL_PWD: "{{ percona_creds.root_password }}"
+          register: post_status
+          changed_when: false
+          failed_when: false
+          until: >-
+            post_status.rc == 0
+            and (post_status.stdout_lines | select('match', 'wsrep_cluster_size') | first | default('x 0')).split() | last | int == percona_cluster_size | int
+            and 'Synced' in post_status.stdout
+          retries: 60
+          delay: 5
+
+        - name: Stop the rollout if it did not rejoin
+          fail:
+            msg: "{{ inventory_hostname }} did not rejoin Synced: {{ post_status.stdout | default(post_status.stderr) }}"
+          when: >-
+            not (post_status.rc == 0
+                 and (post_status.stdout_lines | select('match', 'wsrep_cluster_size') | first | default('x 0')).split() | last | int == percona_cluster_size | int
+                 and 'Synced' in post_status.stdout)
