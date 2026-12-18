@@ -1,25 +1,44 @@
-storage "file" {
-  path    = "/var/lib/vault/data"
+# Integrated (Raft) storage, single node. Migrated from the `file` backend
+# on 2026-12-18 so `vault operator raft snapshot` exists (the old backend had
+# no snapshot at all). See configure_hvault_server.yml for the one-off
+# migration step.
+storage "raft" {
+  path    = "{{ vault_raft_path }}"
+  node_id = "{{ inventory_hostname_short }}"
 }
 
+# Plain HTTP, kept only while clients move to the HTTPS listener below.
+# Everything that still uses http://vault.internal.levantine.io:8200 or
+# http://192.168.1.41:8200 keeps working until then. Remove this listener
+# once nothing uses it (Vault plan, phase 0).
 listener "tcp" {
   address     = "{{ inventory_hostname }}:8200"
   tls_disable = "true"
 }
 
-api_addr = "http://localhost:8200"
-ui = true
-
-# Enable KV secret engine version 2
-secrets {
-  engine = {
-    kv_v2 = {
-      path = "secret/"
-      version = 2
-    }
-  }
+{% if vault_tls_enabled %}
+# HTTPS as https://{{ vault_public_name }}:8443 -- a LAN-only DNS name
+# (OPNsense override) covered by the Let's Encrypt *.levantine.io wildcard,
+# deployed by roles/os_configs/deploySSLCerts.yml on every renewal. Vault
+# re-reads the files on SIGHUP (`systemctl reload vault`).
+listener "tcp" {
+  address       = "0.0.0.0:8443"
+  tls_cert_file = "/etc/vault.d/tls/fullchain.pem"
+  tls_key_file  = "/etc/vault.d/tls/privkey.pem"
+  tls_min_version = "tls12"
 }
 
+api_addr = "https://{{ vault_public_name }}:8443"
+{% else %}
+api_addr = "http://{{ inventory_hostname }}:8200"
+{% endif %}
+cluster_addr = "https://{{ inventory_hostname }}:8201"
+
+# Raft recommends this; the VM has no swap pressure to protect against
+# and mlock interacts badly with Raft's memory-mapped database.
+disable_mlock = true
+
+ui = true
 
 log_requests_level = "info"
 log_level = "info"

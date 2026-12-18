@@ -127,3 +127,47 @@
     - name: Reload nginx-proxy to serve the new certificate
       command: docker exec nginx-proxy nginx -s reload
       when: proxy_certs.changed and (nginx_proxy_running.stdout | default('')) | length > 0
+# Vault serves HTTPS as vault.levantine.io:8443 (LAN-only DNS name) with the
+# same wildcard. Part of the weekly renewal like every other host; Vault
+# re-reads the files on SIGHUP, so there's no restart and no reseal.
+- name: Deploy the wildcard cert to Vault
+  hosts: Vault
+  become: yes
+
+  vars_files:
+    - ../../vault.yml
+
+  tasks:
+    - name: Retrieve the levantine.io certificate from Vault
+      set_fact:
+        vault_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+      no_log: true
+
+    - name: Create the TLS directory
+      file:
+        path: /etc/vault.d/tls
+        state: directory
+        owner: root
+        group: vault
+        mode: "0750"
+
+    - name: Deploy the certificate and key
+      copy:
+        content: "{{ vault_ssl_certs[item.key] }}"
+        dest: "/etc/vault.d/tls/{{ item.key }}.pem"
+        owner: root
+        group: vault
+        mode: "{{ item.mode }}"
+      loop:
+        - { key: fullchain, mode: "0644" }
+        - { key: privkey, mode: "0640" }
+      loop_control:
+        label: "{{ item.key }}.pem"
+      no_log: true
+      register: vault_certs
+
+    - name: Make Vault re-read the certificate
+      service:
+        name: vault
+        state: reloaded
+      when: vault_certs.changed

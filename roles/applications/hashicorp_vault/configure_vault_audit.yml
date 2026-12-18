@@ -1,0 +1,38 @@
+---
+# Turns on Vault's file audit device: every request and response, with
+# secret values HMAC'd, written to /var/log/vault/audit.log (rotated daily,
+# 30 days kept -- see configure_hvault_server.yml). Needs Vault unsealed and
+# a token allowed to manage sys/audit.
+#
+# Note: with an audit device enabled, Vault refuses requests it cannot log.
+# If /var fills up, Vault stops answering -- the disk is watched by the
+# existing node-exporter disk alerts.
+- name: Enable the Vault file audit device
+  hosts: service
+  gather_facts: no
+
+  vars_files:
+    - ../../../vault.yml
+
+  tasks:
+    - name: List audit devices
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/audit"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: audit_devices
+
+    - name: Enable the file audit device
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/audit/file"
+        method: PUT
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: file
+          options:
+            file_path: /var/log/vault/audit.log
+            mode: "0640"
+        status_code: [200, 204]
+      when: "'file/' not in audit_devices.json"

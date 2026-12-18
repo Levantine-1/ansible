@@ -1,0 +1,80 @@
+---
+# Installs the Vault unseal watchdog on `service`: a one-minute timer that
+# unseals Vault whenever it reports sealed. See
+# files/vault_unseal_watchdog.py for the trade-off.
+#
+# This playbook deliberately does NOT write /etc/vault-unseal-keys. Put 3 of
+# the 5 current key shares there by hand (root:root 0600), from 1Password
+# (Homelab vault, "HashiCorp Vault Keys"). Without the file the watchdog only
+# reports.
+- name: Install the Vault unseal watchdog
+  hosts: service
+  become: yes
+
+  tasks:
+    - name: Deploy the watchdog script
+      copy:
+        src: files/vault_unseal_watchdog.py
+        dest: /usr/local/bin/vault_unseal_watchdog.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Check for the unseal keys file
+      stat:
+        path: /etc/vault-unseal-keys
+      register: unseal_keys
+
+    - name: Warn when the keys file is missing (manual-unseal mode)
+      debug:
+        msg: "/etc/vault-unseal-keys is missing: the watchdog will only report a sealed Vault, not unseal it."
+      when: not unseal_keys.stat.exists
+
+    - name: Enforce root-only permissions on the keys file
+      file:
+        path: /etc/vault-unseal-keys
+        owner: root
+        group: root
+        mode: "0600"
+      when: unseal_keys.stat.exists
+
+    - name: Deploy the watchdog service
+      copy:
+        dest: /etc/systemd/system/vault-unseal-watchdog.service
+        content: |
+          [Unit]
+          Description=Unseal Vault if it is sealed
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          Environment=VAULT_ADDR={{ hashicorp.vault.address }}
+          ExecStart=/usr/local/bin/vault_unseal_watchdog.py
+      register: watchdog_service
+
+    - name: Deploy the watchdog timer
+      copy:
+        dest: /etc/systemd/system/vault-unseal-watchdog.timer
+        content: |
+          [Unit]
+          Description=Check every minute whether Vault needs unsealing
+
+          [Timer]
+          OnBootSec=1min
+          OnUnitActiveSec=1min
+          AccuracySec=5s
+
+          [Install]
+          WantedBy=timers.target
+      register: watchdog_timer
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: watchdog_service.changed or watchdog_timer.changed
+
+    - name: Enable and start the watchdog timer
+      systemd:
+        name: vault-unseal-watchdog.timer
+        enabled: yes
+        state: started

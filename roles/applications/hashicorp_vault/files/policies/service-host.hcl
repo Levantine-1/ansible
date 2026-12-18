@@ -59,3 +59,9 @@ path "kv/metadata/*" {
 path "kv/data/*" {
   capabilities = ["read"]
 }
+# Raft snapshot for the nightly backup (vault_backup role), since the
+# 2026-12-18 move to integrated storage. A snapshot is barrier-encrypted:
+# useless without the unseal keys.
+path "sys/storage/raft/snapshot" {
+  capabilities = ["read"]
+}

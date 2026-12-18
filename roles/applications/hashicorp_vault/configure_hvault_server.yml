@@ -3,6 +3,10 @@
   hosts: Vault
   become: yes
 
+  vars:
+    vault_raft_path: /var/lib/vault/raft
+    vault_public_name: vault.levantine.io
+
 # https://developer.hashicorp.com/vault/tutorials/getting-started/getting-started-install
   tasks:
     - name: Check if vault is currently installed
@@ -75,6 +79,115 @@
         owner: vault
         group: vault
 
+    - name: Create the TLS directory (certs come from roles/os_configs/deploySSLCerts.yml)
+      file:
+        path: /etc/vault.d/tls
+        state: directory
+        mode: '0750'
+        owner: root
+        group: vault
+
+    - name: Check whether the TLS certificate has been deployed
+      stat:
+        path: /etc/vault.d/tls/fullchain.pem
+      register: vault_tls_cert
+
+    - name: Serve HTTPS only once a certificate exists (fresh hosts start HTTP-only)
+      set_fact:
+        vault_tls_enabled: "{{ vault_tls_cert.stat.exists }}"
+
+    - name: Create the Raft data directory
+      file:
+        path: "{{ vault_raft_path }}"
+        state: directory
+        mode: '0750'
+        owner: vault
+        group: vault
+
+    - name: Create the audit log directory
+      # The file audit device itself is enabled by configure_vault_audit.yml,
+      # which needs an unsealed Vault and a token.
+      file:
+        path: /var/log/vault
+        state: directory
+        mode: '0750'
+        owner: vault
+        group: vault
+
+    - name: Rotate the audit log daily, keeping 30 days
+      copy:
+        dest: /etc/logrotate.d/vault-audit
+        mode: '0644'
+        content: |
+          /var/log/vault/audit.log {
+              daily
+              rotate 30
+              compress
+              delaycompress
+              missingok
+              notifempty
+              create 0640 vault vault
+              postrotate
+                  systemctl reload vault >/dev/null 2>&1 || true
+              endscript
+          }
+
+    # One-off: the `file` storage backend (used until 2026-12-18) has no
+    # snapshots, so move its data into Raft. Runs only while the old data
+    # exists and Raft is still empty; the old directory is kept, renamed, as
+    # a rollback copy. Vault comes back sealed afterwards, as after any
+    # restart.
+    - name: Check for data left in the old file backend
+      stat:
+        path: /var/lib/vault/data
+      register: vault_file_backend
+
+    - name: Check whether Raft already holds data
+      stat:
+        path: "{{ vault_raft_path }}/vault.db"
+      register: vault_raft_db
+
+    - name: Migrate file storage to Raft
+      when: vault_file_backend.stat.exists and not vault_raft_db.stat.exists
+      block:
+        - name: Stop Vault for the migration
+          service:
+            name: vault
+            state: stopped
+
+        - name: Write the migration config
+          copy:
+            dest: /etc/vault.d/migrate.hcl
+            mode: '0644'
+            content: |
+              storage_source "file" {
+                path = "/var/lib/vault/data"
+              }
+              storage_destination "raft" {
+                path    = "{{ vault_raft_path }}"
+                node_id = "{{ inventory_hostname_short }}"
+              }
+              cluster_addr = "https://{{ inventory_hostname }}:8201"
+
+        - name: Copy every key from the file backend into Raft
+          become_user: vault
+          command: vault operator migrate -config=/etc/vault.d/migrate.hcl
+          register: vault_migrate
+
+        - name: Show the migration result
+          debug:
+            var: vault_migrate.stdout_lines
+
+        - name: Keep the old file-backend data as a rollback copy
+          command: mv /var/lib/vault/data /var/lib/vault/data.pre-raft
+          args:
+            creates: /var/lib/vault/data.pre-raft
+
+        - name: Remove the migration config
+          file:
+            path: /etc/vault.d/migrate.hcl
+            state: absent
+
     - name: Create Vault configuration file
       template:
         src: templates/config.hcl.j2
@@ -100,11 +213,11 @@
         enabled: yes
       when: vault_installation.changed
 
-    - name: Restart service vault if config changed
+    - name: Restart service vault if config changed (or after a migration)
       ansible.builtin.service:
         name: vault
         state: restarted
-      when: vault_config.changed
+      when: vault_config.changed or (vault_migrate is defined and vault_migrate.changed | default(false))
       register: vault_restart
 
     - name: Get vault version
@@ -117,7 +230,7 @@
 
     - name: Message 1
       debug:
-        msg: "Vault may be in a sealed state, you must manually unseal with at least 3/5 unseal keys provided at time of first init using the cmd: vault operator unseal or going to the UI at http:hostname:8200/ui"
+        msg: "Vault may be in a sealed state, the unseal watchdog on `service` (unseal_watchdog.yml) unseals it within a minute; otherwise unseal by hand with 3 of the 5 keys in 1Password (Homelab vault)"
       when: vault_restart.changed
 
     - name: Message 2

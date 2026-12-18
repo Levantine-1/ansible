@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Dump every secret in Vault's kv/ mount, encrypt it, and upload it to the
-private config-backups S3 bucket.
+"""Dump every secret in Vault's kv/ mount and take a Raft snapshot, encrypt
+both, and upload them to the private config-backups S3 bucket.
 
 Until 2026-12-17 this committed the encrypted dump into the ansible repo --
 which is public, and the ansible-vault password was 8 characters. It now
@@ -115,6 +115,15 @@ def main():
         sort_keys=True,
     )
     encrypt_and_upload(token, dump.encode(), "vault/kv-secrets.json.vault")
+
+    # Full Raft snapshot as well (integrated storage, since 2026-12-18):
+    # unlike the KV dump it also covers policies, auth methods and every
+    # other engine. Restore with `vault operator raft snapshot restore`
+    # plus the unseal keys (1Password, Homelab vault).
+    r = requests.get(f"{VAULT_ADDR}/v1/sys/storage/raft/snapshot",
+                     headers={"X-Vault-Token": token}, timeout=120)
+    r.raise_for_status()
+    encrypt_and_upload(token, r.content, "vault/raft.snap.vault")
 
 
 if __name__ == "__main__":
