@@ -146,6 +146,70 @@
       loop_control:
         label: "{{ item.name }}"
 
+    # TOTP for every userpass login (Vault CE login MFA). The admin's TOTP
+    # secret is generated once, by hand, straight into 1Password's
+    # "Homelab Vault admin login" item:
+    #   vault write identity/mfa/method/totp/admin-generate \
+    #     method_id=<id> entity_id=<admin entity>
+    # This playbook only keeps the method and its enforcement in place.
+    - name: Find the TOTP method
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/identity/mfa/method/totp?list=true"
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        status_code: [200, 404]
+      register: vault_totp_methods
+
+    - name: Create the TOTP method
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/identity/mfa/method/totp"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        body_format: json
+        body:
+          method_name: totp
+          issuer: Levantine Vault
+          period: 30
+          digits: 6
+          algorithm: SHA1
+          key_size: 20
+          skew: 1
+          max_validation_attempts: 5
+        status_code: 200
+      register: vault_totp_created
+      when: >-
+        vault_totp_methods.status == 404 or
+        'totp' not in (vault_totp_methods.json.data.key_info | default({}) | dict2items
+                       | map(attribute='value.method_name') | list)
+
+    - name: Remember the TOTP method id
+      set_fact:
+        vault_totp_method_id: >-
+          {{ vault_totp_created.json.data.method_id
+             if vault_totp_created is not skipped else
+             (vault_totp_methods.json.data.key_info | dict2items
+              | selectattr('value.method_name', 'equalto', 'totp') | first).key }}
+
+    - name: Re-read auth methods (userpass may be new)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth"
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+      register: vault_auth_now
+
+    - name: Require TOTP on userpass logins
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/identity/mfa/login-enforcement/userpass-totp"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        body_format: json
+        body:
+          mfa_method_ids: ["{{ vault_totp_method_id }}"]
+          auth_method_accessors: ["{{ vault_auth_now.json.data['userpass/'].accessor }}"]
+        status_code: [200, 204]
+
     - name: Check which env files already exist
       stat:
         path: "{{ item.env_file }}"
