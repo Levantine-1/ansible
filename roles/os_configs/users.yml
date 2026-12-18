@@ -31,7 +31,7 @@
           + (['127.0.0.1', '::1', '172.16.0.0/12'] if inventory_hostname in groups['service'] else []))
          | join(',') }}
     automation_key_options: >-
-      {{ '' if inventory_hostname in groups['BastionHosts']
+      {{ '' if inventory_hostname == 'bastion.prod.levantine.io'
          else 'from="' ~ automation_key_from ~ '"' }}
     breakglass_ssh_pubkey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIlGk1F9Yazz96NOvvTFovoOfzMnw0YU8gXh6AX5gks homelab-breakglass
 
