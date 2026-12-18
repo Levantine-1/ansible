@@ -3,7 +3,7 @@
 #
 #   pki/      Levantine Homelab Root CA, 10 years. Signs only the intermediate.
 #   pki_int/  Levantine Homelab Intermediate CA, 5 years. Issues the actual
-#             certificates through role `internal`: names under
+#             certificates through roles `internal`/`acme`: names under
 #             internal.levantine.io (plus IP SANs), 1 year, renewed at about
 #             two-thirds of their life -- a Vault outage of months expires
 #             nothing.
@@ -151,9 +151,12 @@
         status_code: [200, 204]
       loop: [pki, pki_int]
 
-    - name: Role `internal` -- 1-year certs for *.internal.levantine.io and IPs
+    # Two roles with the same name rules: `internal` generates keys itself
+    # (Ansible's /issue calls; EC P-256), `acme` signs whatever key a client
+    # brings (ACME orders and /sign; key type any -- which /issue can't use).
+    - name: Roles `internal` and `acme` -- 1-year certs for *.internal.levantine.io and IPs
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/pki_int/roles/internal"
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/roles/{{ item.name }}"
         method: POST
         headers:
           X-Vault-Token: "{{ hashicorp_vault_token }}"
@@ -166,12 +169,18 @@
           allow_localhost: false
           server_flag: true
           client_flag: true
-          key_type: any
+          key_type: "{{ item.key_type }}"
+          key_bits: "{{ item.key_bits }}"
           require_cn: false
           ttl: "{{ pki_cert_ttl }}"
           max_ttl: "{{ pki_cert_ttl }}"
           no_store: false
         status_code: [200, 204]
+      loop:
+        - {name: internal, key_type: ec, key_bits: 256}
+        - {name: acme, key_type: any, key_bits: 0}
+      loop_control:
+        label: "{{ item.name }}"
 
     - name: ACME needs the mount's public URL
       uri:
@@ -185,7 +194,7 @@
           aia_path: "{{ pki_public_base }}/pki_int"
         status_code: [200, 204]
 
-    - name: Enable ACME on pki_int (role internal, no external account binding)
+    - name: Enable ACME on pki_int (role acme, no external account binding)
       uri:
         url: "{{ hashicorp.vault.address }}/v1/pki_int/config/acme"
         method: POST
@@ -194,8 +203,8 @@
         body_format: json
         body:
           enabled: true
-          allowed_roles: [internal]
-          default_directory_policy: role:internal
+          allowed_roles: [acme]
+          default_directory_policy: role:acme
           eab_policy: not-required
         status_code: [200, 204]
 
