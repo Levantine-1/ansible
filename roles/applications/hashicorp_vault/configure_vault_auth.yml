@@ -181,7 +181,7 @@
       when: >-
         vault_totp_methods.status == 404 or
         'totp' not in (vault_totp_methods.json.data.key_info | default({}) | dict2items
-                       | map(attribute='value.method_name') | list)
+                       | map(attribute='value.name') | list)
 
     - name: Remember the TOTP method id
       set_fact:
@@ -189,7 +189,7 @@
           {{ vault_totp_created.json.data.method_id
              if vault_totp_created is not skipped else
              (vault_totp_methods.json.data.key_info | dict2items
-              | selectattr('value.method_name', 'equalto', 'totp') | first).key }}
+              | selectattr('value.name', 'equalto', 'totp') | first).key }}
 
     - name: Re-read auth methods (userpass may be new)
       uri:
