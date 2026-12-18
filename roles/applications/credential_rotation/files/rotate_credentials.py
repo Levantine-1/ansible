@@ -142,8 +142,10 @@ class OpnsenseApiKey:
     def rotate(self):
         old = self.current()
         oauth = (old["api_key"], old["api_secret"])
-        uuid = next(u["uuid"] for u in self.call(oauth, "auth/user/search")["rows"] if u["name"] == "root")
-        new = self.call(oauth, f"auth/user/addApiKey/{uuid}", {})
+        # addApiKey takes the user NAME (not its uuid); delApiKey the key's id.
+        new = self.call(oauth, "auth/user/addApiKey/root", {})
+        if "key" not in new or "secret" not in new:
+            raise RuntimeError(f"addApiKey returned {new}")
         nauth = (new["key"], new["secret"])
         assert self.call(nauth, "core/firmware/info").get("product_version")
         kv_write(self.kv_path, {"api_key": nauth[0], "api_secret": nauth[1]})
