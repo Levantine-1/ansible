@@ -1,5 +1,5 @@
 ---
-# Sets up automated weekly backups of every secret in Vault's kv/ mount on
+# Sets up automated daily backups of every secret in Vault's kv/ mount on
 # the `service` control-plane host. Vault's own VM was hand-built (now
 # brought under terraform) and its storage is local `file` backend with no
 # snapshot/replication -- losing that VM loses every secret in the fleet
@@ -34,6 +34,18 @@
       command: git config --global credential.https://github.com.helper "!/usr/local/bin/git-credential-vault-github"
       changed_when: true
 
+    - name: Generate the backup encryption passphrase (once)
+      # 64 random characters. Kept here (root-readable, owned by the backup
+      # user), in Vault at kv/backups/passphrase, and in the user's
+      # 1Password -- the last copy is what makes a restore possible if both
+      # this host and Vault are lost.
+      shell: |
+        umask 077
+        openssl rand -base64 48 | tr -d '\n' > /etc/backup-passphrase
+        chown automation:automation /etc/backup-passphrase
+      args:
+        creates: /etc/backup-passphrase
+
     - name: Install Python requests (used by the backup script)
       pip:
         name: requests
@@ -53,7 +65,7 @@
         dest: /etc/systemd/system/vault-secrets-backup.service
         content: |
           [Unit]
-          Description=Backup Vault kv/ secrets into the ansible repo
+          Description=Backup Vault kv/ secrets to the private S3 bucket
           After=network-online.target
 
           [Service]
@@ -68,10 +80,10 @@
         dest: /etc/systemd/system/vault-secrets-backup.timer
         content: |
           [Unit]
-          Description=Weekly Vault secrets backup
+          Description=Daily Vault secrets backup
 
           [Timer]
-          OnCalendar=weekly
+          OnCalendar=daily
           RandomizedDelaySec=1h
           Persistent=true
 

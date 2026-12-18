@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Push the latest committed config.xml back into a freshly-installed
+"""Push a (decrypted) backup config.xml back into a freshly-installed
 OPNsense and reload it.
 
 Companion to backup_opnsense_config.py -- for the disaster-recovery
@@ -36,9 +36,7 @@ VAULT_ADDR = os.environ["VAULT_ADDR"]
 ROLE_ID = os.environ["VAULT_ROLE_ID"]
 SECRET_ID = os.environ["VAULT_SECRET_ID"]
 OPNSENSE_BASE = "https://192.168.1.1"
-DEFAULT_CONFIG_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "backups", "config.xml"
-)
+DEFAULT_CONFIG_FILE = "config.xml"  # decrypted from s3://prod-levantine-config-backups/opnsense/
 
 
 def vault_login():

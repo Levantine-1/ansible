@@ -1,3 +1,6 @@
 .idea/
 ansible.cfg
 __pycache__/
+# Secret-bearing backups go to s3://prod-levantine-config-backups, never here.
+roles/applications/vault_backup/backups/
+roles/applications/opnsense/backups/

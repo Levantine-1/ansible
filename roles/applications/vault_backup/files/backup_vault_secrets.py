@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Dump every secret in Vault's kv/ mount and commit an ansible-vault
-encrypted copy into the ansible repo.
+"""Dump every secret in Vault's kv/ mount, encrypt it, and upload it to the
+private config-backups S3 bucket.
+
+Until 2026-12-17 this committed the encrypted dump into the ansible repo --
+which is public, and the ansible-vault password was 8 characters. It now
+uses a 64-character passphrase (/etc/backup-passphrase, also in 1Password)
+and a private, versioned bucket the uploader can't read or delete from.
 
 Vault's own storage is local `file` backend on a single VM with no
 snapshot/replication -- losing that VM loses every secret in the fleet
 permanently (DB passwords, AWS keys, GitHub PATs), not just "needs
-re-unsealing". This is that VM's safety net, mirroring the pattern already
-used for OPNsense's config.xml backup (same systemd-timer convention, same
-git-credential-vault-github.sh helper, same "don't fail on an unrelated
-dirty tree" git handling).
+re-unsealing". This is that VM's safety net.
 
 The dump is piped straight into `ansible-vault encrypt` via stdin -- it
-never touches disk in plaintext. Restoring is `restore_vault_secrets.py`
-in this same directory.
+never touches disk in plaintext. Restoring: download the object with admin credentials, then
+`restore_vault_secrets.py <file>` with ANSIBLE_VAULT_PASSWORD_FILE pointing
+at the backup passphrase.
 """
 import json
 import os
@@ -24,10 +27,34 @@ import requests
 VAULT_ADDR = os.environ["VAULT_ADDR"]
 ROLE_ID = os.environ["VAULT_ROLE_ID"]
 SECRET_ID = os.environ["VAULT_SECRET_ID"]
-REPO_DIR = "/home/automation/ansible"
-BACKUP_FILE = os.path.join(REPO_DIR, "roles/applications/vault_backup/backups/secrets.json.vault")
-VAULT_PASSWORD_FILE = "/etc/ansible-vault-password.txt"
 KV_MOUNT = "kv"
+
+
+BACKUP_BUCKET = "prod-levantine-config-backups"
+PASSPHRASE_FILE = "/etc/backup-passphrase"
+
+
+def encrypt_and_upload(token, plaintext, s3_key):
+    """ansible-vault encrypt with the long backup passphrase, then upload to
+    the private, versioned config-backups bucket with the write-only
+    config_backup key. The plaintext only exists in memory and pipes."""
+    enc = subprocess.run(
+        ["ansible-vault", "encrypt", "--vault-password-file", PASSPHRASE_FILE,
+         "--output", "-", "-"],
+        input=plaintext, capture_output=True, check=True,
+    ).stdout
+    creds = vault_read_kv(token, "kv/data/aws/iam_access_keys/config_backup")
+    env = dict(os.environ, AWS_ACCESS_KEY_ID=creds["access_key"],
+               AWS_SECRET_ACCESS_KEY=creds["secret_key"], AWS_DEFAULT_REGION="us-west-2")
+    subprocess.run(["aws", "s3", "cp", "-", f"s3://{BACKUP_BUCKET}/{s3_key}", "--only-show-errors"],
+                   input=enc, env=env, check=True)
+    print(f"uploaded {len(enc)} encrypted bytes to s3://{BACKUP_BUCKET}/{s3_key}")
+
+
+def vault_read_kv(token, path):
+    r = requests.get(f"{VAULT_ADDR}/v1/{path}", headers={"X-Vault-Token": token}, timeout=10)
+    r.raise_for_status()
+    return r.json()["data"]["data"]
 
 
 def vault_login():
@@ -87,49 +114,7 @@ def main():
         indent=2,
         sort_keys=True,
     )
-
-    os.makedirs(os.path.dirname(BACKUP_FILE), exist_ok=True)
-    # Encrypt straight from stdin -- the plaintext dump only ever exists in
-    # this process's memory and the pipe to ansible-vault, never on disk.
-    subprocess.run(
-        [
-            "ansible-vault", "encrypt",
-            "--vault-password-file", VAULT_PASSWORD_FILE,
-            "--output", BACKUP_FILE,
-            "-",
-        ],
-        input=dump.encode(),
-        check=True,
-    )
-
-    # Same rationale as the OPNsense backup job for the git handling here:
-    # this job only owns one file, so a dirty unrelated working tree
-    # elsewhere shouldn't fail a scheduled run. Only fall back to
-    # pull+rebase if the push is actually rejected for being behind.
-    subprocess.run(
-        ["git", "-C", REPO_DIR, "add", "roles/applications/vault_backup/backups/secrets.json.vault"],
-        check=True,
-    )
-    diff = subprocess.run(["git", "-C", REPO_DIR, "diff", "--cached", "--quiet"])
-    if diff.returncode == 0:
-        print("no changes to vault secrets, nothing to commit")
-        return
-
-    timestamp = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    subprocess.run(
-        [
-            "git", "-C", REPO_DIR, "commit", "-m",
-            f"vault: automated secrets backup ({timestamp})",
-        ],
-        check=True,
-    )
-    push = subprocess.run(["git", "-C", REPO_DIR, "push"])
-    if push.returncode != 0:
-        subprocess.run(
-            ["git", "-C", REPO_DIR, "pull", "--rebase", "--autostash"], check=True
-        )
-        subprocess.run(["git", "-C", REPO_DIR, "push"], check=True)
-    print(f"committed and pushed updated secrets dump ({timestamp})")
+    encrypt_and_upload(token, dump.encode(), "vault/kv-secrets.json.vault")
 
 
 if __name__ == "__main__":

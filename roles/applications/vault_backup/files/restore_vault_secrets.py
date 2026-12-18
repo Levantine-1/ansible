@@ -28,10 +28,10 @@ import requests
 
 VAULT_ADDR = os.environ["VAULT_ADDR"]
 VAULT_TOKEN = os.environ["VAULT_TOKEN"]
-VAULT_PASSWORD_FILE = os.environ.get("ANSIBLE_VAULT_PASSWORD_FILE", "/etc/ansible-vault-password.txt")
-DEFAULT_BACKUP_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "backups", "secrets.json.vault"
-)
+VAULT_PASSWORD_FILE = os.environ.get("ANSIBLE_VAULT_PASSWORD_FILE", "/etc/backup-passphrase")
+# Backups live in s3://prod-levantine-config-backups/vault/kv-secrets.json.vault
+# (versioned); download the one you want first.
+DEFAULT_BACKUP_FILE = "kv-secrets.json.vault"
 
 
 def ensure_kv_mount(mount):

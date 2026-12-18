@@ -14,10 +14,14 @@ true, set up **before** any disaster, not during one:
   init`) are retained by a human, outside the homelab entirely (password
   manager, printed copy, whatever). Nothing below works without them —
   Vault will not unseal itself, by design.
-- **The ansible-vault password** (normally at `/etc/ansible-vault-password.txt`
-  on `service`) is likewise retained outside the homelab. It decrypts the
-  Vault secrets backup (see below) and anything else `ansible-vault`
-  encrypted in this repo.
+- **The backup passphrase** (`/etc/backup-passphrase` on `service`, also in
+  Vault at `kv/backups/passphrase`) is retained in 1Password. It decrypts the
+  Vault secrets and OPNsense config backups, which live in the private,
+  versioned bucket `s3://prod-levantine-config-backups/` (`vault/` and
+  `opnsense/`) -- not in this repo, which is public. Downloading them needs
+  admin AWS credentials (or the AWS root login, also outside the homelab).
+- **The ansible-vault password** (`/etc/ansible-vault-password.txt` on
+  `service`) is retained too, for `vault.yml` in this repo.
 - Both of the above are periodically verified to still work, not just
   written down once and forgotten.
 
@@ -282,13 +286,15 @@ same as Scenario A needed two live passes before its bugs surfaced.
    vault operator unseal  # x3, with the retained keys
    ```
 
-4. **Restore Vault's secrets** from the latest committed encrypted backup:
+4. **Restore Vault's secrets** from the latest encrypted backup in S3:
    ```
+   aws s3 cp s3://prod-levantine-config-backups/vault/kv-secrets.json.vault .
    VAULT_ADDR=http://vault.internal.levantine.io:8200 \
    VAULT_TOKEN=<root token from step 3> \
-   ANSIBLE_VAULT_PASSWORD_FILE=<path to the retained ansible-vault password> \
-   roles/applications/vault_backup/files/restore_vault_secrets.py
+   ANSIBLE_VAULT_PASSWORD_FILE=<file holding the backup passphrase> \
+   roles/applications/vault_backup/files/restore_vault_secrets.py kv-secrets.json.vault
    ```
+   (Older copies: `aws s3api list-object-versions` on that key; 30 days kept.)
    Uses the root token directly, not AppRole — AppRole auth itself is one of
    the things being restored, so it isn't available yet at this point. This
    restores secret *values* only — it does not touch the `approle` auth
@@ -314,11 +320,13 @@ same as Scenario A needed two live passes before its bugs surfaced.
    connectivity and a temporary admin password:
    ```
    source /etc/vault-approle.env  # from step 5
-   roles/applications/opnsense/files/restore_opnsense_config.py
+   aws s3 cp s3://prod-levantine-config-backups/opnsense/config.xml.vault .
+   ansible-vault decrypt --vault-password-file /etc/backup-passphrase \
+     --output config.xml config.xml.vault
+   roles/applications/opnsense/files/restore_opnsense_config.py config.xml
    ```
    This restores the fleet's actual firewall/interface/DHCP/Unbound-DNS
-   config from the latest commit under
-   `roles/applications/opnsense/backups/config.xml` — the internal DNS
+   config from the latest backup — the internal DNS
    overrides for every other hostname come back as part of this, since
    they're part of OPNsense's own config, not a separate step.
 

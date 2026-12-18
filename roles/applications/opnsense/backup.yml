@@ -1,10 +1,12 @@
 ---
-# Sets up automated weekly backups of OPNsense's config.xml on the `service`
+# Sets up automated daily backups of OPNsense's config.xml on the `service`
 # control-plane host. OPNsense itself is explicitly EXCLUDED from the
 # terraform destroy/rebuild cycle -- it's a firewall appliance, not a
 # disposable cloud-init VM, and rebuilding it from scratch isn't automated.
 # This is its safety net instead: if it's ever lost, restore by hand from
-# the latest roles/applications/opnsense/backups/config.xml committed here.
+# the latest s3://prod-levantine-config-backups/opnsense/config.xml.vault
+# (see docs/disaster-recovery.md). It used to be committed here, in plain
+# text, in a public repo -- never again.
 - name: Set up automated OPNsense config backups
   hosts: service
   become: yes
@@ -31,6 +33,18 @@
       command: git config --global credential.https://github.com.helper "!/usr/local/bin/git-credential-vault-github"
       changed_when: true
 
+    - name: Generate the backup encryption passphrase (once)
+      # 64 random characters. Kept here (root-readable, owned by the backup
+      # user), in Vault at kv/backups/passphrase, and in the user's
+      # 1Password -- the last copy is what makes a restore possible if both
+      # this host and Vault are lost.
+      shell: |
+        umask 077
+        openssl rand -base64 48 | tr -d '\n' > /etc/backup-passphrase
+        chown automation:automation /etc/backup-passphrase
+      args:
+        creates: /etc/backup-passphrase
+
     - name: Install Python requests (used by the backup script)
       pip:
         name: requests
@@ -50,7 +64,7 @@
         dest: /etc/systemd/system/opnsense-config-backup.service
         content: |
           [Unit]
-          Description=Backup OPNsense config.xml into the ansible repo
+          Description=Backup OPNsense config.xml to the private S3 bucket
           After=network-online.target
 
           [Service]
@@ -65,10 +79,10 @@
         dest: /etc/systemd/system/opnsense-config-backup.timer
         content: |
           [Unit]
-          Description=Weekly OPNsense config backup
+          Description=Daily OPNsense config backup
 
           [Timer]
-          OnCalendar=weekly
+          OnCalendar=daily
           RandomizedDelaySec=1h
           Persistent=true
 

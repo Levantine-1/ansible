@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Pull OPNsense's live config.xml and commit it into the ansible repo.
+"""Pull OPNsense's live config.xml, encrypt it, and upload it to the private
+config-backups S3 bucket.
+
+Until 2026-12-17 this committed config.xml in plain text into the public
+ansible repo (it holds a password hash and a private key).
 
 OPNsense is intentionally excluded from the terraform destroy/rebuild cycle
 (it's a firewall appliance, not a disposable cloud-init VM) -- this is its
 backup path instead: if it's ever lost, restore by hand from the latest
-committed roles/applications/opnsense/backups/config.xml.
+s3://prod-levantine-config-backups/opnsense/config.xml.vault (decrypt with ansible-vault and /etc/backup-passphrase).
 
 Auth note: OPNsense's API rejects plain HTTP Basic Auth with the admin
 username/password (confirmed empirically -- returns 401), so this logs in
@@ -24,9 +28,34 @@ urllib3.disable_warnings()
 VAULT_ADDR = os.environ["VAULT_ADDR"]
 ROLE_ID = os.environ["VAULT_ROLE_ID"]
 SECRET_ID = os.environ["VAULT_SECRET_ID"]
-REPO_DIR = "/home/automation/ansible"
-BACKUP_FILE = os.path.join(REPO_DIR, "roles/applications/opnsense/backups/config.xml")
 OPNSENSE_BASE = "https://192.168.1.1"
+
+
+BACKUP_BUCKET = "prod-levantine-config-backups"
+PASSPHRASE_FILE = "/etc/backup-passphrase"
+
+
+def encrypt_and_upload(token, plaintext, s3_key):
+    """ansible-vault encrypt with the long backup passphrase, then upload to
+    the private, versioned config-backups bucket with the write-only
+    config_backup key. The plaintext only exists in memory and pipes."""
+    enc = subprocess.run(
+        ["ansible-vault", "encrypt", "--vault-password-file", PASSPHRASE_FILE,
+         "--output", "-", "-"],
+        input=plaintext, capture_output=True, check=True,
+    ).stdout
+    creds = vault_read_kv(token, "kv/data/aws/iam_access_keys/config_backup")
+    env = dict(os.environ, AWS_ACCESS_KEY_ID=creds["access_key"],
+               AWS_SECRET_ACCESS_KEY=creds["secret_key"], AWS_DEFAULT_REGION="us-west-2")
+    subprocess.run(["aws", "s3", "cp", "-", f"s3://{BACKUP_BUCKET}/{s3_key}", "--only-show-errors"],
+                   input=enc, env=env, check=True)
+    print(f"uploaded {len(enc)} encrypted bytes to s3://{BACKUP_BUCKET}/{s3_key}")
+
+
+def vault_read_kv(token, path):
+    r = requests.get(f"{VAULT_ADDR}/v1/{path}", headers={"X-Vault-Token": token}, timeout=10)
+    r.raise_for_status()
+    return r.json()["data"]["data"]
 
 
 def vault_login():
@@ -89,44 +118,7 @@ def main():
         print("unexpected response, not an XML config export", file=sys.stderr)
         sys.exit(1)
 
-    os.makedirs(os.path.dirname(BACKUP_FILE), exist_ok=True)
-    with open(BACKUP_FILE, "wb") as f:
-        f.write(r.content)
-
-    # Deliberately not doing an upfront `git pull --rebase` here: this repo
-    # sees other manual work too, and this job only owns one file -- it
-    # shouldn't fail a scheduled run just because something unrelated
-    # elsewhere in the working tree happens to be dirty. Only fall back to
-    # pull+rebase (with --autostash, so it can't be blocked the same way)
-    # if the push below is actually rejected for being behind.
-    subprocess.run(
-        ["git", "-C", REPO_DIR, "add", "roles/applications/opnsense/backups/config.xml"],
-        check=True,
-    )
-    diff = subprocess.run(["git", "-C", REPO_DIR, "diff", "--cached", "--quiet"])
-    if diff.returncode == 0:
-        print("no changes to opnsense config, nothing to commit")
-        return
-
-    timestamp = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            REPO_DIR,
-            "commit",
-            "-m",
-            f"opnsense: automated config backup ({timestamp})",
-        ],
-        check=True,
-    )
-    push = subprocess.run(["git", "-C", REPO_DIR, "push"])
-    if push.returncode != 0:
-        subprocess.run(
-            ["git", "-C", REPO_DIR, "pull", "--rebase", "--autostash"], check=True
-        )
-        subprocess.run(["git", "-C", REPO_DIR, "push"], check=True)
-    print(f"committed and pushed updated config.xml ({timestamp})")
+    encrypt_and_upload(vault_token, r.content, "opnsense/config.xml.vault")
 
 
 if __name__ == "__main__":
