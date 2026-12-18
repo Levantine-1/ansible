@@ -40,5 +40,8 @@ disable_mlock = true
 
 ui = true
 
+# Third-party plugins (see configure_hvault_server.yml / configure_github_app.yml).
+plugin_directory = "{{ vault_plugin_dir }}"
+
 log_requests_level = "info"
 log_level = "info"

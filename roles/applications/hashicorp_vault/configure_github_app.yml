@@ -1,0 +1,170 @@
+---
+# GitHub credentials from Vault (Vault plan, phase 2): the GitHub App
+# `levantine-homelab-automation` (App ID 6281495, installed on all
+# Levantine-1 repos) replaces the never-expiring PAT. Vault holds the app's
+# private key and hands out installation tokens that expire after an hour,
+# through martinbaillie/vault-plugin-secrets-github (open source; the binary
+# is installed and hash-checked by configure_hvault_server.yml).
+#
+# Permission sets -- read a token at github/token/<set>:
+#   runner-registration  administration:write  github_runner/install.yml
+#   git-push             contents:write        git-credential-vault-github
+#
+# The private key lives in 1Password ("GitHub App levantine-homelab-automation
+# key") and in Vault's plugin config -- never in this repo. This playbook
+# leaves an existing key alone. To (re)load it:
+#   -e github_app_key_file=/path/to/key.pem
+# GitHub has no API to rotate an app key: generate a new one in the app's
+# settings, load it this way, then delete the old one in GitHub.
+- name: Configure the GitHub App secrets engine
+  hosts: service
+  become: yes
+
+  vars_files:
+    - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    github_app_id: 6281495
+    github_app_installation_id: 194426972
+    github_plugin_name: vault-plugin-secrets-github
+    github_plugin_path: /etc/vault.d/plugins/vault-plugin-secrets-github
+    github_mount: github
+    github_permission_sets:
+      runner-registration:
+        administration: write
+      git-push:
+        contents: write
+
+  tasks:
+    - name: Hash the plugin binary installed on the Vault host
+      stat:
+        path: "{{ github_plugin_path }}"
+        checksum_algorithm: sha256
+      delegate_to: "{{ groups['Vault'][0] }}"
+      register: github_plugin_bin
+      failed_when: not github_plugin_bin.stat.exists
+
+    - name: Read the plugin's catalog entry
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/plugins/catalog/secret/{{ github_plugin_name }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: github_plugin_catalog
+
+    - name: Register the plugin, pinned to that hash
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/plugins/catalog/secret/{{ github_plugin_name }}"
+        method: PUT
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          sha256: "{{ github_plugin_bin.stat.checksum }}"
+          command: "{{ github_plugin_name }}"
+        status_code: 204
+      when: >-
+        github_plugin_catalog.status == 404 or
+        github_plugin_catalog.json.data.sha256 != github_plugin_bin.stat.checksum
+      register: github_plugin_registered
+
+    - name: List secrets engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: vault_mounts
+
+    - name: Mount the GitHub engine
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts/{{ github_mount }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: "{{ github_plugin_name }}"
+          description: GitHub App installation tokens (1h)
+        status_code: 204
+      when: (github_mount ~ '/') not in vault_mounts.json.data
+
+    - name: Reload the plugin after a new binary was registered
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/plugins/reload/backend"
+        method: PUT
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          plugin: "{{ github_plugin_name }}"
+        status_code: [200, 204]
+      when:
+        - github_plugin_registered is changed
+        - (github_mount ~ '/') in vault_mounts.json.data
+
+    - name: Read the engine config
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ github_mount }}/config"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: github_config
+
+    - name: Refuse to continue without a private key
+      fail:
+        msg: >-
+          The GitHub engine has no private key. Rerun with
+          -e github_app_key_file=<pem> (the key is in 1Password:
+          "GitHub App levantine-homelab-automation key").
+      when:
+        - github_app_key_file is not defined
+        - github_config.json.data.prv_key | default('') | string | lower in ['', 'false', 'none']
+
+    - name: Write the engine config
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ github_mount }}/config"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body: >-
+          {{ {'app_id': github_app_id, 'exclude_repository_metadata': true}
+             | combine({'prv_key': lookup('file', github_app_key_file)}
+                       if github_app_key_file is defined else {}) }}
+        status_code: [200, 204]
+      no_log: true
+
+    - name: Write the permission sets
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ github_mount }}/permissionset/{{ item.key }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          installation_id: "{{ github_app_installation_id }}"
+          permissions: "{{ item.value }}"
+        status_code: [200, 204]
+      loop: "{{ github_permission_sets | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+
+    - name: Prove a token can be issued
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ github_mount }}/token/git-push"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: github_test_token
+      no_log: true
+
+    - name: Revoke that test token right away
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/leases/revoke"
+        method: PUT
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          lease_id: "{{ github_test_token.json.lease_id }}"
+        status_code: 204
+      when: github_test_token.json.lease_id | default('') | length > 0

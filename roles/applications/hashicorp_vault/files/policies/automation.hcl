@@ -15,3 +15,8 @@ path "aws/static-creds/*" {
 path "aws-delegate/static-creds/*" {
   capabilities = ["read"]
 }
+
+# 1-hour GitHub App tokens (Vault plan, phase 2; configure_github_app.yml).
+path "github/token/runner-registration" {
+  capabilities = ["read", "update"]
+}

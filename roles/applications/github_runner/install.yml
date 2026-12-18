@@ -28,19 +28,19 @@
     runner_instances:
       - name: thisper
         repo: Levantine-1/thisper
-        pat_vault_path: kv/data/github/levantine1
+        pat_vault_path: github/token/runner-registration
       - name: DataGateway
         repo: Levantine-1/DataGateway
-        pat_vault_path: kv/data/github/levantine1
+        pat_vault_path: github/token/runner-registration
       - name: processMining
         repo: Levantine-1/processMining
-        pat_vault_path: kv/data/github/levantine1
+        pat_vault_path: github/token/runner-registration
       - name: portfolio
         repo: Levantine-1/portfolio
-        pat_vault_path: kv/data/github/levantine1
+        pat_vault_path: github/token/runner-registration
       - name: livecam
         repo: Levantine-1/livecam
-        pat_vault_path: kv/data/github/levantine1
+        pat_vault_path: github/token/runner-registration
       - name: pet-care
         repo: nhitruong96/pet-care
         pat_vault_path: kv/data/github/nhitruong96_pat
@@ -58,8 +58,10 @@
         pat_vault_path: kv/data/github/nhitruong96_pat
 
   tasks:
-    # kv/data/github/levantine1 (the rotated all-repos PAT) stores its
-    # value under key `pat`; kv/data/github/nhitruong96_pat (an unrelated,
+    # Levantine-1 repos: a 1-hour GitHub App token from Vault
+    # (github/token/runner-registration, hashicorp_vault/configure_github_app.yml),
+    # returned under key `token`. The old levantine1 PAT is retired.
+    # The legacy nhitruong96 repos still point at their own PAT; kv/data/github/nhitruong96_pat (an unrelated,
     # untouched, pre-existing secret for an external account) stores it
     # under `token` instead -- found live, a blanket .pat rename broke
     # this second one ("'dict object' has no attribute 'pat'"). Falls back

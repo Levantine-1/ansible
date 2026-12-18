@@ -6,6 +6,10 @@
   vars:
     vault_raft_path: /var/lib/vault/raft
     vault_public_name: vault.levantine.io
+    vault_plugin_dir: /etc/vault.d/plugins
+    # GitHub App token plugin (configure_github_app.yml). Bump the version and
+    # Vault picks up the new binary after the catalog entry's sha256 is updated.
+    vault_github_plugin_version: v2.4.0
 
 # https://developer.hashicorp.com/vault/tutorials/getting-started/getting-started-install
   tasks:
@@ -186,6 +190,26 @@
           file:
             path: /etc/vault.d/migrate.hcl
             state: absent
+
+    - name: Create the plugin directory
+      file:
+        path: "{{ vault_plugin_dir }}"
+        state: directory
+        mode: '0755'
+        owner: root
+        group: vault
+
+    - name: Install the GitHub App secrets plugin (martinbaillie/vault-plugin-secrets-github)
+      # Checked against the release's published SHA256SUMS. The catalog entry
+      # written by configure_github_app.yml pins the same hash, so Vault
+      # refuses to run any other binary under this name.
+      get_url:
+        url: "https://github.com/martinbaillie/vault-plugin-secrets-github/releases/download/{{ vault_github_plugin_version }}/vault-plugin-secrets-github-linux-amd64"
+        checksum: "sha256:https://github.com/martinbaillie/vault-plugin-secrets-github/releases/download/{{ vault_github_plugin_version }}/SHA256SUMS"
+        dest: "{{ vault_plugin_dir }}/vault-plugin-secrets-github"
+        mode: '0755'
+        owner: root
+        group: vault
 
     - name: Create Vault configuration file
       template:
