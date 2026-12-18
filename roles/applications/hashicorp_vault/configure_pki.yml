@@ -1,0 +1,216 @@
+---
+# Internal certificate authority (Vault plan, phase 4).
+#
+#   pki/      Levantine Homelab Root CA, 10 years. Signs only the intermediate.
+#   pki_int/  Levantine Homelab Intermediate CA, 5 years. Issues the actual
+#             certificates through role `internal`: names under
+#             internal.levantine.io (plus IP SANs), 1 year, renewed at about
+#             two-thirds of their life -- a Vault outage of months expires
+#             nothing.
+#
+# ACME: pki_int serves an ACME directory, reached through service's
+# dashboard proxy so every LAN client can use it:
+#   https://service.levantine.io/v1/pki_int/acme/directory
+# Proxmox renews its web certificate through it (proxmox_acme.yml).
+#
+# Every host trusts the root (roles/os_configs/internal_ca.yml). CA keys are
+# generated inside Vault and never leave it; existing CAs are never replaced.
+- name: Configure the internal PKI
+  hosts: service
+  become: yes
+
+  vars_files:
+    - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    pki_public_base: https://service.levantine.io/v1
+    pki_root_ttl: 87600h
+    pki_int_ttl: 43800h
+    pki_cert_ttl: 8760h
+
+  tasks:
+    - name: List secrets engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: vault_mounts
+
+    - name: Mount the PKI engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts/{{ item.path }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: pki
+          description: "{{ item.description }}"
+          config:
+            max_lease_ttl: "{{ item.ttl }}"
+        status_code: 204
+      loop:
+        - {path: pki, description: Levantine Homelab Root CA, ttl: "{{ pki_root_ttl }}"}
+        - {path: pki_int, description: Levantine Homelab Intermediate CA (ACME), ttl: "{{ pki_int_ttl }}"}
+      loop_control:
+        label: "{{ item.path }}"
+      when: (item.path ~ '/') not in vault_mounts.json.data
+
+    - name: Let ACME's response headers through (pki_int)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts/pki_int/tune"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          allowed_response_headers: [Last-Modified, Location, Replay-Nonce, Link]
+          passthrough_request_headers: [If-Modified-Since]
+        status_code: 204
+
+    - name: Check for existing issuers
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item }}/issuers?list=true"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      loop: [pki, pki_int]
+      register: pki_issuers
+
+    - name: Generate the root CA (key stays in Vault)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki/root/generate/internal"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          common_name: Levantine Homelab Root CA
+          organization: Levantine Homelab
+          issuer_name: root-2026
+          key_type: ec
+          key_bits: 384
+          ttl: "{{ pki_root_ttl }}"
+        status_code: 200
+      when: pki_issuers.results[0].status == 404
+
+    - name: Intermediate CA
+      when: pki_issuers.results[1].status == 404
+      block:
+        - name: Generate the intermediate key and CSR (key stays in Vault)
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/pki_int/intermediate/generate/internal"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              common_name: Levantine Homelab Intermediate CA
+              organization: Levantine Homelab
+              key_type: ec
+              key_bits: 256
+          register: pki_int_csr
+
+        - name: Sign it with the root
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/pki/root/sign-intermediate"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              csr: "{{ pki_int_csr.json.data.csr }}"
+              common_name: Levantine Homelab Intermediate CA
+              organization: Levantine Homelab
+              format: pem_bundle
+              ttl: "{{ pki_int_ttl }}"
+          register: pki_int_signed
+
+        - name: Install the signed intermediate
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/pki_int/intermediate/set-signed"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              certificate: "{{ pki_int_signed.json.data.certificate }}\n{{ pki_int_signed.json.data.issuing_ca }}"
+            status_code: [200, 204]
+
+    - name: Publish issuer and CRL URLs
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item }}/config/urls"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          issuing_certificates: ["{{ pki_public_base }}/{{ item }}/ca"]
+          crl_distribution_points: ["{{ pki_public_base }}/{{ item }}/crl"]
+        status_code: [200, 204]
+      loop: [pki, pki_int]
+
+    - name: Role `internal` -- 1-year certs for *.internal.levantine.io and IPs
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/roles/internal"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          allowed_domains: [internal.levantine.io]
+          allow_subdomains: true
+          allow_bare_domains: false
+          allow_ip_sans: true
+          allow_localhost: false
+          server_flag: true
+          client_flag: true
+          key_type: any
+          require_cn: false
+          ttl: "{{ pki_cert_ttl }}"
+          max_ttl: "{{ pki_cert_ttl }}"
+          no_store: false
+        status_code: [200, 204]
+
+    - name: ACME needs the mount's public URL
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/config/cluster"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          path: "{{ pki_public_base }}/pki_int"
+          aia_path: "{{ pki_public_base }}/pki_int"
+        status_code: [200, 204]
+
+    - name: Enable ACME on pki_int (role internal, no external account binding)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/config/acme"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          enabled: true
+          allowed_roles: [internal]
+          default_directory_policy: role:internal
+          eab_policy: not-required
+        status_code: [200, 204]
+
+    - name: Tidy expired certificates automatically
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki_int/config/auto-tidy"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          enabled: true
+          interval_duration: 24h
+          tidy_cert_store: true
+          tidy_revoked_certs: true
+          tidy_acme: true
+          safety_buffer: 72h
+        status_code: [200, 204]

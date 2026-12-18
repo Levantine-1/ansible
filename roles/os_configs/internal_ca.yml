@@ -1,0 +1,32 @@
+---
+# Trust the Levantine Homelab Root CA (Vault's pki/ mount, Vault plan phase 4)
+# on every host, so certificates from the internal CA (Proxmox UIs, the
+# Percona cluster, anything using Vault's ACME directory) verify like any
+# public one. The root lasts 10 years; rerun after a root change.
+- name: Trust the internal root CA
+  hosts: all:!localhost
+  become: yes
+  gather_facts: no
+
+  tasks:
+    - name: Fetch the root CA certificate (public endpoint)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/pki/ca/pem"
+        return_content: yes
+      delegate_to: localhost
+      become: no
+      run_once: true
+      register: internal_root_ca
+
+    - name: Install it into the system trust store
+      copy:
+        content: "{{ internal_root_ca.content | trim }}\n"
+        dest: /usr/local/share/ca-certificates/levantine-homelab-root-ca.crt
+        owner: root
+        group: root
+        mode: "0644"
+      register: internal_root_ca_file
+
+    - name: Rebuild the trust store
+      command: update-ca-certificates
+      when: internal_root_ca_file is changed

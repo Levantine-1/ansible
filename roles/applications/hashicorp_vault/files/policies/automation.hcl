@@ -25,3 +25,8 @@ path "github/token/runner-registration" {
 path "ssh-host-signer/sign/host" {
   capabilities = ["update"]
 }
+
+# Issue internal certificates (Vault plan, phase 4; e.g. the Percona cluster).
+path "pki_int/issue/internal" {
+  capabilities = ["update"]
+}

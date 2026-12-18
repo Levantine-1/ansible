@@ -7,6 +7,8 @@
 - import_playbook: users.yml
 # SSH: trust the Vault user CA and install a host certificate (Vault plan phase 3).
 - import_playbook: ssh_certs.yml
+# Trust the internal root CA (Vault plan phase 4).
+- import_playbook: internal_ca.yml
 - import_playbook: bash_profile/manage_bash_profile.yml
 - import_playbook: configure_apt_sources.yml
 # configure_apt_cache_proxy.yml and apt_cache_mirror deliberately run here,
