@@ -8,10 +8,13 @@
       - name: automation
         authorized_key: ssh-rsa AAAAB3NzaC1yc2EAAAABJQAAAQEAlK9SYgHttisI9NMozvE0HNroEK2bBG406szUfIGz1Xq+CGTdW1x197nBh36zqa5gYbhQCM/uGKOaGCPB+6R6gW0CpaHjPvcKW+pKAUaEWkQzeRYaS1yEJjD4Fh+DFqgaYKh+VTCH7RC2c6N+YdKKJkaSan2iaI9Z5nLjAxJloepbJBTDnhPQVasqNUykh6ZbYyYM5p3EEhYPrw5bMZJJkyHV44UexfqBmroSgbA87PtyUw/+9T9aG3yYwtAafUZJlZpWbeHdMRW/SVYmt/wCze5x+IAxqjk+48b8HeltR5Nys33VSQybuKNrcnumDNzthLFMQvF4ABO66yCTQ5NaBQ== automation
         group: sudo_all
-        # Machine key: usable only from service and the incident agent.
-        key_options: "{{ automation_key_options }}"
-      # Replacement machine key (2026-12-18, Vault plan phase 5): the RSA key
-      # above was in the leaked KV dump. Same source lock.
+        # RETIRED 2026-12-18: this RSA key was in the leaked KV dump.
+        # Kept here only so every host removes it (key_state: absent).
+        key_state: absent
+      # Machine key (since 2026-12-18): usable only from service and the
+      # incident agent. Private key: /home/automation/.ssh/automation.pem on
+      # service, the incident agent's copy, Semaphore's key store, and
+      # Vault kv/ssh/automation_key.
       - name: automation
         authorized_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPedFFHSOxvgavdOpvzk5xgZmMW7z6fuiS0gSo37+/2T automation-2026-12
         group: sudo_all
