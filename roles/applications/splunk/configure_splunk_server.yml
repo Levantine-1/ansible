@@ -29,7 +29,7 @@
     - name: Retrieve AWS Credentials from HashiCorp Vault
       # NOTE: The secret path is created in the main terraform repo when the user is created and key stored in vault at path below
       set_fact:
-        aws_creds: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/terraform_admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
+        aws_creds: "{{ lookup('hashi_vault', 'secret=aws/static-creds/terraform_admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     - name: Download splunkserver.deb from S3
       aws_s3:

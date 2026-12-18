@@ -1,0 +1,36 @@
+# Vault Agent on `service` (roles/applications/vault_agent). Logs in with
+# the service-host AppRole and keeps local files in step with secrets Vault
+# owns and rotates. Static secrets are re-read every 5 minutes, so a key
+# Vault rotates reaches these files within 5 minutes. While Vault is down
+# the agent keeps retrying and the last good files stay in place -- nothing
+# here expires (Vault plan, "rotate, don't expire").
+pid_file = "/run/vault-agent.pid"
+
+vault {
+  address = "{{ hashicorp.vault.address }}"
+}
+
+auto_auth {
+  method "approle" {
+    config = {
+      role_id_file_path                   = "/etc/vault-agent/role_id"
+      secret_id_file_path                 = "/etc/vault-agent/secret_id"
+      remove_secret_id_file_after_reading = false
+    }
+  }
+}
+
+template_config {
+  static_secret_render_interval = "5m"
+  exit_on_retry_failure         = false
+}
+
+{% for t in vault_agent_templates %}
+template {
+  source      = "/etc/vault-agent/{{ t.name }}.ctmpl"
+  destination = "{{ t.dest }}"
+  perms       = "{{ t.mode }}"
+  error_on_missing_key = true
+}
+
+{% endfor %}

@@ -5,7 +5,7 @@ DataGatewayK8Cluster:
     pod_network_cidr: 10.244.0.0/16
 
     aws_ecr_repo_name: datagateway
-    vault_aws_iam_key_path: kv/data/aws/iam_access_keys/terraform_datagateway
+    vault_aws_iam_key_path: aws/static-creds/ecr_reader  # Vault-rotated pull-only key
     vault_secret_path: kv/data/k8clusters/DataGatewayK8Cluster
 
     # createDatabaseIfNotExist=true doesn't work through ProxySQL (confirmed

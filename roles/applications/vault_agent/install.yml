@@ -1,0 +1,123 @@
+---
+# Vault Agent on `service`: renders local files from secrets Vault owns and
+# rotates (see templates/agent.hcl.j2). Today: the AWS keys of the
+# terraform_admin users (both accounts, /root/.aws/credentials) and the
+# timelapse backup user (/etc/timelapse-aws.env).
+- name: Install Vault Agent on service
+  hosts: service
+  become: yes
+
+  vars:
+    vault_agent_templates:
+      - {name: aws-credentials, dest: /root/.aws/credentials, mode: "0600"}
+      - {name: timelapse-aws.env, dest: /etc/timelapse-aws.env, mode: "0600"}
+
+  tasks:
+    - name: Download HashiCorp's apt signing key
+      get_url:
+        url: https://apt.releases.hashicorp.com/gpg
+        dest: /usr/share/keyrings/hashicorp-archive-keyring.asc
+        mode: "0644"
+        force: yes
+
+    - name: Add the HashiCorp apt repository
+      apt_repository:
+        repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.asc] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main"
+        filename: hashicorp
+        state: present
+
+    - name: Install the vault binary (used here only as the agent)
+      apt:
+        name: vault
+        state: present
+
+    # The package enables a `vault` server unit; this host is not a server.
+    - name: Keep the packaged Vault server unit off
+      systemd:
+        name: vault
+        state: stopped
+        enabled: no
+      failed_when: false
+
+    - name: Create the agent directory
+      file:
+        path: /etc/vault-agent
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Read the service-host AppRole credentials
+      slurp:
+        src: /etc/vault-approle.env
+      register: approle_env
+      no_log: true
+
+    - name: Write the AppRole id files the agent reads
+      copy:
+        dest: "/etc/vault-agent/{{ item.file }}"
+        content: "{{ (approle_env.content | b64decode | regex_search('(?m)^' ~ item.var ~ '=(.*)$', '\\1') | first) }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop:
+        - {file: role_id, var: VAULT_ROLE_ID}
+        - {file: secret_id, var: VAULT_SECRET_ID}
+      loop_control:
+        label: "{{ item.file }}"
+      no_log: true
+      notify: restart vault-agent
+
+    - name: Deploy the templates
+      copy:
+        src: "templates/{{ item.name }}.ctmpl"
+        dest: "/etc/vault-agent/{{ item.name }}.ctmpl"
+        owner: root
+        group: root
+        mode: "0600"
+      loop: "{{ vault_agent_templates }}"
+      loop_control:
+        label: "{{ item.name }}"
+      notify: restart vault-agent
+
+    - name: Deploy the agent config
+      template:
+        src: templates/agent.hcl.j2
+        dest: /etc/vault-agent/agent.hcl
+        owner: root
+        group: root
+        mode: "0600"
+      notify: restart vault-agent
+
+    - name: Deploy the vault-agent service
+      copy:
+        dest: /etc/systemd/system/vault-agent.service
+        content: |
+          [Unit]
+          Description=Vault Agent (renders AWS credentials from Vault)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/bin/vault agent -config=/etc/vault-agent/agent.hcl
+          ExecReload=/bin/kill -HUP $MAINPID
+          Restart=always
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: restart vault-agent
+
+    - name: Enable and start vault-agent
+      systemd:
+        name: vault-agent
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+  handlers:
+    - name: restart vault-agent
+      systemd:
+        name: vault-agent
+        state: restarted
+        daemon_reload: yes

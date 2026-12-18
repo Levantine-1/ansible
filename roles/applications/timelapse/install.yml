@@ -61,13 +61,6 @@
         camera_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/cameras/amcrest {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
-    - name: Retrieve the backup user's AWS keys from Vault
-      # Written by terraform (iam/users/users.tf) when it created the
-      # write-only timelapse_backup user.
-      set_fact:
-        backup_keys: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/timelapse_backup {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
-      no_log: true
-
     # --- data directory -------------------------------------------------
     - name: Create the data directory (on the root disk)
       file:
@@ -128,9 +121,9 @@
           GO2RTC_URL={{ timelapse_go2rtc_url }}
           S3_BUCKET={{ timelapse_s3_bucket }}
           TIMELAPSE_LOCAL_DAYS={{ timelapse_local_days }}
-          AWS_ACCESS_KEY_ID={{ backup_keys.access_key }}
-          AWS_SECRET_ACCESS_KEY={{ backup_keys.secret_key }}
           AWS_DEFAULT_REGION={{ timelapse_aws_region }}
+          # The AWS key itself is in /etc/timelapse-aws.env, written by Vault
+          # Agent (roles/applications/vault_agent): Vault owns and rotates it.
         owner: root
         group: root
         mode: "0600"
@@ -207,7 +200,7 @@
             # going, the next one fails to start instead of racing it.
             # --pull never: timelapse:local only ever exists here; never go
             # looking for it on Docker Hub.
-            ExecStart=/usr/bin/docker run --rm --pull never --name timelapse-capture --network host --env-file /etc/timelapse.env -v {{ timelapse_data }}:/data -v /etc/timelapse/cameras.json:/etc/timelapse/cameras.json:ro timelapse:local capture
+            ExecStart=/usr/bin/docker run --rm --pull never --name timelapse-capture --network host --env-file /etc/timelapse.env --env-file /etc/timelapse-aws.env -v {{ timelapse_data }}:/data -v /etc/timelapse/cameras.json:/etc/timelapse/cameras.json:ro timelapse:local capture
             TimeoutStartSec=600
         - name: timelapse-capture.timer
           content: |
@@ -234,7 +227,7 @@
             [Service]
             Type=oneshot
             ExecStartPre=/bin/sh -c 'docker image inspect timelapse:local >/dev/null 2>&1 || docker build -q -t timelapse:local {{ timelapse_build_dir }}'
-            ExecStart=/usr/bin/docker run --rm --pull never --name timelapse-backup --network host --env-file /etc/timelapse.env -v {{ timelapse_data }}:/data timelapse:local backup
+            ExecStart=/usr/bin/docker run --rm --pull never --name timelapse-backup --network host --env-file /etc/timelapse.env --env-file /etc/timelapse-aws.env -v {{ timelapse_data }}:/data timelapse:local backup
             TimeoutStartSec=6h
         - name: timelapse-backup.timer
           content: |
