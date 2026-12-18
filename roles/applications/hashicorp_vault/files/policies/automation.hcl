@@ -7,3 +7,11 @@ path "kv/data/*" {
 path "kv/metadata/*" {
   capabilities = ["read", "list"]
 }
+
+# AWS keys owned and rotated by Vault (Vault plan, phase 1).
+path "aws/static-creds/*" {
+  capabilities = ["read"]
+}
+path "aws-delegate/static-creds/*" {
+  capabilities = ["read"]
+}

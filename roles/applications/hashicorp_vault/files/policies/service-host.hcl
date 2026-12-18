@@ -65,3 +65,11 @@ path "kv/data/*" {
 path "sys/storage/raft/snapshot" {
   capabilities = ["read"]
 }
+
+# AWS keys owned and rotated by Vault (Vault plan, phase 1).
+path "aws/static-creds/*" {
+  capabilities = ["read"]
+}
+path "aws-delegate/static-creds/*" {
+  capabilities = ["read"]
+}

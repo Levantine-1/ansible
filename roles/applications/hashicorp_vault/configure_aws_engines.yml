@@ -1,0 +1,124 @@
+# Vault's AWS secrets engines (Vault plan, phase 1). Vault owns the AWS
+# access keys: it rotates them on a schedule ("static roles"), and while
+# Vault is down rotation simply pauses -- the current keys keep working.
+#
+#   aws/           main account 975050308029
+#   aws-delegate/  levantine.io zone account 361127977446 (certbot DNS-01,
+#                  the delegate records every app repo writes)
+#
+# Each mount authenticates as its own IAM user, vault_aws_engine, allowed
+# only to manage access keys of itself and of the users below
+# (main: terraform/iam/policies/vault_aws_engine_policy.tf; zone account:
+# an inline policy created by hand in the console, see docs). The first key
+# is supplied once, then Vault replaces it with one nobody else has seen:
+#
+#   ansible-playbook ... configure_aws_engines.yml \
+#     -e @bootstrap.yml   # aws_engine_bootstrap: {aws: {access_key, secret_key}}
+#
+# Consumers read aws/static-creds/<role> (or aws-delegate/...), never a KV
+# copy. Rotation replaces the key in place: anything that cached the old one
+# must re-read within a few minutes (Vault Agent on `service` re-renders
+# every 5 minutes; Ansible and Terraform read at run time).
+---
+- name: Configure Vault's AWS secrets engines
+  hosts: service
+  become: yes
+
+  vars_files:
+    - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    aws_engine_bootstrap: {}
+    aws_engines:
+      - mount: aws
+        description: "AWS account 975050308029 (main)"
+        static_roles:
+          - {name: terraform_admin, username: terraform_admin}
+          - {name: timelapse_backup, username: timelapse_backup}
+          - {name: config_backup, username: config_backup}
+          - {name: ecr_reader, username: ecr_reader}
+      - mount: aws-delegate
+        description: "AWS account 361127977446 (levantine.io zone, delegation)"
+        static_roles:
+          - {name: terraform_admin, username: terraform_admin}
+    aws_static_rotation_period: 720h   # 30 days
+    # Creating a static role rotates the user's key at once, so switch its
+    # consumers to aws/static-creds first. false = engines only.
+    aws_static_roles_enabled: true
+
+  tasks:
+    - name: List secrets engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: vault_mounts
+
+    - name: Mount the AWS secrets engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts/{{ item.mount }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: aws
+          description: "{{ item.description }}"
+        status_code: 204
+      loop: "{{ aws_engines }}"
+      loop_control:
+        label: "{{ item.mount }}"
+      when: (item.mount ~ '/') not in vault_mounts.json.data
+
+    - name: Load the bootstrap key (only when supplied)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item.mount }}/config/root"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          access_key: "{{ aws_engine_bootstrap[item.mount].access_key }}"
+          secret_key: "{{ aws_engine_bootstrap[item.mount].secret_key }}"
+          region: us-east-1
+        status_code: 204
+      loop: "{{ aws_engines }}"
+      loop_control:
+        label: "{{ item.mount }}"
+      when: item.mount in aws_engine_bootstrap
+      no_log: true
+
+    # Vault creates a new key for vault_aws_engine and deletes the one it was
+    # given, so the bootstrap key (and its 1Password copy) stops working.
+    - name: Replace the bootstrap key with one only Vault knows
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item.mount }}/config/rotate-root"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: 200
+      loop: "{{ aws_engines }}"
+      loop_control:
+        label: "{{ item.mount }}"
+      when: item.mount in aws_engine_bootstrap
+      register: rotate_root
+      until: rotate_root.status == 200
+      retries: 6
+      delay: 10   # a brand-new IAM key can take a few seconds to work
+
+    - name: Create/update the static roles
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item.0.mount }}/static-roles/{{ item.1.name }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          username: "{{ item.1.username }}"
+          rotation_period: "{{ aws_static_rotation_period }}"
+        status_code: [200, 204]
+      loop: "{{ aws_engines | subelements('static_roles') }}"
+      loop_control:
+        label: "{{ item.0.mount }}/{{ item.1.name }}"
+      when: aws_static_roles_enabled | bool
