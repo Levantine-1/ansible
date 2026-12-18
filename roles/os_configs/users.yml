@@ -13,6 +13,8 @@
         group: sudo_all
 
 
+    breakglass_ssh_pubkey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIlGk1F9Yazz96NOvvTFovoOfzMnw0YU8gXh6AX5gks homelab-breakglass
+
     disabled_users:
       - name: admin
       - name: debian
@@ -36,6 +38,15 @@
       with_items: "{{ enabled_users }}"
       no_log: false
       register: create_authorized_key
+
+    # Break-glass login for when Vault is down and no SSH certificate can be
+    # issued (Vault plan, phase 3). The private key exists only in 1Password
+    # ("Homelab break-glass SSH key"; usable via the 1Password SSH agent).
+    - name: Authorize the 1Password break-glass key for automation
+      authorized_key:
+        user: automation
+        state: present
+        key: "{{ breakglass_ssh_pubkey }}"
 
     # NOTE: The retry logic is a workaround for the seemingly random error when deleting the debian user.
     # Even though all hosts are built from the same base image, the error occurs randomly on a few hosts.
