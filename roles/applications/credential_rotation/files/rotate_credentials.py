@@ -94,9 +94,12 @@ def age_days(data, stamp="rotated_at"):
 
 # --- helpers -------------------------------------------------------------------
 def ssh(host, command, stdin=None):
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-i", SSH_KEY,
-                           f"automation@{host}", command],
-                          input=stdin, capture_output=True, text=True, check=True).stdout
+    p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-i", SSH_KEY,
+                        f"automation@{host}", command],
+                       input=stdin, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"{host}: exit {p.returncode}: {p.stderr.strip()[-300:]}")
+    return p.stdout
 
 
 def new_password(n=32):
