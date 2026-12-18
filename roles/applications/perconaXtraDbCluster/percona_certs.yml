@@ -43,13 +43,14 @@
         percona_creds: "{{ lookup('hashi_vault', 'secret=kv/data/percona_cluster/pxc-cluster ' ~ vault_lookup_auth ~ ' url=' ~ hashicorp.vault.address) }}"
       no_log: true
 
-    - name: Vault CA chain (intermediate + root, public endpoint)
+    - name: Vault CA certificates (intermediate and root, public endpoints)
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/pki_int/ca_chain"
+        url: "{{ hashicorp.vault.address }}/v1/{{ item }}/ca/pem"
         return_content: yes
       delegate_to: localhost
       become: no
-      register: vault_ca_chain
+      loop: [pki_int, pki]
+      register: vault_ca_pems
 
     - name: Keep a copy of the old (MySQL auto-generated) CA during the migration
       shell: |
@@ -92,15 +93,21 @@
       no_log: true
       when: percona_tls_phase != 'trust' and cert_ok.rc != 0
 
+    # Old CA (until the final phase), then Vault's intermediate and root.
+    # Joined with a real newline (the `nl` var): Jinja escapes inside YAML
+    # folded scalars once produced a literal "\n" and broke the bundle.
     - name: Write the CA bundle
       copy:
-        content: >-
-          {{ ((legacy_ca.content | b64decode | trim ~ '\n') if percona_tls_phase != 'final' else '')
-             ~ (vault_ca_chain.content | trim) ~ '\n' }}
+        content: "{{ ca_pems | join(nl) ~ nl }}"
         dest: "{{ mysql_dir }}/ca.pem"
         owner: mysql
         group: mysql
         mode: "0644"
+      vars:
+        nl: "\n"
+        ca_pems: >-
+          {{ ([legacy_ca.content | b64decode | trim] if percona_tls_phase != 'final' else [])
+             + (vault_ca_pems.results | map(attribute='content') | map('trim') | list) }}
       register: ca_file
 
     - name: Write the certificate (with its intermediate) and key
@@ -129,6 +136,19 @@
         state: absent
       loop: [ca-key.pem, legacy-ca.pem]
       when: percona_tls_phase == 'final'
+
+    - name: The bundle must hold exactly the expected certificates
+      shell: grep -c -- "-----BEGIN CERTIFICATE-----" {{ mysql_dir }}/ca.pem; openssl storeutl -noout -certs {{ mysql_dir }}/ca.pem | tail -1
+      register: bundle_check
+      changed_when: false
+      failed_when: >-
+        bundle_check.rc != 0
+        or bundle_check.stdout_lines[0] | int != (2 if percona_tls_phase == 'final' else 3)
+        or ('Total found: ' ~ (2 if percona_tls_phase == 'final' else 3)) not in bundle_check.stdout
+
+    - name: This node's certificate must verify against the bundle
+      command: openssl verify -CAfile {{ mysql_dir }}/ca.pem {{ mysql_dir }}/server-cert.pem
+      changed_when: false
 
     - name: Restart this node, only while the cluster is whole
       when: percona_tls_restart | bool and (ca_file is changed or cert_files is changed)
