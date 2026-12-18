@@ -1,0 +1,65 @@
+---
+# Proxmox web UI certificates from Vault's internal CA over ACME (Vault plan,
+# phase 4). Each node registers an ACME account with Vault's pki_int
+# directory (through service's dashboard proxy) and orders a certificate for
+# its name; Proxmox's own pve-daily-update renews it from then on, nothing
+# else involved. The http-01 challenge is answered by Proxmox's standalone
+# listener on port 80, opened only during an order.
+#
+# Names (public A records with LAN IPs, terraform route53 proxmox_hosts):
+#   https://3800xt.internal.levantine.io:8006
+#   https://fx8200.internal.levantine.io:8006
+# Browsers trust them once the root CA (pki/ca/pem) is trusted.
+#
+# Nothing else verifies these certs: Terraform's provider runs insecure.
+# If Vault is down at renewal time the old cert simply stays (browser
+# warning only).
+- name: Proxmox certificates via Vault ACME
+  hosts: ProxmoxHosts
+  become: yes
+  gather_facts: no
+
+  vars:
+    acme_directory: https://service.levantine.io/v1/pki_int/acme/directory
+    acme_account: vault
+    proxmox_names:
+      10.69.69.40: 3800xt.internal.levantine.io
+      10.69.69.41: fx8200.internal.levantine.io
+    acme_force_order: false
+
+  tasks:
+    - name: List ACME accounts
+      command: pvesh get /cluster/acme/account --output-format json
+      register: acme_accounts
+      changed_when: false
+
+    - name: Register the Vault ACME account
+      command: >
+        pvesh create /cluster/acme/account
+        --name {{ acme_account }}
+        --contact acme@levantine.io
+        --directory {{ acme_directory }}
+      when: acme_account not in (acme_accounts.stdout | from_json | map(attribute='name') | list)
+
+    - name: Read the node's ACME settings
+      command: pvenode config get --property acme,acmedomain0
+      register: acme_config
+      changed_when: false
+
+    - name: Point the node at the account and its name
+      command: >
+        pvenode config set
+        --acme account={{ acme_account }}
+        --acmedomain0 domain={{ proxmox_names[inventory_hostname] }}
+      when: >-
+        ('account=' ~ acme_account) not in acme_config.stdout or
+        proxmox_names[inventory_hostname] not in acme_config.stdout
+
+    - name: Who issued the current web certificate?
+      shell: openssl x509 -in /etc/pve/local/pveproxy-ssl.pem -noout -issuer 2>/dev/null || echo none
+      register: current_issuer
+      changed_when: false
+
+    - name: Order the certificate (pveproxy restarts on success)
+      command: pvenode acme cert order --force 1
+      when: acme_force_order | bool or 'Levantine Homelab' not in current_issuer.stdout
