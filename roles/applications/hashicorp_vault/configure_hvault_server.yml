@@ -25,37 +25,35 @@
           - gpg
       when: vault_version.rc != 0
 
-    # NOTE: The subsequent tasks hang when the key already exists, so we only delete the key if vault is not running
-    - name: Delete HashiCorp GPG key if exists and Vault not running
-      ansible.builtin.file:
-        path: /usr/share/keyrings/hashicorp-archive-keyring.gpg
-        state: absent
-      when: vault_version.rc != 0
-
-    # NOTE: This step hangs when a key already exists
-    - name: Add HashiCorp GPG key
-      ansible.builtin.shell: "wget -O- https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg"
-      when: vault_version.rc != 0
-
-    - name: Verify Keyring
-      ansible.builtin.command: gpg --no-default-keyring --keyring /usr/share/keyrings/hashicorp-archive-keyring.gpg --fingerprint
-      when: vault_version.rc != 0
+    # HashiCorp's apt signing key, refreshed every run: they rotate it, and a
+    # stale copy breaks `apt update` on this host (found 2026-12-18:
+    # NO_PUBKEY FC9CA96ACA026560). Armored .asc works directly in signed-by,
+    # so no gpg --dearmor step (which used to hang when the file existed).
+    - name: Download HashiCorp's apt signing key
+      get_url:
+        url: https://apt.releases.hashicorp.com/gpg
+        dest: /usr/share/keyrings/hashicorp-archive-keyring.asc
+        mode: '0644'
+        force: yes
+      register: hashicorp_key
 
     - name: Add HashiCorp repository to apt sources
-      become: yes
       lineinfile:
-        # path: /etc/apt/sources.list.d/hashicorp.list # Template this later
         path: /etc/apt/sources.list
-        line: "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main"
+        regexp: 'apt\.releases\.hashicorp\.com'
+        line: "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.asc] https://apt.releases.hashicorp.com {{ ansible_distribution_release }} main"
         state: present
       register: hashicorp_repo
+
+    - name: Remove the old dearmored keyring
+      file:
+        path: /usr/share/keyrings/hashicorp-archive-keyring.gpg
+        state: absent
 
     - name: Update apt package cache
       apt:
         update_cache: yes
-      when:
-        - vault_version.rc != 0
-        - hashicorp_repo.changed
+      when: hashicorp_repo.changed or hashicorp_key.changed
 
     - name: Install HashiCorp Vault
       apt:
