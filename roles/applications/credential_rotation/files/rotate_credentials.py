@@ -361,7 +361,7 @@ def main():
                 print(f"{h.name}: rotated -> {h.rotate()}")
                 ages[h.name] = 0.0
             except Exception as e:
-                print(f"{h.name}: ROTATION FAILED, old credential left in place: {e!r}")
+                print(f"{h.name}: ROTATION FAILED: {e!r} -- check whether it failed before or after the change took effect (rotated_at is only written once the new value is in Vault)")
                 failed += 1
     write_metrics(ages)
     return 1 if failed else 0
