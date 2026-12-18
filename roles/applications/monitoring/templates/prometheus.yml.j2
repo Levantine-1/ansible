@@ -80,6 +80,9 @@ scrape_configs:
           - http://service.internal.levantine.io:3000
           - http://service.internal.levantine.io:8080
           - http://vault.internal.levantine.io:8200/v1/sys/health
+          # Vault's HTTPS listener (since 2026-12-18); also feeds
+          # CertificateExpiringSoon for its copy of the wildcard cert.
+          - https://vault.levantine.io:8443/v1/sys/health
           # App VIRTUAL_HOSTs on the DockerHosts nginx-proxy fleet
           # (see inventories/production/group_vars/DockerHosts) --
           # these had no uptime coverage at all until now.
