@@ -1,0 +1,57 @@
+---
+# Quarterly rotation of the AWS engines' own keys (see
+# files/rotate_aws_engine_roots.py for why this is a timer, not Vault's own
+# scheduler). Runs as `automation`, whose /etc/vault-admin.env it uses.
+- name: Schedule rotation of the AWS engines' root keys
+  hosts: service
+  become: yes
+
+  tasks:
+    - name: Deploy the rotation script
+      copy:
+        src: files/rotate_aws_engine_roots.py
+        dest: /usr/local/bin/rotate_aws_engine_roots.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the rotation service
+      copy:
+        dest: /etc/systemd/system/vault-aws-root-rotation.service
+        content: |
+          [Unit]
+          Description=Rotate the Vault AWS engines' own keys
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          User=automation
+          ExecStart=/usr/local/bin/rotate_aws_engine_roots.py
+      register: rot_service
+
+    - name: Deploy the rotation timer
+      copy:
+        dest: /etc/systemd/system/vault-aws-root-rotation.timer
+        content: |
+          [Unit]
+          Description=Quarterly rotation of the Vault AWS engines' own keys
+
+          [Timer]
+          OnCalendar=quarterly
+          RandomizedDelaySec=6h
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: rot_timer
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: rot_service.changed or rot_timer.changed
+
+    - name: Enable the rotation timer
+      systemd:
+        name: vault-aws-root-rotation.timer
+        enabled: yes
+        state: started
