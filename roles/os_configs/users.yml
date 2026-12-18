@@ -8,11 +8,31 @@
       - name: automation
         authorized_key: ssh-rsa AAAAB3NzaC1yc2EAAAABJQAAAQEAlK9SYgHttisI9NMozvE0HNroEK2bBG406szUfIGz1Xq+CGTdW1x197nBh36zqa5gYbhQCM/uGKOaGCPB+6R6gW0CpaHjPvcKW+pKAUaEWkQzeRYaS1yEJjD4Fh+DFqgaYKh+VTCH7RC2c6N+YdKKJkaSan2iaI9Z5nLjAxJloepbJBTDnhPQVasqNUykh6ZbYyYM5p3EEhYPrw5bMZJJkyHV44UexfqBmroSgbA87PtyUw/+9T9aG3yYwtAafUZJlZpWbeHdMRW/SVYmt/wCze5x+IAxqjk+48b8HeltR5Nys33VSQybuKNrcnumDNzthLFMQvF4ABO66yCTQ5NaBQ== automation
         group: sudo_all
+        # Machine key: usable only from service and the incident agent.
+        key_options: "{{ automation_key_options }}"
       - name: nhi
         authorized_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIES5NH7nCc1sjSB4ED7bxv4zizFbBoY6sX0ZytJ0UP/Y eddsa-key-20240430
         group: sudo_all
 
 
+    # automation.pem is the unattended machine key (fleet recovery, cert
+    # deploys, Semaphore, incident agent). People use Vault SSH certs, so the
+    # key is locked to the hosts that run those jobs (Vault plan, phase 3):
+    #   service      10.69.69.50, 192.168.1.50, 10.0.0.5 (WireGuard)
+    #   incident-agent 192.168.1.51, seen as 10.69.69.102 (OPNsense NAT) on
+    #                the 10.69.69.x hosts: Proxmox and service
+    #   service itself: also loopback and docker (Semaphore runs in docker)
+    # The AWS bastion sees the house's changing public IP, so it stays
+    # unrestricted there (its security group allows only that IP anyway).
+    automation_key_sources: [10.69.69.50, 192.168.1.50, 10.0.0.5, 192.168.1.51]
+    automation_key_from: >-
+      {{ (automation_key_sources
+          + (['10.69.69.102'] if inventory_hostname in groups['ProxmoxHosts'] + groups['service'] else [])
+          + (['127.0.0.1', '::1', '172.16.0.0/12'] if inventory_hostname in groups['service'] else []))
+         | join(',') }}
+    automation_key_options: >-
+      {{ '' if inventory_hostname in groups['BastionHosts']
+         else 'from="' ~ automation_key_from ~ '"' }}
     breakglass_ssh_pubkey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIlGk1F9Yazz96NOvvTFovoOfzMnw0YU8gXh6AX5gks homelab-breakglass
 
     disabled_users:
@@ -35,9 +55,11 @@
         user: "{{ item.name }}"
         state: present
         key: "{{ item.authorized_key }}"
+        key_options: "{{ item.key_options | default(omit, true) }}"
       with_items: "{{ enabled_users }}"
       no_log: false
       register: create_authorized_key
+      tags: [authorized_keys]
 
     # Break-glass login for when Vault is down and no SSH certificate can be
     # issued (Vault plan, phase 3). The private key exists only in 1Password
@@ -47,6 +69,7 @@
         user: automation
         state: present
         key: "{{ breakglass_ssh_pubkey }}"
+      tags: [authorized_keys]
 
     # NOTE: The retry logic is a workaround for the seemingly random error when deleting the debian user.
     # Even though all hosts are built from the same base image, the error occurs randomly on a few hosts.
