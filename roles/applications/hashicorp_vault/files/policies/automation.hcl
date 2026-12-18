@@ -1,0 +1,9 @@
+# Ansible and Terraform runs (on `service` and in Semaphore): read and write
+# KV secrets, nothing else. No delete -- removing a secret is an admin job.
+# Replaces the root token those runs used until 2026-12-18.
+path "kv/data/*" {
+  capabilities = ["create", "read", "update"]
+}
+path "kv/metadata/*" {
+  capabilities = ["read", "list"]
+}

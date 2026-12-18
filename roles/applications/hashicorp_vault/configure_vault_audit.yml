@@ -14,6 +14,9 @@
   vars_files:
     - ../../../vault.yml
 
+  vars:
+    vault_token_role: vault-admin
+
   tasks:
     - name: List audit devices
       uri:

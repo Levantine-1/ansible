@@ -35,7 +35,7 @@ Recurring jobs on `service` are plain **systemd timers**, not a separate schedul
 - `/etc/systemd/system/<name>.service` — `Type=oneshot`, `ExecStart=/usr/local/bin/<name>.sh`, secrets via `EnvironmentFile=/etc/<name>.env` (root-only, 0600, never committed anywhere).
 - `/etc/systemd/system/<name>.timer` — an `OnCalendar=` schedule with `RandomizedDelaySec=` to avoid thundering-herd, `Persistent=true` so a missed run (e.g. host was down) fires on next boot.
 
-Logs go to journald (`journalctl -u <name>.service`) — no separate log aggregation for job output. `levantine-ssl-renew.service`/`.timer` (`/usr/local/bin/renew_levantine_ssl.sh`) is the reference example: renews the `levantine.io` cert via `certbot-dns-route53`, pushes it to Vault, deploys it to the `Nginx` group via `roles/os_configs/deploySSLCerts.yml`.
+Logs go to journald (`journalctl -u <name>.service`) — no separate log aggregation for job output. `levantine-ssl-renew.service`/`.timer` (`/usr/local/bin/renew_levantine_ssl.sh`, deployed by `roles/applications/ssl_renew/install.yml`) is the reference example: renews the `levantine.io` cert via `certbot-dns-route53`, pushes it to Vault, deploys it to the `Nginx` group via `roles/os_configs/deploySSLCerts.yml`.
 
 `opnsense-config-backup.service`/`.timer` (`/usr/local/bin/backup_opnsense_config.py`, deployed by `roles/applications/opnsense/backup.yml`) is the other example: daily pull of OPNsense's `config.xml` via its session-based API, encrypted with the backup passphrase (`/etc/backup-passphrase`) and uploaded to the private, versioned bucket `s3://prod-levantine-config-backups/opnsense/` with the write-only `config_backup` IAM key from Vault.
 

@@ -289,7 +289,7 @@ same as Scenario A needed two live passes before its bugs surfaced.
 4. **Restore Vault's secrets** from the latest encrypted backup in S3:
    ```
    aws s3 cp s3://prod-levantine-config-backups/vault/kv-secrets.json.vault .
-   VAULT_ADDR=http://vault.internal.levantine.io:8200 \
+   VAULT_ADDR=https://vault.levantine.io:8443 \
    VAULT_TOKEN=<root token from step 3> \
    ANSIBLE_VAULT_PASSWORD_FILE=<file holding the backup passphrase> \
    roles/applications/vault_backup/files/restore_vault_secrets.py kv-secrets.json.vault
@@ -438,7 +438,7 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    (`qm list` on each). If a host hasn't come back, power it on — nothing
    below works without 3800XT (OPNsense, Vault, `service` all live there).
 
-1. **Unseal Vault.** `curl -s http://vault.internal.levantine.io:8200/v1/sys/seal-status`
+1. **Unseal Vault.** `curl -s https://vault.levantine.io:8443/v1/sys/seal-status`
    should show `"initialized":true,"sealed":true`. Unseal with 3 of the 5
    retained keys (`vault operator unseal` ×3, or `PUT /v1/sys/unseal` with
    `{"key": "..."}` — pipe the body over stdin, don't put keys on a command

@@ -1,35 +1,43 @@
-# Declarative source for Vault's own auth config (the approle auth method,
-# the service-host ACL policy, and the service-host AppRole role) -- closes
-# a real gap found during a hard-DR review: backup_vault_secrets.py only
-# walks the kv/ secrets tree, so a real Vault loss would restore secret
-# *values* but not this auth config at all. Before this playbook existed,
-# service-host's policy only ever existed live in Vault, edited via raw API
-# calls with no git record (found the hard way: a mid-session policy
-# widening had zero source-of-truth trail).
+# Declarative source for Vault's own auth config: the approle auth method,
+# its ACL policies and AppRole roles. backup_vault_secrets.py's KV dump does
+# not cover any of this (the Raft snapshot does), so this playbook is how it
+# gets rebuilt and the record of what it should be.
 #
-# Requires a Vault ROOT token, not the usual hashicorp_vault_token AppRole
-# token -- by design, service-host's own policy grants it no visibility
-# into sys/auth, sys/policies/acl, or auth/approle/role (confirmed via a
-# live permission-denied test). Same reasoning as
-# roles/applications/vault_backup/files/restore_vault_secrets.py using a
-# root token directly: this config is what AppRole auth depends on, so it
-# can't bootstrap itself.
+# AppRoles (policies in files/policies/):
+#   service-host  /etc/vault-approle.env    scripts and timers on `service`
+#   automation    /etc/vault-automation.env Ansible + Terraform runs on `service`
+#   semaphore     Semaphore env secrets     Ansible runs inside Semaphore
+#   vault-admin   /etc/vault-admin.env      playbooks that manage Vault itself
+# Each holder's secret_id is generated only when it has none -- running this
+# playbook never rotates a working credential.
 #
-# Run this any time service-host's policy needs to change (replacing the
-# raw-API-PUT workflow used before), and as an explicit step in Scenario B
-# of disaster-recovery.md, right after Vault is unsealed.
-#
-# Usage:
-#   ansible-playbook -i inventories/production/production.ini \
-#     roles/applications/hashicorp_vault/configure_vault_auth.yml \
-#     --extra-vars "vault_root_token=<root token>"
+# Needs admin rights. Normally it gets them from the vault-admin AppRole
+# (vault_token_role below). On a fresh Vault, before that role exists, pass
+# a root token: `-e vault_root_token=<token from vault operator
+# generate-root>` -- and revoke that token afterwards.
 ---
-- name: Configure Vault's own auth config (approle + service-host policy/role)
+- name: Configure Vault's own auth config (approle, policies, roles)
   hosts: service
   become: yes
 
   vars_files:
     - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    vault_root_token: "{{ hashicorp_vault_token }}"
+    vault_approles:
+      - name: service-host
+        policy: service-host
+        env_file: /etc/vault-approle.env
+      - name: automation
+        policy: automation
+        env_file: /etc/vault-automation.env
+      - name: semaphore
+        policy: automation
+      - name: vault-admin
+        policy: vault-admin
+        env_file: /etc/vault-admin.env
 
   tasks:
     - name: Check which auth methods are already enabled
@@ -52,74 +60,100 @@
         status_code: 204
       when: "'approle/' not in (vault_auth_methods.content | from_json)"
 
-    - name: Write the service-host ACL policy
+    - name: Write the ACL policies
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/sys/policies/acl/service-host"
+        url: "{{ hashicorp.vault.address }}/v1/sys/policies/acl/{{ item }}"
         method: PUT
         headers:
           X-Vault-Token: "{{ vault_root_token }}"
         body_format: json
         body:
-          policy: "{{ lookup('file', 'files/policies/service-host.hcl') }}"
+          policy: "{{ lookup('file', 'files/policies/' ~ item ~ '.hcl') }}"
         status_code: 204
+      loop: "{{ vault_approles | map(attribute='policy') | unique | list }}"
 
-    # Values match what was live in Vault at the time this playbook was
-    # written (captured via the root token, see the header comment) --
-    # update here first if these ever need to change, same as the policy.
-    - name: Create/update the service-host AppRole role
+    - name: Create/update the AppRole roles
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/service-host"
+        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/{{ item.name }}"
         method: POST
         headers:
           X-Vault-Token: "{{ vault_root_token }}"
         body_format: json
         body:
-          token_policies: "service-host"
+          token_policies: "{{ item.policy }}"
           token_ttl: 3600
           token_max_ttl: 14400
           secret_id_ttl: 0
           secret_id_num_uses: 0
           token_type: default
         status_code: 204
+      loop: "{{ vault_approles }}"
+      loop_control:
+        label: "{{ item.name }}"
 
-    - name: Check whether /etc/vault-approle.env already exists
+    - name: Check which env files already exist
       stat:
-        path: /etc/vault-approle.env
-      register: vault_approle_env_file
+        path: "{{ item.env_file }}"
+      loop: "{{ vault_approles | selectattr('env_file', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.env_file }}"
+      register: vault_env_files
 
-    # Only fires when the file is genuinely missing (e.g. a fresh service
-    # rebuild after Vault itself was lost) -- never rotates a working
-    # host's credential just because this playbook ran.
-    - name: Read the service-host role_id
+    - name: Read the role_id of roles whose env file is missing
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/service-host/role-id"
+        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/{{ item.item.name }}/role-id"
         headers:
           X-Vault-Token: "{{ vault_root_token }}"
         return_content: yes
-      register: vault_role_id_result
-      when: not vault_approle_env_file.stat.exists
+      loop: "{{ vault_env_files.results | rejectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      register: vault_role_ids
       no_log: true
 
-    - name: Generate a fresh secret_id
+    - name: Generate a secret_id for roles whose env file is missing
       uri:
-        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/service-host/secret-id"
+        url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/{{ item.item.name }}/secret-id"
         method: POST
         headers:
           X-Vault-Token: "{{ vault_root_token }}"
         return_content: yes
-      register: vault_secret_id_result
-      when: not vault_approle_env_file.stat.exists
+      loop: "{{ vault_env_files.results | rejectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      register: vault_secret_ids
       no_log: true
 
-    - name: Write /etc/vault-approle.env
+    - name: Write the missing env files
       copy:
         content: |
           VAULT_ADDR={{ hashicorp.vault.address }}
-          VAULT_ROLE_ID={{ (vault_role_id_result.content | from_json).data.role_id }}
-          VAULT_SECRET_ID={{ (vault_secret_id_result.content | from_json).data.secret_id }}
-        dest: /etc/vault-approle.env
+          VAULT_ROLE_ID={{ (item.0.content | from_json).data.role_id }}
+          VAULT_SECRET_ID={{ (item.1.content | from_json).data.secret_id }}
+        dest: "{{ item.0.item.item.env_file }}"
         owner: automation
         group: automation
         mode: "0600"
-      when: not vault_approle_env_file.stat.exists
+      loop: "{{ vault_role_ids.results | zip(vault_secret_ids.results) | list }}"
+      no_log: true
+
+    - name: Keep VAULT_ADDR current in every env file
+      lineinfile:
+        path: "{{ item.env_file }}"
+        regexp: '^VAULT_ADDR='
+        line: "VAULT_ADDR={{ hashicorp.vault.address }}"
+      loop: "{{ vault_approles | selectattr('env_file', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.env_file }}"
+
+    # The semaphore role's credentials live in Semaphore itself, as
+    # environment secrets of the "default" environment, where
+    # files/vault_token.py picks them up. Set only when missing.
+    - name: Give Semaphore its own AppRole credentials
+      command: python3 {{ playbook_dir }}/files/set_semaphore_vault_creds.py
+      environment:
+        VAULT_ADDR: "{{ hashicorp.vault.address }}"
+        VAULT_TOKEN: "{{ vault_root_token }}"
+      register: semaphore_creds
+      changed_when: "'set' in semaphore_creds.stdout"
       no_log: true

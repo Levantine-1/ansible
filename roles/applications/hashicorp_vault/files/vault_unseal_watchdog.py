@@ -22,7 +22,7 @@ import sys
 import urllib.error
 import urllib.request
 
-VAULT_ADDR = os.environ.get("VAULT_ADDR", "http://vault.internal.levantine.io:8200")
+VAULT_ADDR = os.environ.get("VAULT_ADDR", "https://vault.levantine.io:8443")
 KEYS_FILE = os.environ.get("VAULT_UNSEAL_KEYS_FILE", "/etc/vault-unseal-keys")
 
 

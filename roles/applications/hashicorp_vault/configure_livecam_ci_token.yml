@@ -27,7 +27,7 @@
 # Usage:
 #   ansible-playbook -i inventories/production/production.ini \
 #     roles/applications/hashicorp_vault/configure_livecam_ci_token.yml \
-#     --extra-vars "vault_root_token=<root token> [rotate_ci_token=true]"
+#     [--extra-vars "rotate_ci_token=true"]
 #
 # Then push the new value to GitHub with
 # roles/applications/github_runner/set_repo_secrets.yml.
@@ -37,6 +37,12 @@
 
   vars_files:
     - ../../../vault.yml
+
+  # Admin rights from the vault-admin AppRole (no root token since
+  # 2026-12-18); -e vault_root_token=... still overrides on a fresh Vault.
+  vars:
+    vault_token_role: vault-admin
+    vault_root_token: "{{ hashicorp_vault_token }}"
 
   tasks:
     - name: Write the livecam-ci ACL policy

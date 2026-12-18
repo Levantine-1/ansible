@@ -26,7 +26,7 @@ import urllib.request
 import urllib.error
 
 SEMAPHORE_URL = "http://localhost:3000"
-VAULT_ADDR = "http://vault.internal.levantine.io:8200"
+VAULT_ADDR = "https://vault.levantine.io:8443"
 
 
 def vault_token():

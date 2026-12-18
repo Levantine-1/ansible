@@ -9,8 +9,19 @@ aws:
 
 hashicorp:
     vault:
-        address: http://vault.internal.levantine.io:8200
-        # Token in ansible-vault
+        # HTTPS since 2026-12-18 (LAN-only name, Let's Encrypt wildcard).
+        address: https://vault.levantine.io:8443
+
+# Vault token for every hashi_vault lookup and uri call, minted on demand
+# from an AppRole by roles/applications/hashicorp_vault/files/vault_token.py
+# (cached ~1h, so the many evaluations per run cost one login). Until
+# 2026-12-18 this was the never-expiring root token, kept in vault.yml in
+# this public repo.
+#   - On `service`: the `automation` role, from /etc/vault-automation.env.
+#   - In Semaphore: the `semaphore` role, from its environment secrets.
+#   - Playbooks that manage Vault itself set vault_token_role: vault-admin.
+vault_token_role: "{{ 'semaphore' if lookup('env', 'VAULT_SEMAPHORE_ROLE_ID') else 'automation' }}"
+hashicorp_vault_token: "{{ lookup('pipe', 'python3 ' ~ inventory_dir ~ '/../../roles/applications/hashicorp_vault/files/vault_token.py ' ~ vault_token_role ~ ' ' ~ hashicorp.vault.address) }}"
 
 # apt-cacher-ng + a Docker Hub pull-through registry cache, both on
 # `service` (see roles/applications/apt_cache_mirror/) -- speeds up

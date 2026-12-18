@@ -1,0 +1,75 @@
+---
+# Weekly renewal of the levantine.io wildcard cert on `service`: certbot
+# (Route53 DNS-01 with the [delegate] AWS profile), push to Vault, deploy to
+# every host that serves it (roles/os_configs/deploySSLCerts.yml).
+#
+# Until 2026-12-18 the script and its root-token env file existed only on
+# the host. Now: script from this role, Vault access through the
+# service-host AppRole (/etc/vault-approle.env), and the root-token file is
+# removed.
+- name: Install the levantine.io certificate renewal job
+  hosts: service
+  become: yes
+
+  tasks:
+    # certbot here is the pip install in /usr/local/bin (it carries the
+    # dns-route53 plugin); the apt package is older and has no plugin.
+    - name: Check certbot has the Route53 DNS plugin
+      command: /usr/local/bin/certbot plugins --prepare
+      register: certbot_plugins
+      changed_when: false
+      failed_when: "'dns-route53' not in certbot_plugins.stdout"
+
+    - name: Deploy the renewal script
+      copy:
+        src: files/renew_levantine_ssl.sh
+        dest: /usr/local/bin/renew_levantine_ssl.sh
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Deploy the renewal service
+      copy:
+        dest: /etc/systemd/system/levantine-ssl-renew.service
+        content: |
+          [Unit]
+          Description=Renew levantine.io SSL cert, push to Vault, deploy to every host
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          EnvironmentFile=/etc/vault-approle.env
+          ExecStart=/usr/local/bin/renew_levantine_ssl.sh
+      register: renew_service
+
+    - name: Deploy the renewal timer
+      copy:
+        dest: /etc/systemd/system/levantine-ssl-renew.timer
+        content: |
+          [Unit]
+          Description=Weekly check/renew of levantine.io SSL cert
+
+          [Timer]
+          OnCalendar=weekly
+          RandomizedDelaySec=1h
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+      register: renew_timer
+
+    - name: Remove the old root-token env file
+      file:
+        path: /etc/levantine-ssl-renew.env
+        state: absent
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: renew_service.changed or renew_timer.changed
+
+    - name: Enable the renewal timer
+      systemd:
+        name: levantine-ssl-renew.timer
+        enabled: yes
+        state: started

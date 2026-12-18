@@ -173,7 +173,7 @@ probe_targets:
   "http://theia.internal.levantine.io": {host: theia, service: theia}
   "http://service.internal.levantine.io:3000": {host: service, service: semaphore}
   "http://service.internal.levantine.io:8080": {host: service, service: zammad}
-  "http://vault.internal.levantine.io:8200/v1/sys/health": {host: vault, service: vault}
+  "https://vault.levantine.io:8443/v1/sys/health": {host: vault, service: vault}
   "https://thisper.levantine.io": {host: dockerhost2, service: thisper}
   "https://processmining.levantine.io": {host: dockerhost2, service: processmining}
   "https://pet-care.levantine.io": {host: dockerhost2, service: pet-care}

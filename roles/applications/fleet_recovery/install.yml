@@ -63,7 +63,7 @@
       datagateway_selector: app=datagateway
       datagateway_probe_url: "http://{{ groups['DataGatewayK8Cluster'][0] }}:30080/mousey"
       proxysql_host: "{{ groups['ProxySQL'][0] }}"
-      vault_url: "{{ hashicorp.vault.address | default('http://vault.internal.levantine.io:8200') }}"
+      vault_url: "{{ hashicorp.vault.address | default('https://vault.levantine.io:8443') }}"
       vault_dependent_units: "{{ fleet_recovery_vault_dependent_units }}"
       prometheus_url: http://localhost:9090/prometheus
       alertmanager_url: http://localhost:9093/alertmanager

@@ -22,7 +22,7 @@ the web UI uses.
 Idempotent: an existing override with the same hostname+domain is updated in
 place if the address differs, and left alone if it already matches.
 
-  export VAULT_ADDR=http://vault.internal.levantine.io:8200
+  export VAULT_ADDR=https://vault.levantine.io:8443
   source /etc/vault-approle.env
   ./add_dns_host_override.py incident-agent 192.168.1.51
 """
@@ -131,7 +131,7 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
-    vault_addr = os.environ.get("VAULT_ADDR", "http://vault.internal.levantine.io:8200")
+    vault_addr = os.environ.get("VAULT_ADDR", "https://vault.levantine.io:8443")
     try:
         role_id = os.environ["VAULT_ROLE_ID"]
         secret_id = os.environ["VAULT_SECRET_ID"]

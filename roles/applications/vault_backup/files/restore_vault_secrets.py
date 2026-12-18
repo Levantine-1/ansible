@@ -14,7 +14,7 @@ the things being restored), so this needs the root token from the fresh
 `vault operator init` output, passed directly.
 
 Usage:
-    VAULT_ADDR=http://vault.internal.levantine.io:8200 \\
+    VAULT_ADDR=https://vault.levantine.io:8443 \\
     VAULT_TOKEN=<root token from `vault operator init`> \\
     ./restore_vault_secrets.py [path/to/secrets.json.vault]
 

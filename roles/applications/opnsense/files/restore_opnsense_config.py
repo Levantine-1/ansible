@@ -18,7 +18,7 @@ once after the fresh OPNsense install has at least LAN connectivity and a
 temporary admin password set during the installer.
 
 Usage:
-    VAULT_ADDR=http://vault.internal.levantine.io:8200 \\
+    VAULT_ADDR=https://vault.levantine.io:8443 \\
     VAULT_ROLE_ID=... VAULT_SECRET_ID=... \\
     ./restore_opnsense_config.py [path/to/config.xml]
 
