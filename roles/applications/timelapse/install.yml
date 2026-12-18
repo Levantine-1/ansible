@@ -58,14 +58,14 @@
   tasks:
     - name: Retrieve camera credentials from Vault
       set_fact:
-        camera_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/cameras/amcrest token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        camera_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/cameras/amcrest {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
     - name: Retrieve the backup user's AWS keys from Vault
       # Written by terraform (iam/users/users.tf) when it created the
       # write-only timelapse_backup user.
       set_fact:
-        backup_keys: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/timelapse_backup token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        backup_keys: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/timelapse_backup {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
     # --- data directory -------------------------------------------------

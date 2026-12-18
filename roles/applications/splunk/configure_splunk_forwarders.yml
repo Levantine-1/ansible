@@ -37,7 +37,7 @@
     - name: Retrieve AWS Credentials from HashiCorp Vault
       # NOTE: The secret path is created in the main terraform repo when the user is created and key stored in vault at path below
       set_fact:
-        aws_creds: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/terraform_admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        aws_creds: "{{ lookup('hashi_vault', 'secret=kv/data/aws/iam_access_keys/terraform_admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     - name: Download splunkforwarder.deb from S3
       aws_s3:
@@ -63,7 +63,7 @@
     #NOTE: I know this is the server login, but to keep things simple for now, I'm using the same credentials for the forwarders as well
     - name: Retrieve default Splunk Login Password from HashiCorp Vault
       set_fact:
-        splunk_creds: "{{ lookup('hashi_vault', 'secret=kv/data/splunk/server token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        splunk_creds: "{{ lookup('hashi_vault', 'secret=kv/data/splunk/server {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       when: splunk_forwarder_version.rc != 0
 
     # NOTE: DO NOT use quotes around the splunk_creds variables. Splunk will not provision the user correctly.

@@ -21,10 +21,14 @@ hashicorp:
 #   - In Semaphore: the `semaphore` role, from its environment secrets.
 #   - Playbooks that manage Vault itself set vault_token_role: vault-admin.
 vault_token_role: "{{ 'semaphore' if lookup('env', 'VAULT_SEMAPHORE_ROLE_ID') else 'automation' }}"
-# query(...) | first with allow_unsafe: the old-style hashi_vault lookup
-# passes the token straight into a requests header, which rejects Ansible's
-# "unsafe" string type -- and with allow_unsafe, lookup() returns a list.
-hashicorp_vault_token: "{{ query('pipe', 'python3 ' ~ inventory_dir ~ '/../../roles/applications/hashicorp_vault/files/vault_token.py ' ~ vault_token_role ~ ' ' ~ hashicorp.vault.address, allow_unsafe=True) | first }}"
+# hashicorp_vault_token is for uri/module calls (X-Vault-Token header).
+# hashi_vault *lookups* must use vault_lookup_auth instead: an inline token
+# reaches requests as Ansible's str subclass, which requests 2.28 rejects as
+# a header value, so lookups read the token from the helper's plain file.
+vault_token_helper: "python3 {{ inventory_dir }}/../../roles/applications/hashicorp_vault/files/vault_token.py"
+hashicorp_vault_token: "{{ query('pipe', vault_token_helper ~ ' ' ~ vault_token_role ~ ' ' ~ hashicorp.vault.address, allow_unsafe=True) | first }}"
+vault_token_file: "{{ query('pipe', vault_token_helper ~ ' --file ' ~ vault_token_role ~ ' ' ~ hashicorp.vault.address, allow_unsafe=True) | first }}"
+vault_lookup_auth: "token_path={{ vault_token_file | dirname }} token_file={{ vault_token_file | basename }}"
 
 # apt-cacher-ng + a Docker Hub pull-through registry cache, both on
 # `service` (see roles/applications/apt_cache_mirror/) -- speeds up

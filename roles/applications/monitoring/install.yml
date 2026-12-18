@@ -14,11 +14,11 @@
   tasks:
     - name: Retrieve monitoring secrets from HashiCorp Vault
       set_fact:
-        monitoring_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/monitoring/admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        monitoring_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/monitoring/admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     - name: Retrieve Zammad secrets from HashiCorp Vault
       set_fact:
-        zammad_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        zammad_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     # Same secret the incident-agent role reads (roles/applications/
     # incident-agent/install.yml) -- one Vault value, so zammad_relay.py and
@@ -31,7 +31,7 @@
       block:
         - name: Look up the human-admin secret
           set_fact:
-            human_admin_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/human-admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            human_admin_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/human-admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       rescue:
         - name: Continue without a human-admin account configured
           set_fact:

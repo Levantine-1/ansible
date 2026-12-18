@@ -74,7 +74,7 @@
                | zip(item['env'].values() | list | map('extract', vault_data) | list)
              )) }}
       vars:
-        vault_data: "{{ lookup('hashi_vault', 'secret=' + item['path'] + ' token=' + hashicorp_vault_token + ' url=' + hashicorp.vault.address) }}"
+        vault_data: "{{ lookup('hashi_vault', 'secret=' + item['path'] + ' ' + vault_lookup_auth + ' url=' + hashicorp.vault.address) }}"
       loop: "{{ supported_containers[container_name]['vault_secrets'] | default([]) }}"
       loop_control:
         label: "{{ item['path'] }}"

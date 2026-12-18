@@ -27,7 +27,7 @@
         - name: Retrieve AWS Credentials from HashiCorp Vault
           # NOTE: The secret path is created in the main terraform repo when the user is created and key stored in vault at path below
           set_fact:
-            aws_creds: "{{ lookup('hashi_vault', 'secret={{ DataGatewayK8Cluster.vault_aws_iam_key_path }} token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            aws_creds: "{{ lookup('hashi_vault', 'secret={{ DataGatewayK8Cluster.vault_aws_iam_key_path }} {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
         - name: Log in to AWS ECR
           shell: "aws ecr get-login-password --region {{ aws.default_region }} | docker login --username AWS --password-stdin {{ aws.account_id }}.dkr.ecr.{{ aws.default_region }}.amazonaws.com"
@@ -73,7 +73,7 @@
 
         - name: Retrieve Database Credentials from HashiCorp Vault
           set_fact:
-            db_creds: "{{ lookup('hashi_vault', 'secret={{ DataGatewayK8Cluster.spring_datasource_password_vault_path }} token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            db_creds: "{{ lookup('hashi_vault', 'secret={{ DataGatewayK8Cluster.spring_datasource_password_vault_path }} {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
         - name: Install MySQL client library for the mysql_db module
           apt:
@@ -176,7 +176,7 @@
         # actually gone (i.e. Percona really was wiped).
         - name: Look up the existing thisper token in Vault
           set_fact:
-            existing_thisper_token: "{{ (lookup('hashi_vault', 'secret=' + DataGatewayK8Cluster.vault_secret_path + '/thisperAPIKey token=' + hashicorp_vault_token + ' url=' + hashicorp.vault.address)).api_key | default('') }}"
+            existing_thisper_token: "{{ (lookup('hashi_vault', 'secret=' + DataGatewayK8Cluster.vault_secret_path + '/thisperAPIKey ' + vault_lookup_auth + ' url=' + hashicorp.vault.address)).api_key | default('') }}"
           ignore_errors: yes # Path may not exist yet on a genuinely first-ever deploy; existing_thisper_token stays "" from the play-level default above.
 
         - name: Check whether the existing thisper token still validates

@@ -6,7 +6,12 @@ Replaces the long-lived root token that used to sit in vault.yml (removed
 group_vars/all sets `hashicorp_vault_token` to this script's output, so
 every existing `hashi_vault` lookup and `uri` call keeps working.
 
-Usage: vault_token.py [role] [vault_addr]
+Usage: vault_token.py [--file] [role] [vault_addr]
+  --file: print the path of a plain file holding the token instead of the
+          token itself. hashi_vault lookups read it via token_path/token_file
+          (group_vars/all: vault_lookup_auth), because a token passed inline
+          reaches requests as Ansible's str subclass, which requests 2.28
+          rejects as a header value.
   role: automation (default; KV read/write) or vault-admin (everything,
         for the playbooks that manage Vault itself)
 
@@ -16,7 +21,8 @@ Credentials, first match wins:
   2. /etc/vault-<role>.env (vault-admin -> /etc/vault-admin.env) with VAULT_ROLE_ID= / VAULT_SECRET_ID= lines
      (on `service`, written by configure_vault_auth.yml).
 
-The token is cached in ~/.cache/vault-token-<role>.json and reused while it
+The token is cached in ~/.cache/vault-token-<role>.json (or a private
+directory under /tmp if the home directory is read-only) and reused while it
 has more than 5 minutes left, because Ansible evaluates the variable on
 every use (dozens of times per run).
 """
@@ -27,8 +33,12 @@ import tempfile
 import time
 import urllib.request
 
-role = sys.argv[1] if len(sys.argv) > 1 else "automation"
-addr = (sys.argv[2] if len(sys.argv) > 2 else
+args = sys.argv[1:]
+want_file = bool(args) and args[0] == "--file"
+if want_file:
+    args = args[1:]
+role = args[0] if args else "automation"
+addr = (args[1] if len(args) > 1 else
         os.environ.get("VAULT_ADDR", "https://vault.levantine.io:8443")).rstrip("/")
 
 
@@ -48,14 +58,48 @@ def credentials():
     return values["VAULT_ROLE_ID"], values["VAULT_SECRET_ID"]
 
 
+def cache_dir():
+    for d in (os.path.expanduser("~/.cache"), os.path.join(tempfile.gettempdir(), f"vault-token-{os.getuid()}")):
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            if os.access(d, os.W_OK):
+                return d
+        except OSError:
+            continue
+    raise SystemExit("no writable cache directory for the Vault token")
+
+
+def write_atomic(path, text):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def emit(token, directory):
+    if want_file:
+        path = os.path.join(directory, f"vault-token-{role}")
+        try:
+            with open(path) as f:
+                current = f.read()
+        except OSError:
+            current = None
+        if current != token:
+            write_atomic(path, token)
+        print(path)
+    else:
+        print(token)
+
+
 def main():
     role_id, secret_id = credentials()
-    cache = os.path.expanduser(f"~/.cache/vault-token-{role}.json")
+    directory = cache_dir()
+    cache = os.path.join(directory, f"vault-token-{role}.json")
     try:
         with open(cache) as f:
             c = json.load(f)
         if c["role_id"] == role_id and c["addr"] == addr and c["expires"] - time.time() > 300:
-            print(c["token"])
+            emit(c["token"], directory)
             return
     except (OSError, ValueError, KeyError):
         pass
@@ -67,16 +111,9 @@ def main():
     with urllib.request.urlopen(req, timeout=15) as r:
         auth = json.load(r)["auth"]
 
-    try:  # best effort: a read-only home just means no cache
-        os.makedirs(os.path.dirname(cache), mode=0o700, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache))
-        with os.fdopen(fd, "w") as f:
-            json.dump({"role_id": role_id, "addr": addr, "token": auth["client_token"],
-                       "expires": time.time() + auth["lease_duration"]}, f)
-        os.replace(tmp, cache)
-    except OSError:
-        pass
-    print(auth["client_token"])
+    write_atomic(cache, json.dumps({"role_id": role_id, "addr": addr, "token": auth["client_token"],
+                                    "expires": time.time() + auth["lease_duration"]}))
+    emit(auth["client_token"], directory)
 
 
 if __name__ == "__main__":

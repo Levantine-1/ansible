@@ -69,7 +69,7 @@
       set_fact:
         github_pats: "{{ github_pats | default({}) | combine({ item: (vault_secret.pat | default(vault_secret.token)) }) }}"
       vars:
-        vault_secret: "{{ lookup('hashi_vault', 'secret=' + item + ' token=' + hashicorp_vault_token + ' url=' + hashicorp.vault.address) }}"
+        vault_secret: "{{ lookup('hashi_vault', 'secret=' + item + ' ' + vault_lookup_auth + ' url=' + hashicorp.vault.address) }}"
       loop: "{{ runner_instances | map(attribute='pat_vault_path') | unique | list }}"
 
     - name: Register and start each runner instance

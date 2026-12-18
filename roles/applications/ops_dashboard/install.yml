@@ -158,7 +158,7 @@
 
         - name: Retrieve Semaphore admin credentials from HashiCorp Vault
           set_fact:
-            semaphore_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/semaphore/admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            semaphore_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/semaphore/admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
           when: semaphore_autologin_token == '' or semaphore_token_check.status != 200
           no_log: true
 

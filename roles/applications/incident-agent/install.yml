@@ -35,7 +35,7 @@
   tasks:
     - name: Retrieve Zammad secrets from HashiCorp Vault
       set_fact:
-        zammad_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        zammad_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     # Deliberately tolerant of the path not existing. The escalation tier is
     # the only thing that needs this, and everything else -- triage,
@@ -46,7 +46,7 @@
       block:
         - name: Look up the Anthropic secret
           set_fact:
-            anthropic_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/anthropic/incident-agent token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            anthropic_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/anthropic/incident-agent {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       rescue:
         # block/rescue rather than failed_when/ignore_errors: a lookup that
         # fails does so while templating the task's own arguments, which is
@@ -67,7 +67,7 @@
       block:
         - name: Look up the human-admin secret
           set_fact:
-            human_admin_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/human-admin token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+            human_admin_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/human-admin {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       rescue:
         - name: Continue without a human-admin account configured
           set_fact:

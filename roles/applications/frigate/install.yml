@@ -89,7 +89,7 @@
   tasks:
     - name: Retrieve camera RTSP credentials from Vault
       set_fact:
-        camera_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/cameras/amcrest token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        camera_secrets: "{{ lookup('hashi_vault', 'secret=kv/data/cameras/amcrest {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
     # --- footage disk -------------------------------------------------

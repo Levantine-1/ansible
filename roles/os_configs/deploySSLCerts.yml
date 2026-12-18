@@ -40,7 +40,7 @@
 
     - name: Retrieving SSL Certs for levantine.io
       set_fact:
-        ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
 
     - name: Configure SSL Certs for levantine.io
       copy:
@@ -75,7 +75,7 @@
   tasks:
     - name: Retrieve the levantine.io certificate from Vault
       set_fact:
-        proxy_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        proxy_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
     # all.yml runs this play before installDocker.yml and
@@ -140,7 +140,7 @@
   tasks:
     - name: Retrieve the levantine.io certificate from Vault
       set_fact:
-        vault_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io token={{ hashicorp_vault_token }} url={{ hashicorp.vault.address }}') }}"
+        vault_ssl_certs: "{{ lookup('hashi_vault', 'secret=kv/data/ssl_certs/levantine_io {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
       no_log: true
 
     - name: Create the TLS directory
