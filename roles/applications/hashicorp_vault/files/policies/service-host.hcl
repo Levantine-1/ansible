@@ -1,6 +1,3 @@
-path "kv/data/aws/iam_access_keys/*" {
-  capabilities = ["read"]
-}
 path "kv/data/ssl_certs/*" {
   capabilities = ["read", "create", "update"]
 }

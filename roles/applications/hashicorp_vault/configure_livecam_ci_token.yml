@@ -54,9 +54,6 @@
         body_format: json
         body:
           policy: |
-            path "kv/data/aws/iam_access_keys/subdomain_delegation" {
-              capabilities = ["read"]
-            }
             path "aws-delegate/static-creds/terraform_admin" {
               capabilities = ["read"]
             }
