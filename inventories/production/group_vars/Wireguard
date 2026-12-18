@@ -3,19 +3,16 @@ wg_PersistentKeepalive: 25
 wg_server:
     lan_interface: ens5
     endpoint: levantine.io:51820
-    public_key: xUQVpqLV1awK9c9PsZau+28sW/RSZCeiKM3OTi/xQlY=
+    public_key: JHMfsxMV8vWdUGftEyoAx4PWzK9VC0K5q+OrPVO6vzQ=
     interface:
         address: 10.0.0.1/32
         ListenPort: 51820
 
 wg_clients:
     vmwarebastion:
-        PublicKey: SmaCQ9sR9138k+nuwVntVegadg7H7FEUQZvudxsPoUI=
+        PublicKey: NKF7MSaXY9y61LspBPpz6InpkqcE6B57qZLlXVO8tE0=
         Address: 10.0.0.3/32
     service:
-        PublicKey: Uknn59X+dOOjxfEzyNpaBS67EBg20abWxi2Pm3nWcHI=
+        PublicKey: +MUlOuHE6B7gW+SSkWq8EV6Fey1QmMACJO9Em4+lpWo=
         Address: 10.0.0.5/32
-    # personal-device (Levantine) - not a managed host, client keypair generated
-    # 2026-07-26 for personal SSH/VPN access from anywhere; not applied by ansible.
-    # PublicKey: bageUf6PQG7za+hB9pIAD0UWSJhZsqFMrcOLOgnw0H8=
     # Address: 10.0.0.6/32
