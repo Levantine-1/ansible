@@ -412,9 +412,9 @@ class ZammadAdmin:
 
     def rotate(self):
         cur, new = self.current(), new_password()
-        tok = {"Authorization": f"Token token={cur['api_token']}"}
-        me = http(f"{ZAMMAD}/api/v1/users/me", headers=tok)[1]
-        http(f"{ZAMMAD}/api/v1/users/{me['id']}", {"password": new}, tok, method="PUT")
+        # API tokens may not change passwords; the account changes its own.
+        http(f"{ZAMMAD}/api/v1/users/password_change", {"password_old": cur["admin_password"], "password_new": new},
+             basic(cur["admin_email"], cur["admin_password"]))
         assert http(f"{ZAMMAD}/api/v1/users/me", headers=basic(cur["admin_email"], new))[0] == 200
         kv_update(self.kv_path, {"admin_password": new}, self.stamp)
         return "admin password changed, login OK"
@@ -432,7 +432,8 @@ class ZammadApiToken:
 
     def rotate(self):
         cur = self.current()
-        oldh = {"Authorization": f"Token token={cur['api_token']}"}
+        # Zammad only lets a password login (not a token) manage tokens.
+        oldh = basic(cur["admin_email"], cur["admin_password"])
         tokens = http(f"{ZAMMAD}/api/v1/user_access_token", headers=oldh)[1]
         tokens = tokens.get("tokens", tokens) if isinstance(tokens, dict) else tokens
         perms = sorted({p for t in tokens for p in (t.get("preferences") or {}).get("permission", [])}) or ["admin", "ticket.agent"]
@@ -447,7 +448,7 @@ class ZammadApiToken:
         removed = 0
         for t in tokens:
             if t.get("name") != name and t.get("id") != created.get("id"):
-                http(f"{ZAMMAD}/api/v1/user_access_token/{t['id']}", headers=newh, method="DELETE")
+                http(f"{ZAMMAD}/api/v1/user_access_token/{t['id']}", headers=oldh, method="DELETE")
                 removed += 1
         return f"token {name} ({len(perms)} permissions), relay + incident agent redeployed, {removed} old token(s) deleted"
 
