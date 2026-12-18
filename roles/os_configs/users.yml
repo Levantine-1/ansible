@@ -10,6 +10,12 @@
         group: sudo_all
         # Machine key: usable only from service and the incident agent.
         key_options: "{{ automation_key_options }}"
+      # Replacement machine key (2026-12-18, Vault plan phase 5): the RSA key
+      # above was in the leaked KV dump. Same source lock.
+      - name: automation
+        authorized_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPedFFHSOxvgavdOpvzk5xgZmMW7z6fuiS0gSo37+/2T automation-2026-12
+        group: sudo_all
+        key_options: "{{ automation_key_options }}"
       - name: nhi
         authorized_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIES5NH7nCc1sjSB4ED7bxv4zizFbBoY6sX0ZytJ0UP/Y eddsa-key-20240430
         group: sudo_all
@@ -55,6 +61,7 @@
         user: "{{ item.name }}"
         state: present
         key: "{{ item.authorized_key }}"
+        state: "{{ item.key_state | default('present') }}"
         key_options: "{{ item.key_options | default(omit, true) }}"
       with_items: "{{ enabled_users }}"
       no_log: false
