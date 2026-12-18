@@ -280,7 +280,7 @@ class ProxysqlMonitor(ProxysqlField):
         kv_update(self.kv_path, {"proxysql": new}, self.stamp)
         time.sleep(20)  # let the monitor reconnect with the new password
         errs = self.admin("SELECT count(*) FROM monitor.mysql_server_connect_log "
-                          "WHERE connect_error IS NOT NULL AND time_start_us > (UNIX_TIMESTAMP()-15)*1000000;").strip()
+                          "WHERE connect_error IS NOT NULL AND time_start_us > (strftime('%s','now')-15)*1000000;").strip()
         assert errs == "0", f"monitor connect errors after the change: {errs}"
         return "monitor user changed in MySQL and ProxySQL, no connect errors"
 
