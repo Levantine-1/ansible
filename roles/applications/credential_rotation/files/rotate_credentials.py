@@ -355,7 +355,7 @@ class SemaphoreAdmin:
         old, new = self.current()["admin_password"], new_password()
         sess = semaphore_session(old)
         uid = http(f"{SEMAPHORE}/api/user", headers=sess)[1]["id"]
-        http(f"{SEMAPHORE}/api/users/{uid}/password", {"password": new}, sess)
+        http(f"{SEMAPHORE}/api/users/{uid}/password", {"password": new, "current_password": old}, sess)
         semaphore_session(new)  # proves it
         kv_update(self.kv_path, {"admin_password": new}, self.stamp)
         return "admin password changed, login OK"
