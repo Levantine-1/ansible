@@ -93,6 +93,33 @@
             login_user: "{{ DataGatewayK8Cluster.spring_datasource_username }}"
             login_password: "{{ db_creds[DataGatewayK8Cluster.spring_datasource_username] }}"
 
+        # The admin secret that guards DataGateway's token management
+        # (/generateToken, /listTokens; see AdminTokenInterceptor). Made once,
+        # kept in Vault, set on the pod. Without it those endpoints refuse
+        # everyone, so it must exist before the Deployment.
+        - name: Look up DataGateway's admin token in Vault
+          set_fact:
+            datagateway_admin_token: "{{ (lookup('hashi_vault', 'secret=' + DataGatewayK8Cluster.vault_secret_path + '/adminToken ' + vault_lookup_auth + ' url=' + hashicorp.vault.address)).token | default('') }}"
+          ignore_errors: yes # Missing on the first deploy; created below.
+
+        - name: Create DataGateway's admin token (first deploy only)
+          when: datagateway_admin_token | default('') | length == 0
+          block:
+            - name: Generate the admin token
+              set_fact:
+                datagateway_admin_token: "{{ lookup('password', '/dev/null length=48 chars=ascii_letters,digits') }}"
+              no_log: true
+
+            - name: Store the admin token in Vault
+              community.hashi_vault.vault_write:
+                url: "{{ hashicorp.vault.address }}"
+                token: "{{ hashicorp_vault_token }}"
+                path: "{{ DataGatewayK8Cluster.vault_secret_path }}/adminToken"
+                data:
+                  data:
+                    token: "{{ datagateway_admin_token }}"
+              no_log: true
+
         - name: Create Kubernetes Deployment
           kubernetes.core.k8s:
             state: present
@@ -124,6 +151,8 @@
                             value: "{{ DataGatewayK8Cluster.spring_datasource_username }}"
                           - name: spring.datasource.password
                             value: "{{ db_creds[DataGatewayK8Cluster.spring_datasource_username] }}"
+                          - name: DATAGATEWAY_ADMIN_TOKEN
+                            value: "{{ datagateway_admin_token }}"
 
         - name: Create Kubernetes Service
           kubernetes.core.k8s:
@@ -146,6 +175,12 @@
                 selector:
                   app: datagateway
 
+        # Old pods must be gone before the token checks below: an old pod
+        # still serving could pass a token the new code no longer accepts.
+        - name: Wait for the DataGateway rollout to finish
+          command: kubectl rollout status deployment/datagateway -n default --timeout=600s
+          changed_when: false
+
         # DataGateway has no unauthenticated root route (unlike thisper's
         # Flask app) -- GET / 404s once Tomcat's up rather than indicating
         # real readiness. /amIAGoodMouse is TokenInterceptor-protected, so
@@ -162,18 +197,12 @@
           ignore_errors: yes # Pods may still be rolling out; matches the retry pattern used for Percona's readiness wait.
 
         # thisper's Authorization header only validates against a row in
-        # Percona's auth_token table -- which has no backup and gets wiped
-        # by a Percona rebuild (see roles/os_configs/files/rebuild_fleet.sh
-        # header). /generateToken is NOT safe to call unconditionally on
-        # every deploy: auth_token.token_hash has no unique constraint, so
-        # calling it with the same deterministic seed twice (e.g. two
-        # deploys in a row with no data loss in between) inserts a second
-        # row instead of no-op'ing, and TokenInterceptor's findByTokenHash
-        # then throws NonUniqueResultException on every protected endpoint
-        # -- found live during the second soft-DR pass, after the first
-        # version of this fix did exactly that. So: test the existing
-        # Vault-stored token first, and only mint a new one if it's
-        # actually gone (i.e. Percona really was wiped).
+        # Percona's auth_token table, which has no backup and is wiped by a
+        # Percona rebuild (see roles/os_configs/files/rebuild_fleet.sh header).
+        # Ansible is the only thing that issues this token (since 2026-12-18
+        # thisper's Terraform no longer does). Tokens are random and each call
+        # to /generateToken adds a row, so only mint when the token in Vault
+        # no longer validates, then redeploy thisper so it picks it up.
         - name: Look up the existing thisper token in Vault
           set_fact:
             existing_thisper_token: "{{ (lookup('hashi_vault', 'secret=' + DataGatewayK8Cluster.vault_secret_path + '/thisperAPIKey ' + vault_lookup_auth + ' url=' + hashicorp.vault.address)).api_key | default('') }}"
@@ -193,6 +222,8 @@
           uri:
             url: "http://localhost:{{ DataGatewayK8Cluster.serviceNodePort }}/generateToken"
             method: POST
+            headers:
+              X-Admin-Token: "{{ datagateway_admin_token }}"
             body_format: json
             body:
               email: thisper-service@levantine.io
@@ -210,6 +241,49 @@
               data:
                 api_key: "{{ new_thisper_token.content | trim | trim('\"') }}"
           when: new_thisper_token is defined and new_thisper_token.content is defined
+          no_log: true
+
+        # thisper reads DATA_GATEWAY_API_KEY only when its container starts.
+        # Fire Semaphore's "Deploy Container" for it rather than importing the
+        # deploy playbook, because "Deploy DataGateway" runs with
+        # -l DataGatewayK8Cluster, which would skip thisper's hosts.
+        - name: Redeploy thisper with its new token
+          when: new_thisper_token is defined and new_thisper_token.content is defined
+          vars:
+            semaphore_url: http://service.internal.levantine.io:3000
+            semaphore_auth:
+              Authorization: "Bearer {{ lookup('hashi_vault', 'secret=kv/data/semaphore/ci_api_token ' + vault_lookup_auth + ' url=' + hashicorp.vault.address).token }}"
+          block:
+            - name: Find Semaphore's Homelab Ops project
+              uri:
+                url: "{{ semaphore_url }}/api/projects"
+                headers: "{{ semaphore_auth }}"
+                return_content: yes
+              register: semaphore_projects
+              no_log: true
+
+            - name: Note the project id
+              set_fact:
+                semaphore_project_id: "{{ (semaphore_projects.json | selectattr('name', 'equalto', 'Homelab Ops') | first).id }}"
+
+            - name: List the project's templates
+              uri:
+                url: "{{ semaphore_url }}/api/project/{{ semaphore_project_id }}/templates"
+                headers: "{{ semaphore_auth }}"
+                return_content: yes
+              register: semaphore_templates
+              no_log: true
+
+            - name: Start Deploy Container for thisper
+              uri:
+                url: "{{ semaphore_url }}/api/project/{{ semaphore_project_id }}/tasks"
+                method: POST
+                headers: "{{ semaphore_auth }}"
+                body_format: json
+                # One expression, so template_id stays a number.
+                body: "{{ {'template_id': (semaphore_templates.json | selectattr('name', 'equalto', 'Deploy Container') | first).id, 'environment': '{\"container_name\": \"thisper\"}'} }}"
+                status_code: [200, 201]
+              no_log: true
 
         - name: Configure HA Proxy
           template:

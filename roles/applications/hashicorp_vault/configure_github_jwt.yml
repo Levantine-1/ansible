@@ -20,7 +20,7 @@
     github_ci_repos:
       - {repo: livecam, branch: master, policies: [github-ci]}
       - {repo: processMining, branch: master, policies: [github-ci]}
-      - {repo: thisper, branch: master, policies: [github-ci, github-ci-thisper]}
+      - {repo: thisper, branch: master, policies: [github-ci]}
       - {repo: DataGateway, branch: master, policies: [github-ci]}
       - {repo: portfolio, branch: master, policies: [github-ci]}
 
@@ -67,7 +67,7 @@
         body:
           policy: "{{ lookup('file', 'files/policies/' ~ item ~ '.hcl') }}"
         status_code: 204
-      loop: [github-ci, github-ci-thisper]
+      loop: [github-ci]
 
     - name: One role per repo, bound to its repository and default branch
       uri:

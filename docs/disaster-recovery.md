@@ -145,20 +145,15 @@ lines across, since nothing does it automatically.
    task — the JDBC `createDatabaseIfNotExist=true` flag doesn't actually
    work through ProxySQL, confirmed by testing), then checks whether
    thisper's *existing* Vault-stored token still validates against the
-   fresh DataGateway and only mints + stores a new one if it doesn't.
-   That check-first step matters: `auth_token.token_hash` has no unique
-   DB constraint, so unconditionally calling `/generateToken` on every
-   deploy (the first version of this fix) silently inserted a duplicate
-   row each run, which broke every protected endpoint (`/analytics`
-   included) with a `NonUniqueResultException` 500 — found live on a
-   second DR pass. Safe to run repeatedly either way now.
+   fresh DataGateway and only mints + stores a new one if it doesn't. When
+   it mints one it also starts Semaphore's `Deploy Container` for thisper,
+   so thisper picks the new token up. Safe to run repeatedly.
 
-   **But the fix only stops *new* duplicates — it doesn't remove ones already
-   there.** The four duplicate rows from 2026-08-22's passes were still in
-   `datagateway.auth_token` on 2026-11-09, so `/analytics` had likely been
-   500ing ever since. If protected endpoints throw `NonUniqueResultException`,
-   check `SELECT token_hash, COUNT(*) FROM auth_token GROUP BY token_hash
-   HAVING COUNT(*)>1` and delete all but the lowest `id` per hash.
+   Since 2026-12-18 tokens are random (no longer derived from an email),
+   `auth_token.token_hash` is unique, and `/generateToken` and
+   `/listTokens` need the `X-Admin-Token` header. Its value is at
+   `kv/k8clusters/DataGatewayK8Cluster/adminToken`; the playbook creates
+   it on first run and sets it on the pod.
 
 5. **Re-register the GitHub self-hosted runners** on the fresh `dockerhost1`:
    ```
@@ -199,7 +194,8 @@ lines across, since nothing does it automatically.
   each hostname to its host.
 - Prometheus `probe_success` (`http://service.internal.levantine.io/prometheus`):
   all blackbox HTTP targets green.
-- `POST /generateToken` against DataGateway's NodePort returns `200`.
+- `GET /amIAGoodMouse` against DataGateway's NodePort, with thisper's
+  token from Vault as `Authorization`, returns `200`.
 - `https://thisper.levantine.io/analytics` still works end-to-end.
 
 ## Scenario B: hard DR — total physical host loss
