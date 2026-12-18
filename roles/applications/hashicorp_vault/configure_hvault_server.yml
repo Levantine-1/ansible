@@ -170,8 +170,9 @@
               cluster_addr = "https://{{ inventory_hostname }}:8201"
 
         - name: Copy every key from the file backend into Raft
-          become_user: vault
-          command: vault operator migrate -config=/etc/vault.d/migrate.hcl
+          # runuser, not become_user: Ansible can't hand its temp files to an
+          # unprivileged user on this host (no ACL support for chmod A+...).
+          command: runuser -u vault -- vault operator migrate -config=/etc/vault.d/migrate.hcl
           register: vault_migrate
 
         - name: Show the migration result
