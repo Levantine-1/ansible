@@ -8,6 +8,8 @@
 #   automation    /etc/vault-automation.env Ansible + Terraform runs on `service`
 #   semaphore     Semaphore env secrets     Ansible runs inside Semaphore
 #   vault-admin   /etc/vault-admin.env      playbooks that manage Vault itself
+# Plus userpass user `admin` (vault-admin policy) for a human login; its
+# password is in 1Password only.
 # Each holder's secret_id is generated only when it has none -- running this
 # playbook never rotates a working credential.
 #
@@ -59,6 +61,59 @@
           type: approle
         status_code: 204
       when: "'approle/' not in (vault_auth_methods.content | from_json)"
+
+    # Human break-glass login: userpass user `admin` with the vault-admin
+    # policy, for the UI/CLI now that there is no root token. Its password
+    # lives only in 1Password ("Homelab Vault admin login"); this playbook
+    # creates the user with a throwaway password if it is missing and never
+    # touches the password afterwards. Set the real one with
+    # `vault write auth/userpass/users/admin/password password=-`.
+    - name: Enable the userpass auth method
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth/userpass"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        body_format: json
+        body:
+          type: userpass
+          description: Human logins (passwords in 1Password)
+        status_code: 204
+      when: "'userpass/' not in (vault_auth_methods.content | from_json)"
+
+    - name: Check whether the admin user exists
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/userpass/users/admin"
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        status_code: [200, 404]
+      register: vault_admin_user
+
+    - name: Create the admin user with a throwaway password
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/userpass/users/admin"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        body_format: json
+        body:
+          password: "{{ lookup('password', '/dev/null length=40 chars=ascii_letters,digits') }}"
+        status_code: 204
+      when: vault_admin_user.status == 404
+      no_log: true
+
+    - name: Keep the admin user's policy and token lifetimes
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/userpass/users/admin"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ vault_root_token }}"
+        body_format: json
+        body:
+          token_policies: vault-admin
+          token_ttl: 28800
+          token_max_ttl: 28800
+        status_code: 204
 
     - name: Write the ACL policies
       uri:
