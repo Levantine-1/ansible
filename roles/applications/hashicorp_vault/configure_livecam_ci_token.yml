@@ -1,3 +1,10 @@
+# LEGACY (2026-12-18): the Levantine-1 repos no longer use this token --
+# their workflows log in with GitHub OIDC (configure_github_jwt.yml) and
+# hold no secrets. It survives only because the five nhitruong96 repos
+# (legacy, unmaintained; their account is not touched) still carry it as
+# their VAULT_TOKEN secret. It expires on its own around October 2027;
+# don't renew it. github_runner/set_repo_secrets.yml, mentioned below, was
+# removed the same day.
 ---
 # Mints the Vault token livecam's CI uses, and the narrowly-scoped policy
 # behind it.
