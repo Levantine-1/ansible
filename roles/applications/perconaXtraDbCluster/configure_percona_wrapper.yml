@@ -10,7 +10,6 @@
   vars:
     vault_addr: "{{ hashicorp.vault.address }}"
     vault_token: "{{ hashicorp_vault_token }}"
-    vault_secret_path: "kv/data/percona_cluster/certificates"
     prerequisite_packages:
       - wget
       - gnupg2
@@ -43,14 +42,11 @@
         src: templates/mysqld.cnf.j2
         dest: /etc/mysql/mysql.conf.d/mysqld.cnf
 
-    - name: Retrieve certificates from bootstrap node.
-      include_tasks: "store_certificates.yml"
-      when: bootstrap is defined and bootstrap == "yes" and percona_installed.rc == 1
-      # I am assuming percona-xtradb-cluster is installed correctly on the bootstrap node if the "Install Percona XtraDB Cluster" task is executed.
-
-    - name: Deploy certificates to other nodes.
-      include_tasks: "deploy_certificates.yml"
-      when: bootstrap is not defined or bootstrap == "no"
+    # TLS certificates come from Vault's internal CA (percona_certs.yml, Vault
+    # plan phase 4), one per node -- no longer MySQL's auto-generated set
+    # shared through kv/percona_cluster/certificates. On a fresh cluster run,
+    # before bootstrapping:
+    #   ansible-playbook roles/applications/perconaXtraDbCluster/percona_certs.yml -e percona_tls_restart=false
 
     - debug:
         msg: |

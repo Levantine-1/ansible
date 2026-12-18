@@ -14,8 +14,8 @@
 #   switch  each node moves to its Vault certificate (both CAs still trusted)
 #   final   ca.pem = Vault CA only; the old CA key is deleted. The default,
 #           and the steady state: rerun to renew (certs older than ~8 months
-#           are re-issued; renewal is weekly via ssh-host-certs' sibling
-#           timer, percona-certs.timer on service).
+#           are re-issued; percona-certs.timer on service runs it monthly,
+#           installed by the last play below).
 # Nodes go one at a time (serial: 1). A node only restarts when the cluster
 # is whole (3 nodes, Synced), and the run stops unless it rejoins Synced.
 #
@@ -200,3 +200,48 @@
             not (post_status.rc == 0
                  and (post_status.stdout_lines | select('match', 'wsrep_cluster_size') | first | default('x 0')).split() | last | int == percona_cluster_size | int
                  and 'Synced' in post_status.stdout)
+
+# Monthly renewal from `service` (certs last a year; re-issued with <125 days
+# left, so a Vault outage of months still leaves time).
+- name: Monthly Percona certificate renewal job
+  hosts: service
+  become: yes
+  gather_facts: no
+
+  tasks:
+    - name: Renewal units
+      copy:
+        dest: "/etc/systemd/system/percona-certs.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Renew Percona cluster TLS certificates from Vault (perconaXtraDbCluster/percona_certs.yml)
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            User=automation
+            WorkingDirectory=/home/automation/ansible
+            ExecStart=/usr/bin/ansible-playbook -i inventories/production/production.ini --user automation --private-key /home/automation/.ssh/automation.pem roles/applications/perconaXtraDbCluster/percona_certs.yml --limit PerconaCluster
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=monthly
+            RandomizedDelaySec=2h
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "percona-certs.{{ item.ext }}"
+      register: percona_cert_units
+
+    - name: Enable the renewal timer
+      systemd:
+        name: percona-certs.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ percona_cert_units is changed }}"
