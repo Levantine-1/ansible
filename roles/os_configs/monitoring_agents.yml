@@ -63,6 +63,16 @@
         - /tmp/node_exporter.tar.gz
       when: not node_exporter_bin.stat.exists
 
+    # Local jobs drop *.prom files here (e.g. credential-rotation on service);
+    # node_exporter publishes them with the host metrics.
+    - name: Create the textfile collector directory
+      file:
+        path: /var/lib/node_exporter/textfile
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Deploy node_exporter systemd unit
       copy:
         dest: /etc/systemd/system/node_exporter.service
@@ -73,7 +83,7 @@
 
           [Service]
           User=node_exporter
-          ExecStart=/usr/local/bin/node_exporter
+          ExecStart=/usr/local/bin/node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile
           Restart=on-failure
 
           [Install]
@@ -83,9 +93,11 @@
         mode: "0644"
       register: node_exporter_unit
 
-    - name: Reload systemd daemon
+    - name: Restart node_exporter after a unit change
       systemd:
+        name: node_exporter
         daemon_reload: yes
+        state: restarted
       when: node_exporter_unit.changed
 
     - name: Enable and start node_exporter

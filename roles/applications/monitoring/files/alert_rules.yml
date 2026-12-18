@@ -508,3 +508,30 @@ groups:
             pruned once S3 confirms them. If this fires, either something
             else is filling the root disk, or pruning has stopped (check
             TimelapsePruneBlocked and `journalctl -u timelapse-backup`).
+
+  - name: credential-rotation
+    rules:
+      # roles/applications/credential_rotation: each credential should be
+      # rotated every credential_rotation_interval_days. Overdue means the
+      # weekly job is failing or paused (Vault sealed for a long time).
+      - alert: CredentialRotationOverdue
+        expr: credential_rotation_age_days > 1.5 * credential_rotation_interval_days
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Credential {{ $labels.credential }} not rotated for {{ $value | printf \"%.0f\" }} days"
+          description: >-
+            The weekly credential-rotation job on service hasn't rotated it.
+            Check `journalctl -u credential-rotation` on service, or run
+            /usr/local/bin/rotate_credentials.py --list.
+      - alert: CredentialRotationMetricsMissing
+        expr: absent(credential_rotation_interval_days)
+        for: 8d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Credential rotation metrics are missing"
+          description: >-
+            /var/lib/node_exporter/textfile/credential_rotation.prom on service
+            hasn't been written; the credential-rotation timer may be gone.

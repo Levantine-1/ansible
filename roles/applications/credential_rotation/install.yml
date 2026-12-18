@@ -1,0 +1,59 @@
+---
+# Credential rotation runner on `service` (Vault plan, phase 5): rotates
+# credentials that have an API but no Vault secrets engine, every 90 days,
+# from a weekly timer. See files/rotate_credentials.py for the handlers and
+# the create -> verify -> store in Vault -> remove old order.
+#
+# Skips the run while Vault is sealed. Ages are exported for Prometheus
+# (CredentialRotationOverdue in monitoring/files/alert_rules.yml).
+#
+# By hand on service:
+#   sudo /usr/local/bin/rotate_credentials.py --list
+#   sudo /usr/local/bin/rotate_credentials.py --force opnsense-api-key
+- name: Install the credential rotation runner
+  hosts: service
+  become: yes
+
+  tasks:
+    - name: Install the runner
+      copy:
+        src: files/rotate_credentials.py
+        dest: /usr/local/bin/rotate_credentials.py
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Units
+      copy:
+        dest: "/etc/systemd/system/credential-rotation.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Rotate API credentials that Vault has no engine for
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/rotate_credentials.py
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=Mon 05:00
+            RandomizedDelaySec=1h
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "credential-rotation.{{ item.ext }}"
+      register: rotation_units
+
+    - name: Enable the timer
+      systemd:
+        name: credential-rotation.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ rotation_units is changed }}"
