@@ -45,7 +45,7 @@ def encrypt_and_upload(token, plaintext, s3_key):
         input=plaintext, capture_output=True, check=True,
     ).stdout
     # Owned and rotated by Vault (aws/ engine static role) since 2026-12-18.
-    creds = vault_read(token, "aws/static-creds/config_backup")
+    creds = vault_read_raw(token, "aws/static-creds/config_backup")
     env = dict(os.environ, AWS_ACCESS_KEY_ID=creds["access_key"],
                AWS_SECRET_ACCESS_KEY=creds["secret_key"], AWS_DEFAULT_REGION="us-west-2")
     subprocess.run(["aws", "s3", "cp", "-", f"s3://{BACKUP_BUCKET}/{s3_key}", "--only-show-errors"],
@@ -53,7 +53,7 @@ def encrypt_and_upload(token, plaintext, s3_key):
     print(f"uploaded {len(enc)} encrypted bytes to s3://{BACKUP_BUCKET}/{s3_key}")
 
 
-def vault_read(token, path):
+def vault_read_raw(token, path):
     """Read a non-KV path (e.g. aws/static-creds/...): the data is not nested."""
     r = requests.get(f"{VAULT_ADDR}/v1/{path}", headers={"X-Vault-Token": token}, timeout=10)
     r.raise_for_status()
