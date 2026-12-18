@@ -58,7 +58,7 @@
            ! openssl x509 -in {{ mysql_dir }}/ca.pem -noout -issuer | grep -q "Levantine Homelab"; then
           cp -p {{ mysql_dir }}/ca.pem {{ mysql_dir }}/legacy-ca.pem && echo copied
         fi
-        # MySQL's auto-generated PEMs end in a NUL byte, which stops OpenSSL
+        # The MySQL auto-generated PEMs end in a NUL byte, which stops OpenSSL
         # reading a bundle at that point. Strip it.
         if grep -qaP '\x00' {{ mysql_dir }}/legacy-ca.pem; then
           tr -d '\000' < {{ mysql_dir }}/legacy-ca.pem > {{ mysql_dir }}/legacy-ca.pem.tmp \
