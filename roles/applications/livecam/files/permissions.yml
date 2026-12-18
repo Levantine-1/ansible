@@ -59,7 +59,7 @@
 # So it stays off by default and goes only to accounts that should have
 # unrestricted access to the archive.
 admin:
-  password_hash: "pbkdf2:sha256:600000$cPw3P8h1Lkq5HyZ7$ac15a26d8b989fbb4171e69f9af1ee0f6de44ba8ca2530e06ab8094f856eb1ed"
+  password_hash: "pbkdf2:sha256:600000$7nnRTicX2xezkmsO$3dbfdda921d0efc735200e2a5051a9a81360d3befc8fd43cfda49e0d5d05c8a4"
   cameras:
     - the-boiz
     - the-gurlz
@@ -90,7 +90,7 @@ admin:
 # what the account can reach: live video of guinea pigs, no audio, no
 # recordings, no settings. Password in Vault at kv/data/livecam/users.
 family:
-  password_hash: "pbkdf2:sha256:600000$CioPzqEyAPnpLBk4$c9363e50a2d103561aa61802b66f4ec08a210c99a17115028770b79c42fe8642"
+  password_hash: "pbkdf2:sha256:600000$f7Sg3UJYkbw9saZj$7e382223ba21aa9b6468bafb2c8f4921f5e399436f43765c95d8356a465f8b6d"
   cameras:
     - the-boiz
     - the-gurlz
