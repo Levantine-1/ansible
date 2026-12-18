@@ -412,9 +412,15 @@ class ZammadAdmin:
 
     def rotate(self):
         cur, new = self.current(), new_password()
-        # API tokens may not change passwords; the account changes its own.
-        http(f"{ZAMMAD}/api/v1/users/password_change", {"password_old": cur["admin_password"], "password_new": new},
-             basic(cur["admin_email"], cur["admin_password"]))
+        # Not the API: tokens may not change passwords, and password_change
+        # saves the password and THEN fails (500) sending the notification
+        # mail -- leaving a password nobody knows. Rails runner inside the
+        # container, password on stdin, is exact and silent.
+        ruby = "pw = STDIN.read.strip; u = User.find_by(email: ARGV[0]); u.password = pw; u.save!; puts 'ok'"
+        p = subprocess.run(["docker", "exec", "-i", "zammad-zammad-railsserver-1", "bundle", "exec", "rails", "r",
+                            ruby, cur["admin_email"]], input=new + "\n", capture_output=True, text=True)
+        if not p.stdout.strip().endswith("ok"):
+            raise RuntimeError("rails runner: " + (p.stderr or p.stdout).strip()[-200:])
         assert http(f"{ZAMMAD}/api/v1/users/me", headers=basic(cur["admin_email"], new))[0] == 200
         kv_update(self.kv_path, {"admin_password": new}, self.stamp)
         return "admin password changed, login OK"
