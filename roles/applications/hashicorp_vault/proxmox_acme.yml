@@ -42,7 +42,7 @@
       when: acme_account not in (acme_accounts.stdout | from_json | map(attribute='name') | list)
 
     - name: Read the node's ACME settings
-      command: pvenode config get --property acme,acmedomain0
+      command: pvenode config get
       register: acme_config
       changed_when: false
 
