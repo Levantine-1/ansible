@@ -1,0 +1,94 @@
+---
+# GitHub Actions log in to Vault with GitHub's own OIDC token (Vault plan,
+# phase 2), so no repository stores a Vault token any more. Each Levantine-1
+# repo gets a role bound to its repository and default branch: a fork, a PR
+# branch or another repo cannot use it. Tokens last at most an hour.
+#
+# Workflows use hashicorp/vault-action with method jwt, path jwt-github,
+# role ci-<repo>, jwtGithubAudience {{ github_jwt_audience }}.
+- name: Configure GitHub Actions OIDC login to Vault
+  hosts: service
+  become: yes
+
+  vars_files:
+    - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    github_jwt_mount: jwt-github
+    github_jwt_audience: https://vault.levantine.io
+    github_ci_repos:
+      - {repo: livecam, branch: master, policies: [github-ci]}
+      - {repo: processMining, branch: master, policies: [github-ci]}
+      - {repo: thisper, branch: master, policies: [github-ci, github-ci-thisper]}
+      - {repo: DataGateway, branch: master, policies: [github-ci]}
+      - {repo: portfolio, branch: master, policies: [github-ci]}
+
+  tasks:
+    - name: List auth methods
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: vault_auth
+
+    - name: Enable the JWT auth method for GitHub Actions
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth/{{ github_jwt_mount }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: jwt
+          description: GitHub Actions OIDC (token.actions.githubusercontent.com)
+        status_code: 204
+      when: (github_jwt_mount ~ '/') not in vault_auth.json.data
+
+    - name: Trust GitHub's OIDC issuer
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/{{ github_jwt_mount }}/config"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          oidc_discovery_url: https://token.actions.githubusercontent.com
+          bound_issuer: https://token.actions.githubusercontent.com
+        status_code: 204
+
+    - name: Write the CI policies
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/policies/acl/{{ item }}"
+        method: PUT
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          policy: "{{ lookup('file', 'files/policies/' ~ item ~ '.hcl') }}"
+        status_code: 204
+      loop: [github-ci, github-ci-thisper]
+
+    - name: One role per repo, bound to its repository and default branch
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/{{ github_jwt_mount }}/role/ci-{{ item.repo | lower }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          role_type: jwt
+          user_claim: repository
+          bound_audiences: ["{{ github_jwt_audience }}"]
+          bound_claims_type: string
+          bound_claims:
+            repository: "Levantine-1/{{ item.repo }}"
+            ref: "refs/heads/{{ item.branch }}"
+          token_policies: "{{ item.policies }}"
+          token_ttl: 3600
+          token_max_ttl: 3600
+          token_type: service
+        status_code: 204
+      loop: "{{ github_ci_repos }}"
+      loop_control:
+        label: "ci-{{ item.repo | lower }}"
