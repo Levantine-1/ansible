@@ -13,7 +13,7 @@ Usage: vault_token.py [role] [vault_addr]
 Credentials, first match wins:
   1. env VAULT_<ROLE>_ROLE_ID / VAULT_<ROLE>_SECRET_ID (role upper-cased,
      '-' -> '_'): how Semaphore passes them, as environment secrets.
-  2. /etc/vault-<role>.env with VAULT_ROLE_ID= / VAULT_SECRET_ID= lines
+  2. /etc/vault-<role>.env (vault-admin -> /etc/vault-admin.env) with VAULT_ROLE_ID= / VAULT_SECRET_ID= lines
      (on `service`, written by configure_vault_auth.yml).
 
 The token is cached in ~/.cache/vault-token-<role>.json and reused while it
@@ -38,7 +38,9 @@ def credentials():
     if rid and sid:
         return rid, sid
     values = {}
-    with open(f"/etc/vault-{role}.env") as f:
+    # /etc/vault-automation.env, /etc/vault-admin.env (not vault-vault-admin)
+    name = role[len("vault-"):] if role.startswith("vault-") else role
+    with open(f"/etc/vault-{name}.env") as f:
         for line in f:
             if "=" in line and not line.lstrip().startswith("#"):
                 k, v = line.strip().split("=", 1)
