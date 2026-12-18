@@ -102,23 +102,26 @@
             datagateway_admin_token: "{{ (lookup('hashi_vault', 'secret=' + DataGatewayK8Cluster.vault_secret_path + '/adminToken ' + vault_lookup_auth + ' url=' + hashicorp.vault.address)).token | default('') }}"
           ignore_errors: yes # Missing on the first deploy; created below.
 
-        - name: Create DataGateway's admin token (first deploy only)
+        # Two tasks with a flag, not a block: a block's `when` is re-checked
+        # for each task, and generating the token makes it false, which
+        # would skip the store.
+        - name: Generate DataGateway's admin token (first deploy only)
+          set_fact:
+            datagateway_admin_token: "{{ lookup('password', '/dev/null length=48 chars=ascii_letters,digits') }}"
+            datagateway_admin_token_new: true
           when: datagateway_admin_token | default('') | length == 0
-          block:
-            - name: Generate the admin token
-              set_fact:
-                datagateway_admin_token: "{{ lookup('password', '/dev/null length=48 chars=ascii_letters,digits') }}"
-              no_log: true
+          no_log: true
 
-            - name: Store the admin token in Vault
-              community.hashi_vault.vault_write:
-                url: "{{ hashicorp.vault.address }}"
-                token: "{{ hashicorp_vault_token }}"
-                path: "{{ DataGatewayK8Cluster.vault_secret_path }}/adminToken"
-                data:
-                  data:
-                    token: "{{ datagateway_admin_token }}"
-              no_log: true
+        - name: Store the new admin token in Vault
+          community.hashi_vault.vault_write:
+            url: "{{ hashicorp.vault.address }}"
+            token: "{{ hashicorp_vault_token }}"
+            path: "{{ DataGatewayK8Cluster.vault_secret_path }}/adminToken"
+            data:
+              data:
+                token: "{{ datagateway_admin_token }}"
+          when: datagateway_admin_token_new | default(false)
+          no_log: true
 
         - name: Create Kubernetes Deployment
           kubernetes.core.k8s:
