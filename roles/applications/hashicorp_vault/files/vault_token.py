@@ -31,6 +31,7 @@ import os
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 args = sys.argv[1:]
@@ -91,6 +92,16 @@ def emit(token, directory):
         print(token)
 
 
+def still_valid(token):
+    req = urllib.request.Request(f"{addr}/v1/auth/token/lookup-self",
+                                 headers={"X-Vault-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            return True
+    except urllib.error.HTTPError:
+        return False
+
+
 def main():
     role_id, secret_id = credentials()
     directory = cache_dir()
@@ -99,8 +110,15 @@ def main():
         with open(cache) as f:
             c = json.load(f)
         if c["role_id"] == role_id and c["addr"] == addr and c["expires"] - time.time() > 300:
-            emit(c["token"], directory)
-            return
+            # Re-check a cached token at most every 5 minutes, so a revoked
+            # one (sys/leases/revoke-prefix, token revoke) is replaced
+            # instead of failing every lookup until it expires.
+            if time.time() - c.get("checked", 0) < 300 or still_valid(c["token"]):
+                if time.time() - c.get("checked", 0) >= 300:
+                    c["checked"] = time.time()
+                    write_atomic(cache, json.dumps(c))
+                emit(c["token"], directory)
+                return
     except (OSError, ValueError, KeyError):
         pass
 
@@ -112,7 +130,8 @@ def main():
         auth = json.load(r)["auth"]
 
     write_atomic(cache, json.dumps({"role_id": role_id, "addr": addr, "token": auth["client_token"],
-                                    "expires": time.time() + auth["lease_duration"]}))
+                                    "expires": time.time() + auth["lease_duration"],
+                                    "checked": time.time()}))
     emit(auth["client_token"], directory)
 
 
