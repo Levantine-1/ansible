@@ -1,0 +1,187 @@
+---
+# SSH certificates on every host (Vault plan, phase 3; the CAs are set up by
+# roles/applications/hashicorp_vault/configure_ssh_ca.yml).
+#
+# 1. Trust Vault's user CA: a 16-hour cert from files/vault-ssh.ps1 logs a
+#    human in as `automation`, with no key in authorized_keys.
+# 2. Present a host certificate: the host's ed25519 key signed by Vault's
+#    host CA for a year, for every name and IP clients use. A client with the
+#    @cert-authority line (play 2) never gets a host-key prompt, even after
+#    a rebuild.
+#
+# Renewal: the cert is re-signed when it is missing, older than
+# ssh_host_cert_renew_days, or no longer matches the host key (rebuild).
+# `service` runs this weekly (ssh-host-certs.timer), and all.yml runs it on
+# every fresh build. Vault being down only delays renewal: certs last a year.
+# Force a re-sign with -e ssh_host_cert_force=true.
+- name: Trust the SSH user CA and install host certificates
+  hosts: all:!localhost
+  become: yes
+  gather_facts: yes
+
+  vars:
+    ssh_host_cert_renew_days: 240
+    ssh_host_cert_force: false
+    ssh_host_key: /etc/ssh/ssh_host_ed25519_key.pub
+    ssh_host_cert: /etc/ssh/ssh_host_ed25519_key-cert.pub
+
+  tasks:
+    - name: Fetch the user CA public key (public endpoint)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/ssh-client-signer/public_key"
+        return_content: yes
+      delegate_to: localhost
+      become: no
+      run_once: true
+      register: ssh_user_ca
+
+    - name: Trust the user CA
+      copy:
+        content: "{{ ssh_user_ca.content | trim }}\n"
+        dest: /etc/ssh/vault_user_ca.pub
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Read the host's ed25519 public key
+      slurp:
+        src: "{{ ssh_host_key }}"
+      register: ssh_host_pub
+
+    - name: Look at the current host certificate
+      stat:
+        path: "{{ ssh_host_cert }}"
+      register: ssh_cert_file
+
+    - name: Fingerprint the host key
+      command: ssh-keygen -lf {{ ssh_host_key }}
+      register: ssh_host_fp
+      changed_when: false
+
+    - name: Read the current certificate
+      command: ssh-keygen -Lf {{ ssh_host_cert }}
+      register: ssh_cert_info
+      changed_when: false
+      when: ssh_cert_file.stat.exists
+
+    - name: Decide whether the certificate needs signing
+      set_fact:
+        ssh_cert_needed: >-
+          {{ ssh_host_cert_force | bool
+             or not ssh_cert_file.stat.exists
+             or ((ansible_date_time.epoch | int) - (ssh_cert_file.stat.mtime | int)) > (ssh_host_cert_renew_days | int) * 86400
+             or ssh_host_fp.stdout.split()[1] not in (ssh_cert_info.stdout | default('')) }}
+        # Every name and IP a client may use for this host. Docker/k8s
+        # bridge addresses are left out.
+        ssh_cert_principals: >-
+          {{ ([inventory_hostname, inventory_hostname.split('.')[0], ansible_fqdn, ansible_hostname]
+              + (ansible_all_ipv4_addresses | reject('match', '^(127|172)\.') | list))
+             | reject('match', '^[0-9]+$') | unique | list }}
+
+    - name: Sign the host key
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/ssh-host-signer/sign/host"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          public_key: "{{ ssh_host_pub.content | b64decode | trim }}"
+          cert_type: host
+          valid_principals: "{{ ssh_cert_principals | join(',') }}"
+        return_content: yes
+      delegate_to: localhost
+      become: no
+      register: ssh_signed
+      when: ssh_cert_needed | bool
+
+    - name: Install the host certificate
+      copy:
+        content: "{{ ssh_signed.json.data.signed_key | trim }}\n"
+        dest: "{{ ssh_host_cert }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when: ssh_cert_needed | bool
+      notify: Reload sshd
+
+    - name: Point sshd at the CA and the certificate
+      copy:
+        dest: /etc/ssh/sshd_config.d/50-vault-ssh-ca.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by ansible roles/os_configs/ssh_certs.yml (Vault SSH CA).
+          TrustedUserCAKeys /etc/ssh/vault_user_ca.pub
+          HostCertificate {{ ssh_host_cert }}
+      notify: Reload sshd
+
+    - name: Check the sshd config before reloading
+      command: sshd -t
+      changed_when: false
+
+  handlers:
+    - name: Reload sshd
+      service:
+        name: ssh
+        state: reloaded
+
+# Clients on `service`: trust host certs for interactive ssh, and renew
+# them weekly. (Ansible itself runs with host_key_checking off so fresh,
+# not-yet-signed builds stay reachable.)
+- name: Host-CA trust and weekly renewal on service
+  hosts: service
+  become: yes
+
+  tasks:
+    - name: Fetch the host CA public key (public endpoint)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/ssh-host-signer/public_key"
+        return_content: yes
+      register: ssh_host_ca
+
+    - name: Trust host certificates signed by Vault
+      lineinfile:
+        path: /etc/ssh/ssh_known_hosts
+        create: yes
+        mode: "0644"
+        regexp: '^@cert-authority .*vault-host-ca$'
+        line: "@cert-authority *.levantine.io,10.69.69.*,192.168.1.*,10.0.0.* {{ ssh_host_ca.content | trim }} vault-host-ca"
+
+    - name: Weekly renewal job
+      copy:
+        dest: "/etc/systemd/system/ssh-host-certs.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Renew SSH host certificates from Vault (roles/os_configs/ssh_certs.yml)
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            User=automation
+            WorkingDirectory=/home/automation/ansible
+            ExecStart=/usr/bin/ansible-playbook -i inventories/production/production.ini --user automation --private-key /home/automation/.ssh/automation.pem roles/os_configs/ssh_certs.yml
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=Sun 04:30
+            RandomizedDelaySec=30m
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "ssh-host-certs.{{ item.ext }}"
+      register: ssh_cert_units
+
+    - name: Enable the renewal timer
+      systemd:
+        name: ssh-host-certs.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ ssh_cert_units is changed }}"

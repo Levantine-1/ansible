@@ -20,3 +20,8 @@ path "aws-delegate/static-creds/*" {
 path "github/token/runner-registration" {
   capabilities = ["read", "update"]
 }
+
+# Sign host SSH keys (Vault plan, phase 3; roles/os_configs/ssh_certs.yml).
+path "ssh-host-signer/sign/host" {
+  capabilities = ["update"]
+}

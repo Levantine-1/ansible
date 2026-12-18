@@ -1,0 +1,123 @@
+---
+# SSH certificates from Vault (Vault plan, phase 3).
+#
+#   ssh-client-signer/  user CA. Every host trusts it (TrustedUserCAKeys, via
+#                       roles/os_configs/ssh_certs.yml). Role `admin` signs
+#                       16-hour certs for principal `automation` -- what a human
+#                       gets from files/vault-ssh.ps1 after a userpass + TOTP
+#                       login.
+#   ssh-host-signer/    host CA. Each host's ed25519 key is signed for a year
+#                       (role `host`), so clients that trust the CA with an
+#                       @cert-authority line never see a host-key prompt.
+#
+# The unattended machine key (automation.pem) stays on purpose: fleet
+# recovery, cert deploys and the incident agent must keep working while
+# Vault is sealed for months (design rule: rotate, don't expire). Certs are
+# for people; the 1Password break-glass key covers a dead Vault.
+#
+# CA private keys are generated inside Vault and never leave it. They are
+# created only when missing: rerunning this playbook never replaces a CA.
+- name: Configure the SSH certificate authorities
+  hosts: service
+  become: yes
+
+  vars_files:
+    - ../../../vault.yml
+
+  vars:
+    vault_token_role: vault-admin
+    ssh_user_cert_ttl: 16h
+    ssh_host_cert_ttl: 8760h
+
+  tasks:
+    - name: List secrets engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: vault_mounts
+
+    - name: Mount the SSH engines
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/mounts/{{ item.path }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          type: ssh
+          description: "{{ item.description }}"
+          config:
+            max_lease_ttl: "{{ item.max_ttl }}"
+        status_code: 204
+      loop:
+        - {path: ssh-client-signer, description: SSH user CA (16h certs), max_ttl: "{{ ssh_user_cert_ttl }}"}
+        - {path: ssh-host-signer, description: SSH host CA (1y certs), max_ttl: "{{ ssh_host_cert_ttl }}"}
+      loop_control:
+        label: "{{ item.path }}"
+      when: (item.path ~ '/') not in vault_mounts.json.data
+
+    - name: Check which CAs already have a signing key
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item }}/config/ca"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 400, 404]
+      loop: [ssh-client-signer, ssh-host-signer]
+      register: ssh_ca_keys
+
+    - name: Generate the missing CA keys (ed25519, inside Vault)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ item.item }}/config/ca"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          generate_signing_key: true
+          key_type: ed25519
+        status_code: [200, 204]
+      loop: "{{ ssh_ca_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.status != 200 or not (item.json.data.public_key | default(''))
+
+    - name: User role `admin` -- 16h certs for principal automation
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/ssh-client-signer/roles/admin"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          key_type: ca
+          allow_user_certificates: true
+          allowed_users: automation
+          default_user: automation
+          allowed_extensions: permit-pty,permit-port-forwarding,permit-agent-forwarding
+          default_extensions:
+            permit-pty: ""
+            permit-port-forwarding: ""
+          ttl: "{{ ssh_user_cert_ttl }}"
+          max_ttl: "{{ ssh_user_cert_ttl }}"
+        status_code: 204
+
+    - name: Host role `host` -- 1-year host certs
+      # Principals are the names and IPs clients use for a host
+      # (roles/os_configs/ssh_certs.yml builds the list). Only the automation
+      # policy and admins can sign here.
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/ssh-host-signer/roles/host"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          key_type: ca
+          allow_host_certificates: true
+          allowed_domains: "*"
+          allow_subdomains: true
+          allow_bare_domains: true
+          ttl: "{{ ssh_host_cert_ttl }}"
+          max_ttl: "{{ ssh_host_cert_ttl }}"
+        status_code: 204
