@@ -10,10 +10,17 @@ and is comfortable running `ansible-playbook`/`terraform` by hand.
 Before either scenario is usable for real, three things must already be
 true, set up **before** any disaster, not during one:
 
-- **Vault's unseal keys and root token** (from the original `vault operator
-  init`) are retained by a human, outside the homelab entirely (password
-  manager, printed copy, whatever). Nothing below works without them —
-  Vault will not unseal itself, by design.
+- **Vault's unseal keys** (5 shares, threshold 3; rekeyed 2026-12-18) are in
+  1Password, vault "Homelab", item "HashiCorp Vault Keys". Nothing below
+  works without them. Day to day, the unseal watchdog on `service`
+  (`vault-unseal-watchdog.timer`, 3 shares in `/etc/vault-unseal-keys`)
+  unseals Vault after a reboot; a rebuilt `service` needs that file put
+  back by hand. There is **no standing root token** (revoked 2026-12-18):
+  when one is needed, mint it with `vault operator generate-root` and 3
+  keys, and revoke it afterwards. The Raft snapshot in
+  `s3://prod-levantine-config-backups/vault/raft.snap.vault` restores
+  everything (policies and auth included) with
+  `vault operator raft snapshot restore -force` plus the unseal keys.
 - **The backup passphrase** (`/etc/backup-passphrase` on `service`, also in
   Vault at `kv/backups/passphrase`) is retained in 1Password. It decrypts the
   Vault secrets and OPNsense config backups, which live in the private,
@@ -120,7 +127,7 @@ lines across, since nothing does it automatically.
    ```
    ansible-playbook -i inventories/production/production.ini \
      roles/applications/perconaXtraDbCluster/configure_proxysql.yml \
-     --extra-vars "hashicorp_vault_token=<token>"
+     # (Vault token comes from the AppRole helper, group_vars/all)
    ```
    Verify backends are `ONLINE` (not `SHUNNED`) via the ProxySQL admin
    interface (`mysql -h127.0.0.1 -P6032 -uadmin -p<admin_password> -e
@@ -132,7 +139,7 @@ lines across, since nothing does it automatically.
    ```
    ansible-playbook -i inventories/production/production.ini \
      roles/applications/dataGateway/dataGatewayK8Configs.yml \
-     --extra-vars "hashicorp_vault_token=<token>"
+     # (Vault token comes from the AppRole helper, group_vars/all)
    ```
    This now creates the `datagateway` database explicitly (an `mysql_db`
    task — the JDBC `createDatabaseIfNotExist=true` flag doesn't actually
@@ -157,7 +164,7 @@ lines across, since nothing does it automatically.
    ```
    ansible-playbook -i inventories/production/production.ini \
      roles/applications/github_runner/install.yml \
-     --extra-vars "hashicorp_vault_token=<token>"
+     # (Vault token comes from the AppRole helper, group_vars/all)
    ```
 
 6. **Redeploy all 9 app containers.** Fastest path is triggering Semaphore's
@@ -285,12 +292,16 @@ same as Scenario A needed two live passes before its bugs surfaced.
    vault operator init    # only if this is genuinely a fresh Vault
    vault operator unseal  # x3, with the retained keys
    ```
+   On a Vault that is not fresh but lost its data, prefer restoring the
+   whole Raft snapshot (see the prerequisites) over steps 4-5. For steps
+   4-5 you need a root token: the one `vault operator init` printed, or one
+   from `vault operator generate-root` with the retained unseal keys.
 
 4. **Restore Vault's secrets** from the latest encrypted backup in S3:
    ```
    aws s3 cp s3://prod-levantine-config-backups/vault/kv-secrets.json.vault .
    VAULT_ADDR=https://vault.levantine.io:8443 \
-   VAULT_TOKEN=<root token from step 3> \
+   VAULT_TOKEN=<root token, see step 3> \
    ANSIBLE_VAULT_PASSWORD_FILE=<file holding the backup passphrase> \
    roles/applications/vault_backup/files/restore_vault_secrets.py kv-secrets.json.vault
    ```
@@ -308,11 +319,13 @@ same as Scenario A needed two live passes before its bugs surfaced.
    ```
    ansible-playbook -i inventories/production/production.ini \
      roles/applications/hashicorp_vault/configure_vault_auth.yml \
-     --extra-vars "vault_root_token=<root token from step 3>"
+     --extra-vars "vault_root_token=<root token, see step 3>"
    ```
-   Idempotent — safe to re-run any time `service-host`'s policy needs to
-   change, not just during a DR recovery. Only mints a fresh role_id/
-   secret_id when `/etc/vault-approle.env` is actually missing.
+   This creates every AppRole (service-host, automation, semaphore,
+   vault-admin) and writes the missing `/etc/vault-*.env` files. Revoke the
+   root token afterwards (`vault token revoke -self`); from then on the
+   playbook runs without `vault_root_token`, using the vault-admin AppRole.
+   Idempotent — only mints a fresh secret_id when a holder has none.
 
 6. **OPNsense**: connect via Proxmox's console and complete the installer
    interactively (no unattended-install mechanism exists — see
@@ -345,7 +358,7 @@ then
 ```
 cd ansible
 ansible-playbook -i inventories/production/production.ini roles/os_configs/all.yml \
-  --extra-vars "hashicorp_vault_token=<token>"
+  # (Vault token comes from the AppRole helper, group_vars/all)
 ```
 then Scenario A's steps 2–6 (Percona bootstrap, ProxySQL, DataGateway,
 GitHub runner, app container redeploys) in the same order.
