@@ -52,6 +52,10 @@
     ac_entity: climate.hvac
     ac_fan_modes: ["auto_low", "auto_high", "on_low", "on_high"]
     ac_swing_modes: ["off", "auto", "1", "2", "3"]
+    # The real unit (midea_ac config entry, added 2026-12-19; token/key in
+    # kv/homeassistant/midea). Shown read-only in the dashboard's
+    # "AC unit (live)" section; the automations above still drive ac_entity.
+    midea_ac_id: "151732608042063"
     ac_override_minutes: 30
     ac_initial_temp: 76
     ac_initial_boost_temp: 74

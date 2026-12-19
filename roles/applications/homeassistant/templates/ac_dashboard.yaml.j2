@@ -120,4 +120,78 @@ views:
               entity: timer.ac_override_reset
               name: Manual change - app settings return in
               state_content: remaining_time
-{% endraw %}
+{% endraw %}{% if midea_ac_id is defined %}{% set u = 'midea_ac_' ~ midea_ac_id %}{% raw %}
+
+      # Everything the real Midea unit reports, read-only: every row's tap
+      # does nothing, so nothing here can send the AC a command. (The unit
+      # has no humidity, energy or power readings; those entities stay
+      # disabled.)
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: AC unit (live)
+            icon: mdi:air-conditioner
+          - type: entities
+            state_color: true
+            entities:
+              - type: simple-entity
+                entity: climate.{% endraw %}{{ u }}{% raw %}
+                name: Power / mode
+                tap_action:
+                  action: none
+              - type: attribute
+                entity: climate.{% endraw %}{{ u }}{% raw %}
+                attribute: temperature
+                name: Set to
+                suffix: "°F"
+              - type: simple-entity
+                entity: sensor.{% endraw %}{{ u }}{% raw %}_indoor_temperature
+                name: Room temp (at the unit)
+                tap_action:
+                  action: none
+              - type: simple-entity
+                entity: sensor.{% endraw %}{{ u }}{% raw %}_outdoor_temperature
+                name: Exhaust-side temp
+                tap_action:
+                  action: none
+              - type: attribute
+                entity: climate.{% endraw %}{{ u }}{% raw %}
+                attribute: fan_mode
+                name: Fan mode
+              - type: simple-entity
+                entity: number.{% endraw %}{{ u }}{% raw %}_fan_speed
+                name: Fan speed
+                tap_action:
+                  action: none
+              - type: attribute
+                entity: climate.{% endraw %}{{ u }}{% raw %}
+                attribute: swing_mode
+                name: Swing
+              - type: simple-entity
+                entity: select.{% endraw %}{{ u }}{% raw %}_vertical_swing_angle
+                name: Vertical louver angle
+                tap_action:
+                  action: none
+              - type: attribute
+                entity: climate.{% endraw %}{{ u }}{% raw %}
+                attribute: preset_mode
+                name: Preset (sleep / boost)
+              - type: simple-entity
+                entity: switch.{% endraw %}{{ u }}{% raw %}_display
+                name: Display light
+                tap_action:
+                  action: none
+              - type: simple-entity
+                entity: binary_sensor.{% endraw %}{{ u }}{% raw %}_filter_alert
+                name: Filter needs cleaning
+                tap_action:
+                  action: none
+          - type: history-graph
+            title: Last 24 hours
+            hours_to_show: 24
+            entities:
+              - entity: sensor.{% endraw %}{{ u }}{% raw %}_indoor_temperature
+                name: Room (at unit)
+              - entity: sensor.{% endraw %}{{ u }}{% raw %}_outdoor_temperature
+                name: Exhaust side
+{% endraw %}{% endif %}
