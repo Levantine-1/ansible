@@ -1,0 +1,77 @@
+# Rebuild the DataGateway Kubernetes cluster in place: `kubeadm reset`, then a
+# fresh `kubeadm init`. Everything the cluster trusts is replaced: the cluster,
+# etcd and front-proxy CAs, the service-account signing key, etcd's data and
+# every kubeconfig. Use it when those keys may have leaked (as in 2026-12,
+# when copies sat in Vault KV) or the cluster is beyond repair. The VMs and
+# their packages are kept; DataGateway is redeployed at the end.
+#
+# Downtime: DataGateway (and thisper's /analytics) for ~5-10 minutes.
+# Nothing stateful lives in the cluster: DataGateway's data is in Percona.
+#
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/os_configs/kubernetes_clusters_baseline/rebuild_cluster.yml \
+#     -e confirm_rebuild=yes
+---
+- name: Rebuild the Kubernetes cluster
+  hosts: DataGatewayK8Cluster
+  become: yes
+  gather_facts: yes
+
+  vars:
+    vault_addr: "{{ hashicorp.vault.address }}"
+    vault_token: "{{ hashicorp_vault_token }}"
+    vault_secret_path: "kv/data/k8clusters/{{ group_names[0] }}"
+    vault_token_path: "{{ vault_secret_path }}/tokens"
+
+  vars_files:
+    - ../../../vault.yml
+
+  tasks:
+    - name: Refuse to run without confirmation
+      assert:
+        that: confirm_rebuild | default('no') == 'yes'
+        fail_msg: "This wipes the cluster. Re-run with -e confirm_rebuild=yes."
+
+    - name: Reset kubeadm (removes the cluster's pki, etcd data and kubeconfigs)
+      command: kubeadm reset -f --cri-socket {{ DataGatewayK8Cluster.cri_socket }}
+
+    # What kubeadm reset leaves behind (it says so in its output).
+    - name: Remove the old CNI config and kubeconfig copies
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/cni/net.d
+        - /run/flannel
+        - /root/.kube/config
+        - "{{ ansible_env.HOME }}/.kube/config"
+
+    - name: Remove the old CNI network interfaces
+      command: ip link delete {{ item }}
+      loop: [cni0, flannel.1]
+      register: ip_link_delete
+      failed_when: ip_link_delete.rc != 0 and 'Cannot find device' not in ip_link_delete.stderr
+      changed_when: ip_link_delete.rc == 0
+
+    - name: Restart the container runtime
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+      loop: [cri-docker, kubelet]
+
+    - name: Initialize the control plane with fresh keys
+      include_tasks: configure_control_plane.yml
+      when:
+        - node is defined and node == "controller"
+        - init_node is defined and init_node == "yes"
+
+    - name: Join the worker nodes
+      include_tasks: configure_worker_nodes.yml
+      when: node is defined and node == "worker"
+
+    - name: Wait for the node(s) to be Ready
+      command: kubectl wait --for=condition=Ready nodes --all --timeout=300s
+      when: node is defined and node == "controller"
+      changed_when: false
+
+- import_playbook: ../../applications/dataGateway/dataGatewayK8Configs.yml
