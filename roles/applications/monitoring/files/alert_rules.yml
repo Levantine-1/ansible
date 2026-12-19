@@ -445,12 +445,15 @@ groups:
       # app's own uploaded.json; these three don't, so a backup that "works"
       # while nothing actually lands in S3 cannot go unnoticed for years.
       #
-      # Fed by the backup job listing S3 itself. 2 days = one missed night
-      # of slack, so a short outage stays quiet but a stopped or lying
-      # backup does not.
+      # Fed by the backup job listing S3 itself. The timestamp is the START
+      # of the newest confirmed day, and day D is uploaded at 02:30 UTC on
+      # D+1, so on a normal night it reaches 2d 2.5h just before the upload
+      # (a 2-day threshold fired every night 01:00-02:30). 3d 6h = one
+      # missed night of slack, so a short outage stays quiet but a stopped
+      # or lying backup does not.
       - alert: TimelapseS3Unverified
         expr: >-
-          (time() - timelapse_s3_verified_day_timestamp) > 2 * 86400
+          (time() - timelapse_s3_verified_day_timestamp) > 3.25 * 86400
           and on(camera) timelapse_camera_enabled == 1
         for: 1h
         labels:
@@ -492,11 +495,15 @@ groups:
             ops-dashboard service on service.
 
       # Either already nearly full, or on course to be within 60 days at
-      # the last week's rate -- months of warning to grow the disk.
+      # the last week's rate -- months of warning to grow the disk. The
+      # trend half is skipped for a week after the disk itself changes:
+      # moving the frames from a 500 GB disk to service's 50 GB root disk
+      # (2026-12-15) looked like a 480 GB drop in free space.
       - alert: TimelapseDiskFilling
         expr: >-
           (timelapse_disk_free_bytes / timelapse_disk_size_bytes) < 0.10
-          or predict_linear(timelapse_disk_free_bytes[7d], 60 * 86400) < 0
+          or (predict_linear(timelapse_disk_free_bytes[7d], 60 * 86400) < 0
+              and changes(timelapse_disk_size_bytes[7d]) == 0)
         for: 1h
         labels:
           severity: warning

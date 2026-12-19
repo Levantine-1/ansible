@@ -10,6 +10,9 @@
       - net-tools # ifconfig and stuff
       - python3-hvac # HashiCorp Vault client
       - netcat-openbsd # nc, used by configure_apt_cache_proxy.yml's proxy-autodetect script
+      # Debian's cloud image leaves it out, so until 2026-12 nothing on the
+      # cloud-image VMs was ever rotated (service's nginx log reached 850 MB).
+      - logrotate
     service_host_packages:
       - snap # The snap packages for needed to install firefox on service host
       - snapd

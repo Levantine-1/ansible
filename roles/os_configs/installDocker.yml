@@ -88,3 +88,22 @@
         name: docker
         state: restarted
       when: daemon_json.changed or daemon_json_service.changed
+
+    # Docker's json-file logs have no size limit by default. A log-opts limit
+    # in daemon.json would need a Docker restart and only covers containers
+    # created afterwards, so logrotate caps them instead. copytruncate is
+    # safe: Docker opens these files for append.
+    - name: Rotate container logs
+      copy:
+        dest: /etc/logrotate.d/docker-containers
+        mode: '0644'
+        content: |
+          /var/lib/docker/containers/*/*-json.log {
+              daily
+              maxsize 50M
+              rotate 2
+              compress
+              missingok
+              notifempty
+              copytruncate
+          }
