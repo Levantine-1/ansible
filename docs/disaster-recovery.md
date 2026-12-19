@@ -515,6 +515,7 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    | `10.69.69.60` | camera `the-boiz` | DD-WRT static lease, MAC `a0:60:32:09:23:01` |
    | `10.69.69.61` | camera `the-gurlz` | DD-WRT static lease, MAC `a0:60:32:09:2c:2e` |
    | `10.69.69.62` | camera `baby-ptz` (PTZ) | DD-WRT static lease, MAC `34:46:63:20:8c:d2` |
+   | `10.69.69.70` | Midea portable AC (Home Assistant) | DD-WRT static lease, MAC `38:2f:b0:61:ae:60` |
 
    This is new as of 2026-11-09. Before that, `service`'s `eth0` was a
    floating lease, and the outage moved it `.133` → `.134`, which silently
@@ -538,7 +539,8 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
 
    DD-WRT's static leases live in nvram (`static_leases`, space-separated
    `mac=hostname=ip=time`, plus `static_leasenum`); edit them through the web
-   UI (Services → DHCP Server). The `.10`/`.20`/`.30`/`.31`/`.2` entries are
+   UI (Services → DHCP Server); its login is in Vault at `kv/ddwrt/admin`
+   (and 1Password, "DD-WRT ddwrt"). The `.10`/`.20`/`.30`/`.31`/`.2` entries are
    ESXi-era VMware MACs and are left as they were.
 
    **Editing them from a script** (the web UI's Administration → Commands
