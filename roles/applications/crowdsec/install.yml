@@ -140,6 +140,19 @@
             type: syslog
       notify: Reload crowdsec
 
+    - name: Remove the installer's acquisitions that duplicate ours
+      # `cscli setup` (run by the package) writes setup.nginx.yaml, which
+      # reads /var/log/nginx/*.log, including the JSON log the nginx parser
+      # can't read, and setup.sshd.yaml, the same journal source as ours.
+      # setup.linux.yaml (syslog files) stays.
+      file:
+        path: "/etc/crowdsec/acquis.d/{{ item }}"
+        state: absent
+      loop:
+        - setup.nginx.yaml
+        - setup.sshd.yaml
+      notify: Reload crowdsec
+
     - name: Deploy our own scenarios
       copy:
         src: "files/{{ item }}"
@@ -192,9 +205,12 @@
 
   handlers:
     - name: Reload crowdsec
+      # A restart, not a reload: a reload does not rebind the metrics
+      # listener, and the engine restarts in a few seconds (bans persist in
+      # its database and the bouncer keeps enforcing meanwhile).
       systemd:
         name: crowdsec
-        state: reloaded
+        state: restarted
 
     - name: Restart bouncer
       systemd:
