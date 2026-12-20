@@ -104,22 +104,107 @@ powers down `service`, the incident agent, the hypervisors or OPNsense.
 
 Why an IP was banned: `sudo cscli alerts list --ip <ip>` on the bastion.
 
+## Cost alerts
+
+AWS Budgets ($30/month, actual and forecast) and Cost Anomaly Detection
+publish to the SNS topic `cost-alerts`. SNS posts to a secret path on
+levantine.io; the bastion forwards it over WireGuard to `sns_receiver.py` on
+`service`. The receiver checks AWS's signature and raises **AwsCostAlert**.
+The incident agent then:
+
+- lists every EC2 instance and Lambda function in every region;
+- finds who created the spend in CloudTrail;
+- if it's unauthorised: disables the key, stops instances and freezes
+  functions. It **never deletes** anything and never touches S3.
+
+You decide on deletion from the ticket. Change the budget with
+`monthly_budget_usd` in `terraform/security/main.tf`. Test the whole path
+(on `service`):
+
+    sudo env HOME=/root aws --region us-west-2 sns publish --topic-arn arn:aws:sns:us-west-2:975050308029:cost-alerts --subject "[TEST] cost alert" --message "test"
+
+## Protected S3 buckets (main account)
+
+`prod-levantine-config-backups` (Vault), `prod-levantine-terraform-bucket`
+(state) and `prod-levantine-timelapse-archive` are versioned. Their bucket
+policy (`terraform/s3/buckets/s3_bucket_protection.tf`) denies every machine
+key the ability to:
+
+- permanently delete a version or the bucket;
+- change versioning, lifecycle, replication or the policy;
+- upload with a customer-supplied encryption key (the S3 ransomware trick).
+
+Only your SSO admin role (`knguyen`, with OTP) can do those things. So a
+Terraform change to these settings must be applied with your SSO
+credentials, not `terraform_admin`.
+
 ## Still to do (owner)
 
-- **Turn on MFA for the main account's root user** (AWS console; free). The
-  2026-12-19 check found it off. Root has a password and no access keys.
-- **Zone account (361127977446):** create IAM users `security_reader` and
-  `incident_containment` with no keys, give them the same policies as in
-  `terraform/iam/policies/` (`security_reader_policy.tf`,
-  `incident_containment_policy.tf`), and add both to the hand-made inline
-  policy of that account's `vault_aws_engine`. Then set
-  `aws_delegate_security_users: true` (`configure_aws_engines.yml`) and
-  `security_reader_zone_ready: true` (`vault_agent/install.yml`), and rerun
-  both plus `security_monitoring/install.yml`. Until then, only the main
-  account is watched.
-- **Cost guardrails** (`terraform/security/`, written, not yet applied):
-  Cost Anomaly Detection, a monthly budget and IAM Access Analyzer. They
-  need an email address in Vault at `kv/security/alert_contact` (key
-  `email`), then `terraform apply`.
-- **Deny guardrail** (plan phase 4.1): after a week of CloudTrail data,
-  deny Bedrock and every region but us-west-2 to all IAM users.
+### The main account's root user (975050308029)
+
+You sign in there through SSO. That account is an AWS Organizations member,
+and its own root user has never been used and has no MFA. The free fix: in
+the **management** account, open IAM, then Root access management, enable
+"Root credentials management", and remove the root credentials of
+975050308029. Nobody can then sign in as that root at all. The alternative
+is a password reset on that root's email, then adding MFA.
+
+### Zone account (361127977446): console, about 10 minutes
+
+No identity we can automate with may manage IAM or S3 there, so these steps
+are by hand. They bring the zone account (`vhsbackup` and
+`levantine-terraform-statefiles` live there) under the same watch.
+
+1. **IAM → Users → Create user** `security_reader`: no console access, no
+   access keys. Add an inline policy (JSON tab) with the policy document from
+   `terraform/iam/policies/security_reader_policy.tf` (the part between
+   `<<EOF2` and `EOF2`).
+2. Same for `incident_containment`, with the document from
+   `terraform/iam/policies/incident_containment_policy.tf`.
+3. **IAM → Users → `vault_aws_engine` → its inline policy → Edit**: add these
+   two lines to the `Resource` list beside the existing users:
+   `"arn:aws:iam::361127977446:user/security_reader",`
+   `"arn:aws:iam::361127977446:user/incident_containment"`
+4. **S3 → `vhsbackup` → Properties → Bucket Versioning → Enable** (if it
+   isn't already). Do the same for `levantine-terraform-statefiles`.
+5. **S3 → each of those two buckets → Permissions → Bucket policy**, paste
+   the policy below with `BUCKET` replaced. It exempts the account root and
+   any SSO admin role, so it can't lock you out.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "NoHistoryDestructionExceptOwner",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["s3:DeleteObjectVersion", "s3:DeleteBucket", "s3:PutBucketVersioning",
+                 "s3:PutLifecycleConfiguration", "s3:PutReplicationConfiguration",
+                 "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketObjectLockConfiguration"],
+      "Resource": ["arn:aws:s3:::BUCKET", "arn:aws:s3:::BUCKET/*"],
+      "Condition": {"ArnNotLike": {"aws:PrincipalArn": [
+        "arn:aws:iam::361127977446:root",
+        "arn:aws:iam::361127977446:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*"]}}
+    },
+    {
+      "Sid": "NoCustomerKeyEncryption",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::BUCKET/*",
+      "Condition": {"Null": {"s3:x-amz-server-side-encryption-customer-algorithm": "false"}}
+    }
+  ]
+}
+```
+
+6. Tell Claude it's done. It then sets `aws_delegate_security_users: true`
+   (`configure_aws_engines.yml`) and `security_reader_zone_ready: true`
+   (`vault_agent/install.yml`), reruns those and `security_monitoring`, and
+   the zone account's activity appears in the dashboard and alerts.
+
+### Later
+
+- **Deny guardrail** (plan phase 4.1): after a week of CloudTrail data, deny
+  Bedrock and every region but us-west-2 to all IAM users.
