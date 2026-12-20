@@ -198,11 +198,19 @@
         path: /usr/local/bin/promtail
       register: promtail_bin
 
+    - name: Check for unzip
+      stat:
+        path: /usr/bin/unzip
+      register: unzip_bin
+
     - name: Install unzip
+      # Skipped when unzip is already there: on the AWS bastion a broken,
+      # pre-existing `resolvconf` package makes every apt install exit
+      # non-zero, even when the package asked for installed fine.
       package:
         name: unzip
         state: present
-      when: not promtail_bin.stat.exists
+      when: not promtail_bin.stat.exists and not unzip_bin.stat.exists
 
     - name: Download promtail archive
       # curl, not unarchive's remote_src HTTP fetch -- see the node_exporter
