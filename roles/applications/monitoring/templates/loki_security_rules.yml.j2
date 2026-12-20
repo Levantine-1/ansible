@@ -66,7 +66,7 @@ groups:
         # Nothing of ours uses Bedrock. Any call, allowed or denied, is a
         # leaked credential probing for "LLMjacking" (what 2026-12-17 was).
         expr: |
-          sum by (account, principal, source_ip, event_name) (
+          sum by (account, principal, source_ip) (
             count_over_time({job="cloudtrail"} | json | event_source="bedrock.amazonaws.com" | test!="true" [20m])
           ) > 0
         labels:
@@ -75,16 +75,21 @@ groups:
           instance: "aws/{{ $labels.account }}"
         annotations:
           summary: >-
-            Bedrock API call {{ $labels.event_name }} by {{ $labels.principal }} from
-            {{ $labels.source_ip }} (account {{ $labels.account }}). Nothing in the homelab uses
+            {{ $value }} Bedrock API call(s) by {{ $labels.principal }} from {{ $labels.source_ip }}
+            (account {{ $labels.account }}) in the last 20 minutes. Nothing in the homelab uses
             Bedrock: this is a leaked credential.
 
       - alert: AwsKeyUsedInUnusedRegion
         # Long-lived keys only ever work in us-west-2. Global services log
-        # in us-east-1 and are excluded.
+        # in us-east-1 and are excluded. So is security_reader, the CloudTrail
+        # poller itself, which reads every region's history by design (it set
+        # this rule off 17 times over on 2026-12-20; a stolen security_reader
+        # key would still fire AwsKeyUsedFromUnknownIp). Grouped by principal,
+        # not region: one cause, one ticket.
         expr: |
-          sum by (account, region, principal, source_ip) (
+          sum by (account, principal, source_ip) (
             count_over_time({job="cloudtrail", region!="us-west-2"} | json | user_type="IAMUser" | test!="true"
+              | principal!="security_reader"
               | event_source!~"(iam|sts|route53|route53domains|cloudfront|ce|budgets|organizations|support|health|signin|access-analyzer)\\.amazonaws\\.com" [20m])
           ) > 0
         labels:
@@ -93,9 +98,10 @@ groups:
           instance: "aws/{{ $labels.account }}"
         annotations:
           summary: >-
-            IAM user {{ $labels.principal }} made API calls in {{ $labels.region }} (account
-            {{ $labels.account }}) from {{ $labels.source_ip }}. Nothing of ours runs outside
-            us-west-2.
+            IAM user {{ $labels.principal }} made {{ $value }} API call(s) outside us-west-2
+            (account {{ $labels.account }}) from {{ $labels.source_ip }} in the last 20 minutes.
+            Nothing of ours runs outside us-west-2. Evidence: Loki
+            {job="cloudtrail", region!="us-west-2"} | json | principal="{{ $labels.principal }}"
 
       - alert: AwsConsoleOrRootFromUnknownIp
         expr: |
@@ -242,14 +248,17 @@ groups:
     rules:
 {% raw %}
       - alert: VaultSensitiveOperation
-        # Root-token generation, rekeying, raw storage access, disabling an
-        # audit device, or anything done with a root token. No root token
-        # exists in normal operation; emergencies are run by the owner.
+        # Starting root-token generation or a rekey, raw storage access,
+        # disabling an audit device, or anything done with a root token. No
+        # root token exists in normal operation; emergencies are run by the
+        # owner. Reads of generate-root/rekey *status* are excluded (any
+        # client may poll them; the 6-day backtest showed them as noise).
         expr: |
-          sum by (path, operation, who, ip) (
+          sum by (who, ip) (
             count_over_time({job="vault_audit", type="request"}
               | json path="request.path", operation="request.operation", who="auth.display_name", ip="request.remote_address", policies="auth.policies"
-              | path=~"sys/generate-root.*|sys/rekey.*|sys/rekey-recovery-key.*|sys/generate-recovery-token.*|sys/raw.*"
+              | (path=~"sys/generate-root.*|sys/rekey.*|sys/rekey-recovery-key.*|sys/generate-recovery-token.*" and operation!="read")
+                or path=~"sys/raw.*"
                 or (path=~"sys/audit/.*" and operation="delete")
                 or policies=~".*\"root\".*" [10m])
           ) > 0
@@ -259,9 +268,10 @@ groups:
           instance: vault
         annotations:
           summary: >-
-            Sensitive Vault operation: {{ $labels.operation }} {{ $labels.path }} by
-            "{{ $labels.who }}" from {{ $labels.ip }}. Root tokens, rekeys and audit changes
-            only happen in an emergency the owner is running.
+            {{ $value }} sensitive Vault request(s) by "{{ $labels.who }}" from {{ $labels.ip }}
+            in the last 10 minutes: root-token use, a rekey or root-token generation, raw storage
+            or audit-device removal. These only happen in an emergency the owner is running.
+            Evidence: Loki {job="vault_audit"} |= "{{ $labels.ip }}"
 
 {% endraw %}
 
