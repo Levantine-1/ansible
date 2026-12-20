@@ -19,9 +19,14 @@
       - {name: aws-credentials, dest: /root/.aws/credentials, mode: "0600"}
       - {name: timelapse-aws.env, dest: /etc/timelapse-aws.env, mode: "0600"}
       - {name: security-reader-main.env, dest: /etc/security-monitoring/aws-main.env, mode: "0600"}
+      # The incident agent's key-deactivation user (security_monitoring's
+      # aws_key_containment.py). Rendered to disk so containment still works
+      # after Vault has been sealed.
+      - {name: incident-containment-main.env, dest: /etc/security-monitoring/incident-containment-main.env, mode: "0600"}
     vault_agent_templates: >-
       {{ vault_agent_templates_base
-         + ([{'name': 'security-reader-zone.env', 'dest': '/etc/security-monitoring/aws-zone.env', 'mode': '0600'}]
+         + ([{'name': 'security-reader-zone.env', 'dest': '/etc/security-monitoring/aws-zone.env', 'mode': '0600'},
+             {'name': 'incident-containment-zone.env', 'dest': '/etc/security-monitoring/incident-containment-zone.env', 'mode': '0600'}]
             if security_reader_zone_ready | bool else []) }}
 
   tasks:

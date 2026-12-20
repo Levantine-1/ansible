@@ -1609,6 +1609,162 @@ finally:
     observability.http_probe = _real_http_probe
 
 
+print("\n== security incidents: detection and fast path ==")
+# Added 2026-12-19 with the security monitoring. The failure modes guarded
+# here are silent: a security alert treated as "self-resolved" because its
+# log window passed, or a containment action that runs without the ticket
+# saying how to undo it.
+import json as _json  # noqa: E402
+from incident_agent import containment, security  # noqa: E402
+
+
+def _sec_incident(alertname="AwsKeyUsedFromUnknownIp", iid=9001, **labels):
+    lab = {"alertname": alertname, "category": "security", "severity": "critical"}
+    lab.update(labels)
+    return {"id": iid, "ticket_id": 777, "ticket_number": "99999", "alertname": alertname,
+            "instance": lab.get("instance", "aws/main"), "host": None, "service": None,
+            "alert_json": _json.dumps({"labels": lab, "annotations": {"summary": "test"}})}
+
+
+plain = {"id": 1, "alertname": "InstanceDown", "alert_json": _json.dumps({"labels": {"alertname": "InstanceDown"}})}
+check("non-security alert is not security", not security.is_security(plain))
+check("security alert is recognised", security.is_security(_sec_incident()))
+check("event-type security alert takes the fast path", security.is_fast_path(_sec_incident()))
+check("SecurityLogMissing keeps the normal path (operational)",
+      not security.is_fast_path(_sec_incident("SecurityLogMissing")))
+check("CrowdSecDown keeps the normal path (operational)", not security.is_fast_path(_sec_incident("CrowdSecDown")))
+check("test label recognised", security.is_test(_sec_incident(test="true")))
+check("missing alert_json is handled", not security.is_security({"id": 2}))
+
+check("contain tool offered for security incidents",
+      any(t["name"] == "contain" for t in claude.tools_for(_sec_incident())))
+check("contain tool NOT offered for ordinary incidents",
+      not any(t["name"] == "contain" for t in claude.tools_for(plain)))
+
+# Stubs: nothing leaves the process. Every Zammad call and SSH command is
+# recorded in order, so the tests can assert the note came first.
+_events = []
+_real = {n: getattr(zammad, n) for n in ("add_article", "add_tag", "get_ticket", "request")}
+zammad.add_article = lambda tid, subj, body, internal=True, author="": _events.append(("note", subj, body))
+zammad.add_tag = lambda tid, tag: _events.append(("tag", tag))
+zammad.get_ticket = lambda tid: {"title": "[abc] AwsKeyUsedFromUnknownIp - aws/main"}
+zammad.request = lambda method, path, data=None, timeout=20: _events.append(("request", method, path, data))
+
+
+def _fake_ssh(addr, cmd, timeout=20):
+    _events.append(("ssh", addr, cmd))
+    return True, "done"
+
+
+store.init()
+
+print("\n== security incidents: containment refusals ==")
+r = containment.run({"action": "seal_vault", "reason": "x"}, plain, ssh=_fake_ssh)
+check("contain refused for a non-security incident", r.startswith("REFUSED"), r)
+r = containment.run({"action": "seal_vault"}, _sec_incident(), ssh=_fake_ssh)
+check("contain refused without a reason", r.startswith("REFUSED"), r)
+r = containment.run({"action": "format_disks", "reason": "x"}, _sec_incident(), ssh=_fake_ssh)
+check("unknown action refused", r.startswith("REFUSED"), r)
+for h in ("service", "incident-agent", "3800xt", "fx8200", "opnsense", "vault"):
+    r = containment.run({"action": "power_down", "host": h, "reason": "x"}, _sec_incident(), ssh=_fake_ssh)
+    check(f"power_down refuses {h}", r.startswith("REFUSED"), r)
+r = containment.run({"action": "power_down", "host": "nonesuch", "reason": "x"}, _sec_incident(), ssh=_fake_ssh)
+check("power_down refuses a host not in fleet.yml", r.startswith("REFUSED"), r)
+r = containment.run({"action": "power_down", "host": "dockerhost2", "container": "a;rm -rf /", "reason": "x"},
+                    _sec_incident(), ssh=_fake_ssh)
+check("power_down refuses a malformed container name", r.startswith("REFUSED"), r)
+for ip in ("10.69.69.5", "192.168.1.50", "127.0.0.1", "not-an-ip"):
+    r = containment.run({"action": "ban_ip", "ip": ip, "reason": "x"}, _sec_incident(), ssh=_fake_ssh)
+    check(f"ban_ip refuses {ip}", r.startswith("REFUSED"), r)
+containment.PROTECTED_IPS = {"76.133.223.238"}
+r = containment.run({"action": "ban_ip", "ip": "76.133.223.238", "reason": "x"}, _sec_incident(), ssh=_fake_ssh)
+check("ban_ip refuses the house IP", r.startswith("REFUSED"), r)
+r = containment.run({"action": "deactivate_aws_key", "access_key_id": "ASIAXXXXXXXXXXXXXXXX", "reason": "x"},
+                    _sec_incident(), ssh=_fake_ssh)
+check("deactivate_aws_key refuses temporary ASIA keys", r.startswith("REFUSED"), r)
+r = containment.run({"action": "deactivate_aws_key", "access_key_id": "AKIA; rm -rf /", "reason": "x"},
+                    _sec_incident(), ssh=_fake_ssh)
+check("deactivate_aws_key refuses a malformed key id", r.startswith("REFUSED"), r)
+check("no refusal ran any command", not any(e[0] == "ssh" for e in _events), _events)
+
+print("\n== security incidents: dry run, ordering, rate limits ==")
+_events.clear()
+r = containment.run({"action": "seal_vault", "reason": "test"}, _sec_incident(test="true", iid=9101), ssh=_fake_ssh)
+check("test alert: contain is a dry run", r.startswith("DRY RUN"), r)
+check("test alert: no command ran", not any(e[0] == "ssh" for e in _events), _events)
+check("test alert: the plan is still posted to the ticket",
+      any(e[0] == "note" and "DRY RUN" in e[1] for e in _events), _events)
+check("a dry run does not use up the real rate limit", containment.recent_uses("seal_vault") == 0,
+      containment.recent_uses("seal_vault"))
+
+_events.clear()
+r = containment.run({"action": "deactivate_aws_key", "access_key_id": "AKIA6GBMG7G6U4C7YFLW",
+                     "reason": "used from 31.22.91.223"}, _sec_incident(iid=9102), ssh=_fake_ssh)
+first_ssh = next((i for i, e in enumerate(_events) if e[0] == "ssh"), None)
+first_note = next((i for i, e in enumerate(_events) if e[0] == "note"), None)
+check("real containment ran", r.startswith("succeeded"), r)
+check("the ticket note is posted BEFORE the first command",
+      first_note is not None and first_ssh is not None and first_note < first_ssh, _events)
+check("the note carries undo steps", any(e[0] == "note" and "How to undo" in e[2] for e in _events))
+check("the AWS key command targets service and the right key",
+      any(e[0] == "ssh" and e[1] == containment.SERVICE and "deactivate --account main --key AKIA6GBMG7G6U4C7YFLW" in e[2]
+          for e in _events), _events)
+check("the ticket is marked containment-taken", ("tag", "containment-taken") in _events, _events)
+check("the ticket title gets the CONTAINED prefix",
+      any(e[0] == "request" and (e[3] or {}).get("title", "").startswith("[CONTAINED") for e in _events), _events)
+
+_events.clear()
+r1 = containment.run({"action": "seal_vault", "reason": "root token generated"}, _sec_incident(iid=9103), ssh=_fake_ssh)
+cmds = [e[2] for e in _events if e[0] == "ssh"]
+check("seal_vault succeeded", r1.startswith("succeeded"), r1)
+check("seal_vault disables the unseal watchdog BEFORE stopping Vault",
+      len(cmds) == 2 and "vault-unseal-watchdog" in cmds[0] and "stop vault" in cmds[1], cmds)
+r2 = containment.run({"action": "seal_vault", "reason": "again"}, _sec_incident(iid=9104), ssh=_fake_ssh)
+check("seal_vault is rate-limited to once per 24h", r2.startswith("REFUSED") and "rate limit" in r2, r2)
+
+
+def _failing_ssh(addr, cmd, timeout=20):
+    _events.append(("ssh", addr, cmd))
+    return False, "still active"
+
+
+_events.clear()
+r = containment.run({"action": "take_edge_offline", "reason": "exploit"}, _sec_incident(iid=9105), ssh=_failing_ssh)
+check("a step that fails is reported as PARTLY FAILED", "PARTLY FAILED" in r, r)
+
+print("\n== security incidents: triage fast path ==")
+_calls = {}
+_real_escalate, _real_bundle, _real_firing = claude.escalate, security.evidence_bundle, observability.alert_is_firing
+claude.escalate = lambda inc, bundle, reason: _calls.setdefault("escalate", (inc, bundle, reason)) and {
+    "status": "completed", "resolved": False, "rca": "contained", "prevention": "", "cost": 0.1, "state": {}}
+security.evidence_bundle = lambda inc: "EVIDENCE"
+# The normal path would read "not firing" as self-resolved and stop there.
+observability.alert_is_firing = lambda *a, **k: False
+try:
+    conn = store.connect()
+    cur = conn.execute(
+        "INSERT INTO incidents (fingerprint, ticket_id, ticket_number, alertname, instance, severity, summary, "
+        "alert_json, received_at, not_before, state) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("fp-sec", 777, "99999", "AwsBedrockCall", "aws/main", "critical", "x",
+         _sec_incident("AwsBedrockCall")["alert_json"], time.time(), 0, "running"))
+    conn.commit()
+    sec_id = cur.lastrowid
+    inc = dict(conn.execute("SELECT * FROM incidents WHERE id=?", (sec_id,)).fetchone())
+    conn.close()
+    triage.handle(inc)
+    check("security alert escalates even though Alertmanager says it cleared", "escalate" in _calls, _calls)
+    check("the escalation gets the security evidence bundle",
+          _calls.get("escalate", (None, ""))[1] == "EVIDENCE")
+    conn = store.connect()
+    outcome = conn.execute("SELECT outcome FROM incidents WHERE id=?", (sec_id,)).fetchone()[0]
+    conn.close()
+    check("the incident is recorded as security_escalated", outcome == "security_escalated", outcome)
+finally:
+    claude.escalate, security.evidence_bundle, observability.alert_is_firing = _real_escalate, _real_bundle, _real_firing
+    for n, f in _real.items():
+        setattr(zammad, n, f)
+
+
 print(f"\n{'=' * 60}")
 print(f"{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:

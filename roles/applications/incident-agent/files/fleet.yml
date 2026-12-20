@@ -9,6 +9,14 @@
 # host fails closed -- diagnostics only -- rather than granting the agent
 # unsupervised reach over something nobody vetted.
 #
+# One deliberate exception (2026-12-19): for security incidents only (alert
+# label category=security), incident_agent/containment.py's `contain` tool can
+# seal Vault, stop the public edge, power down hosts or containers, ban an IP
+# or deactivate an AWS key, including on hosts marked critical here. It is
+# a fixed menu of actions with its own refusals and rate limits, granted by the
+# owner so a compromise can be contained before a person sees the ticket.
+# Nothing else bypasses `critical`.
+#
 # Keep in sync with terraform/proxmox/*.tf (vm_id, node) and
 # inventories/production/group_vars/all (monitored_hosts).
 

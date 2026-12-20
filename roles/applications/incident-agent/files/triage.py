@@ -21,7 +21,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from incident_agent import claude, collect, config, llm, observability, remote, store, zammad  # noqa: E402
+from incident_agent import claude, collect, config, llm, observability, remote, security, store, zammad  # noqa: E402
 
 # Only one worker may ever be actively claiming incidents at a time
 # (2026-08-24, per explicit request). store.claim_next()'s own UPDATE...WHERE
@@ -771,6 +771,51 @@ def _escalate_or_retry(incident, bundle, steps, reason, extra_note=None, analysi
     log(f"incident {incident['id']}: hypervisor for {host} still unreachable after {retry_cfg['max_retries']} retries, flagging for human, not escalating")
 
 
+def _handle_security(incident):
+    """Security fast path (2026-12-19): evidence, then straight to Claude.
+
+    Skips everything in handle() that assumes "cleared means fixed": the
+    grace-period self-resolve, storm and host clustering, and the local
+    model's transient veto. A log-window security alert clears 10-20 minutes
+    after the event whether or not anything was done about it (see
+    incident_agent/security.py). The escalation gets the `contain` tool.
+
+    The ticket is never closed here, even if Claude reports it resolved: a
+    person reviews every security incident.
+    """
+    ticket_id = incident.get("ticket_id")
+    _tag(ticket_id, "security")
+    if security.is_test(incident):
+        _tag(ticket_id, "security-test")
+
+    bundle = security.evidence_bundle(incident)
+    _note(ticket_id, f"Security evidence -- {incident.get('alertname')}", bundle,
+          author="script: security evidence collector")
+
+    reason = (
+        f"Security alert {incident.get('alertname')}. Security incidents skip the cheap tiers: "
+        f"the event may already be outside the rule's window, so 'cleared' says nothing about "
+        f"whether it was dealt with."
+    )
+    log(f"security incident {incident['id']} ({incident.get('alertname')}): escalating directly")
+    _tag(ticket_id, "auto-escalated")
+    result = claude.escalate(incident, bundle, reason)
+    body = claude.format_result(result)
+    author = config.ANTHROPIC_MODEL if result["status"] == "completed" else "script: escalation gate"
+    _note(ticket_id, "AI investigation (Claude) -- security", body, internal=False, author=author)
+    _tag(ticket_id, "needs-human")
+    if ZAMMAD_ASSIGN_SECURITY:
+        _assign_to_human(ticket_id)
+    outcome = "security_escalated" if result["status"] == "completed" else "escalation_unavailable"
+    store.finish(incident["id"], outcome, (result.get("rca") or result.get("detail") or "")[:2000],
+                 escalated=result["status"] == "completed")
+
+
+# Security tickets go to the human-admin account after investigation, so
+# they show up as "mine" in Zammad. Harmless no-op when that account isn't set.
+ZAMMAD_ASSIGN_SECURITY = True
+
+
 def handle(incident):
     ticket_id = incident.get("ticket_id")
     alertname = incident.get("alertname")
@@ -778,6 +823,11 @@ def handle(incident):
     service = incident.get("service")
 
     _tag(ticket_id, "auto-triage")
+
+    # --- Security fast path --------------------------------------------
+    if security.is_fast_path(incident):
+        _handle_security(incident)
+        return
 
     # --- Self-exclusion ------------------------------------------------
     pol = config.host_policy(host) if host else {"self_exclude": False, "critical": True, "known": False}

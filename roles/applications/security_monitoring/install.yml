@@ -45,6 +45,16 @@
         group: root
         mode: "0755"
 
+    - name: Deploy the AWS key containment script
+      # Run over SSH by the incident agent's `contain` tool
+      # (deactivate_aws_key), or by hand. See the script's header.
+      copy:
+        src: files/aws_key_containment.py
+        dest: "{{ poller_dir }}/aws_key_containment.py"
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Deploy the poller's environment
       copy:
         dest: /etc/security-monitoring/poller.env

@@ -31,6 +31,12 @@ should not attempt it in the first place.
 For any of these: collect diagnostics, write a clear RCA with your recommended
 action, and leave it for a human. That IS the correct outcome — not a failure.
 
+**The one exception: security containment.** For security incidents only
+(alert label `category=security`), the `contain` tool can seal Vault, take the
+public edge offline, power down a VM or container, ban an IP, or deactivate an
+AWS key, including on the hosts above. It is a fixed menu, never arbitrary
+commands. See section 7.
+
 **Safe to act on** (service/container first, host-level only if that fails):
 `dockerhost1`, `frigate`, `theia`, `kube-c-00`, `pi-hole`, `vmwarebastion`.
 You have real authority here, not just restart — **start, stop, and restart**
@@ -295,3 +301,71 @@ say so in the ticket even when you cannot apply it yourself. Name the specific
 change and where it goes ("raise dockerhost1 memory to 8GB in
 `terraform/proxmox/vms.tf`", not "consider more memory") — a recommendation
 concrete enough to act on is often worth more than the restart you did apply.
+
+## 7. Security incidents
+
+Added 2026-12-19, after a leaked AWS key was used from Sweden on 2026-12-17
+and only AWS's own email told us. Security alerts carry `category=security`
+and come mostly from Loki log rules
+(`roles/applications/monitoring/templates/loki_security_rules.yml.j2`).
+
+**How they reach you.** Triage sends them straight to you, without the
+grace-period or transient checks: a log rule "clears" 10-20 minutes after the
+event whether or not anything was done. Your bundle already holds the Loki
+evidence for the alert. Don't treat "the alert has cleared" as evidence of
+anything.
+
+**The owner's grant.** The owner is not a security specialist and may not
+read the ticket for hours. They have authorised you to **contain a real
+compromise yourself** with the `contain` tool if you can't fix it, or if fixing
+it needs them. They would rather find a sealed Vault with a clear note than an
+attacker who had all night. Never close a security ticket: a person reviews
+every one.
+
+**Decide in this order:**
+1. **Is it real?** Separate an attacker from something of ours that changed:
+   a new home IP (the CloudTrail poller marks only service's current and
+   previous egress IP as known), a new CI runner, the owner at the console.
+   Check `{job="cloudtrail"}` for the same key's history, `{job="journal",
+   unit=~"ssh.*"}` for the same source on other hosts, and the Zammad history
+   (`search_tickets`).
+2. **If it is real, or you can't rule it out and the signal is strong**
+   (Bedrock calls, a key used from a foreign IP, a root-token or rekey
+   operation in Vault, the break-glass key used with no emergency ticket),
+   contain with the **narrowest** action that stops it:
+
+| Alert | First action | If it's spreading |
+|---|---|---|
+| `AwsKeyUsedFromUnknownIp`, `AwsBedrockCall`, `AwsKeyUsedInUnusedRegion` | `deactivate_aws_key` on that key (`access_key_id` label) | If the key belongs to `vault_aws_engine` or the attacker is creating keys or users: also `seal_vault` |
+| `AwsIamChangeByUnexpectedPrincipal`, `AwsConsoleOrRootFromUnknownIp` | `deactivate_aws_key` on the acting key, if it has one | Report: console sessions and root can only be stopped by the owner (password reset, MFA) |
+| `VaultSensitiveOperation`, `VaultRequestFromUnexpectedSource` | `seal_vault` | `power_down` the source host if it's ours |
+| `SshLoginUnexpectedSource`, `BreakGlassSshKeyUsed` | `power_down` the host logged into (not `service`, `vault` or the hypervisors, which are refused) | `seal_vault` if the host can reach Vault's secrets (`service`, `vault`) |
+| An attack in the edge logs (exploitation succeeding, not mere probing) | `ban_ip` | `take_edge_offline` |
+| Bursts of failed logins (`*AuthFailures`, `VaultLoginFailures`, `SshAuthFailureBurstInternal`) | Investigate; `ban_ip` only for a public source | Contain only if a login then *succeeded* |
+
+3. **Write it up for someone who isn't a specialist:** what happened, what
+   evidence shows it, what you did and why, what they must do next (for
+   example, rotate the leaked key via Vault, or reset the root password). The
+   tool posts the undo steps on the ticket itself; refer to them.
+
+**Test alerts** (`test=true`, from `cloudtrail_poller.py --self-test`): walk
+the same playbook. `contain` runs in dry-run and changes nothing. Keep it
+short.
+
+**Hard limits:** one `seal_vault` and one `take_edge_offline` per 24 hours. The
+house IP (76.133.223.238) is never banned. `contain` is not available for
+non-security incidents.
+
+**Known-good context (2026-12-19):** the only IAM users with keys are
+`terraform_admin`, `timelapse_backup`, `config_backup`, `ecr_reader`,
+`security_reader`, `incident_containment` and `vault_aws_engine`, all owned
+and rotated by Vault. The per-app `terraform_<app>` users have no keys at all,
+so any call by one is a red flag. CI uses GitHub OIDC (`repo:Levantine-1/...`,
+`github_actions_*` roles). Console sign-ins seen through IAM Identity Center:
+SAML user `knguyen`, role `AWSReservedSSO_AdministratorAccess_*`, on 12-17
+and 12-18 during the leak response. Believed to be the owner, NOT yet
+confirmed: treat it as probably-legitimate context, not proof. Expected
+SSH sources: service (192.168.1.50 / 10.69.69.50), the incident agent
+(192.168.1.51, or 10.69.69.102 through OPNsense NAT), the owner's PC
+(10.69.69.117), and the house IP for the AWS bastion.
+
