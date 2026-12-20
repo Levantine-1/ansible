@@ -79,10 +79,10 @@ views:
               - type: numeric-input
                 style: buttons
           - type: grid
-            columns: 4
+            columns: 3
             square: false
             cards:
-{% endraw %}{% for m in [15, 30, 45, 60] %}{% raw %}
+{% endraw %}{% for m in [5, 10, 15, 30, 45, 60] %}{% raw %}
               - type: button
                 name: "{% endraw %}{{ m }}{% raw %} min"
                 icon: mdi:timer-play-outline
@@ -93,6 +93,22 @@ views:
                   data:
                     minutes: "{% endraw %}{{ m }}{% raw %}"
 {% endraw %}{% endfor %}{% raw %}
+          - type: horizontal-stack
+            cards:
+              - type: tile
+                entity: input_number.sleep_boost_custom_minutes
+                name: Custom length
+                features_position: bottom
+                features:
+                  - type: numeric-input
+                    style: buttons
+              - type: button
+                name: Start custom
+                icon: mdi:timer-play-outline
+                show_state: false
+                tap_action:
+                  action: perform-action
+                  perform_action: script.sleep_boost_start
           - type: conditional
             conditions:
               - condition: state

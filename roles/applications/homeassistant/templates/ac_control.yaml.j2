@@ -31,6 +31,14 @@ input_number:
     step: 1
     unit_of_measurement: "°F"
     mode: box
+  sleep_boost_custom_minutes:
+    name: Custom boost length
+    icon: mdi:timer-edit-outline
+    min: 1
+    max: 240
+    step: 1
+    unit_of_measurement: min
+    mode: box
   ac_override_minutes:
     name: Manual change lasts
     icon: mdi:timer-sand
@@ -182,19 +190,23 @@ script:
     fields:
       minutes:
         name: Minutes
-        required: true
-        default: 30
+        description: Leave out to use the custom boost length.
+        required: false
         selector:
-          select:
-            options: ["15", "30", "45", "60"]
+          number:
+            min: 1
+            max: 240
+            unit_of_measurement: min
     sequence:
       # Starting while a boost runs restarts it with the new length.
       - action: timer.start
         target:
           entity_id: timer.sleep_boost
         data:
-          # Clamped to 15..60 minutes. 
-          duration: "{{ [ [15, (minutes | int)] | max, 60 ] | min * 60 }}"
+          # Clamped to 1..240 minutes.
+          duration: >
+            {% set m = minutes | default(states('input_number.sleep_boost_custom_minutes')) | int(30) %}
+            {{ [[1, m] | max, 240] | min * 60 }}
       - action: timer.cancel
         target:
           entity_id: timer.ac_override_reset
