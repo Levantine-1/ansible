@@ -1,0 +1,17 @@
+# Managed by ansible (roles/applications/crowdsec). Do not edit.
+#
+# Never ban these: the house (security_home_public_ip in group_vars/all;
+# Blackbox probes, the owner, and service's SSH all come from it), the
+# WireGuard overlay, and private ranges.
+name: levantine/whitelist
+description: "The house, WireGuard and private ranges"
+whitelist:
+  reason: "levantine homelab"
+  ip:
+    - "{{ security_home_public_ip }}"
+  cidr:
+    - "10.0.0.0/24"
+    - "10.0.0.0/8"
+    - "192.168.0.0/16"
+    - "172.16.0.0/12"
+    - "127.0.0.0/8"

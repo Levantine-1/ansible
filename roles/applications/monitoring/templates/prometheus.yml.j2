@@ -69,6 +69,20 @@ scrape_configs:
         labels:
           job: smartctl_exporter
 
+  # CrowdSec on the AWS bastion (roles/applications/crowdsec), reached over
+  # WireGuard (10.0.0.1 is the bastion's wg0 address). Engine and firewall
+  # bouncer; CrowdSecDown in alert_rules.yml watches both.
+  - job_name: crowdsec
+    static_configs:
+      - targets: ["10.0.0.1:6060"]
+        labels:
+          host: bastion
+  - job_name: crowdsec_bouncer
+    static_configs:
+      - targets: ["10.0.0.1:60601"]
+        labels:
+          host: bastion
+
   - job_name: blackbox_http
     metrics_path: /probe
     params:

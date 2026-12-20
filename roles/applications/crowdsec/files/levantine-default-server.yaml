@@ -1,0 +1,23 @@
+# Managed by ansible (roles/applications/crowdsec). Do not edit.
+#
+# nginx's catch-all default_server answers 444 (connection closed) to any
+# request that names none of our sites: bare-IP hits and made-up Host
+# headers (nginx_reverse_proxy/templates/00-security.conf.j2). People type
+# levantine.io, not 54.70.96.91; three of these in about a minute is a
+# scanner.
+type: leaky
+name: levantine/default-server
+description: "Repeated requests that name none of our sites (bare IP / unknown Host)"
+filter: |
+  evt.Meta.log_type == 'http_access-log' && evt.Meta.http_status == '444'
+groupby: evt.Meta.source_ip
+capacity: 2
+leakspeed: 20s
+blackhole: 5m
+labels:
+  remediation: true
+  service: http
+  behavior: "http:scan"
+  label: "Scanned the server by IP"
+  spoofable: 0
+  confidence: 3

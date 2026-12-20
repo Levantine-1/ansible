@@ -1,0 +1,202 @@
+---
+# CrowdSec on the AWS bastion: the free, open-source stand-in for a WAF at the
+# public edge (added 2026-12-19, after the AWS key leak).
+#
+#   engine   reads nginx's combined access/error logs and sshd's journal,
+#            and runs behaviour scenarios: scanners, CVE probes, path
+#            traversal, brute force, plus two of our own (files/):
+#              levantine/honeypot-paths   ban on the FIRST request for
+#                                         /.env, /.git/, /wp-*, *.php...
+#                                         (we host no PHP or WordPress)
+#              levantine/default-server   ban after 3 requests in about a
+#                                         minute that name none of our sites
+#   bouncer  crowdsec-firewall-bouncer-nftables drops banned IPs in the
+#            kernel, before nginx
+#   blocklist  the free community blocklist (CAPI) bans IPs other CrowdSec
+#            users have caught, before they ever reach us. It shares the
+#            IPs that attack us and the scenario name, nothing else.
+#
+# Bans are immediate (the owner's choice, 2026-12-19): 4h for a first
+# offence, 24h for a second, 7 days after that. The house IP, WireGuard and
+# private ranges are never banned. Bans don't create tickets; they show on
+# the Grafana "Security: who's in" dashboard. CrowdSecDown (Prometheus) does.
+#
+# Undo a ban:  sudo cscli decisions delete --ip <ip>
+# Why a ban:   sudo cscli alerts list --ip <ip>   /  sudo cscli alerts inspect <id>
+- name: Install CrowdSec on the AWS bastion
+  hosts: bastion.prod.levantine.io
+  become: yes
+
+  vars:
+    crowdsec_swap_mb: 768
+    crowdsec_collections:
+      - crowdsecurity/nginx
+      - crowdsecurity/base-http-scenarios
+      - crowdsecurity/http-cve
+      - crowdsecurity/sshd
+      - crowdsecurity/linux
+      - crowdsecurity/whitelist-good-actors
+
+  tasks:
+    # ---- memory: the bastion is a t3a.nano (449 MB, no swap) ------------
+    - name: Check for the swap file
+      stat:
+        path: /swapfile
+      register: swapfile
+
+    - name: Create and enable the swap file
+      shell: |
+        set -e
+        fallocate -l {{ crowdsec_swap_mb }}M /swapfile
+        chmod 600 /swapfile
+        mkswap /swapfile
+        swapon /swapfile
+      when: not swapfile.stat.exists
+
+    - name: Mount the swap file at boot
+      lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+
+    - name: Prefer RAM, use swap only under pressure
+      sysctl:
+        name: vm.swappiness
+        value: "10"
+        sysctl_file: /etc/sysctl.d/99-swappiness.conf
+
+    # ---- packages ----------------------------------------------------------
+    - name: Create the apt keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Download CrowdSec's apt signing key
+      get_url:
+        url: https://packagecloud.io/crowdsec/crowdsec/gpgkey
+        dest: /etc/apt/keyrings/crowdsec.asc
+        mode: "0644"
+
+    - name: Add the CrowdSec apt repository
+      copy:
+        dest: /etc/apt/sources.list.d/crowdsec.list
+        content: "deb [signed-by=/etc/apt/keyrings/crowdsec.asc] https://packagecloud.io/crowdsec/crowdsec/any/ any main\n"
+        mode: "0644"
+      register: crowdsec_repo
+
+    - name: Update the apt cache
+      command: apt-get update -q
+      when: crowdsec_repo.changed
+
+    # A broken, pre-existing `resolvconf` package on this host (half-configured
+    # since before 2026-12; its postinst trips over a dangling symlink) makes
+    # every apt-get install exit non-zero, even when the requested packages
+    # install fine. Deliberately not "fixed" here: completing its postinst
+    # could replace the hand-made /etc/resolv.conf (nameserver 8.8.8.8) and
+    # break nginx's upstream DNS. So: install, then check dpkg's own record.
+    - name: Install the engine, then the firewall bouncer
+      # Engine first: the bouncer's postinst registers itself with the
+      # engine's local API.
+      shell: >-
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q {{ item }} || true;
+        dpkg-query -W -f='${Status}' {{ item }}
+      register: crowdsec_pkg
+      changed_when: "'Setting up' in crowdsec_pkg.stdout or 'Unpacking' in crowdsec_pkg.stdout"
+      failed_when: "'install ok installed' not in crowdsec_pkg.stdout"
+      loop:
+        - crowdsec
+        - crowdsec-firewall-bouncer-nftables
+
+    # ---- detection ---------------------------------------------------------
+    - name: List installed collections
+      command: cscli collections list -o json
+      register: collections_json
+      changed_when: false
+
+    - name: Install collections
+      command: "cscli collections install {{ item }}"
+      loop: "{{ crowdsec_collections }}"
+      when: item not in (collections_json.stdout | from_json).collections | map(attribute='name') | list
+      notify: Reload crowdsec
+
+    - name: Acquire nginx's combined logs and sshd's journal
+      # CrowdSec's nginx parser reads the combined format (access.log), not
+      # the JSON log that promtail ships to Loki (access_json.log).
+      copy:
+        dest: /etc/crowdsec/acquis.d/levantine.yaml
+        mode: "0644"
+        content: |
+          # Managed by ansible (roles/applications/crowdsec). Do not edit.
+          filenames:
+            - /var/log/nginx/access.log
+            - /var/log/nginx/error.log
+          labels:
+            type: nginx
+          ---
+          source: journalctl
+          journalctl_filter:
+            - "_SYSTEMD_UNIT=ssh.service"
+          labels:
+            type: syslog
+      notify: Reload crowdsec
+
+    - name: Deploy our own scenarios
+      copy:
+        src: "files/{{ item }}"
+        dest: "/etc/crowdsec/scenarios/{{ item }}"
+        mode: "0644"
+      loop:
+        - levantine-honeypot-paths.yaml
+        - levantine-default-server.yaml
+      notify: Reload crowdsec
+
+    - name: Never ban the house, WireGuard or private ranges
+      template:
+        src: templates/levantine-whitelist.yaml.j2
+        dest: /etc/crowdsec/parsers/s02-enrich/levantine-whitelist.yaml
+        mode: "0644"
+      notify: Reload crowdsec
+
+    - name: Ban durations - 4h, then 24h, then 7 days for repeat offenders
+      copy:
+        src: files/profiles.yaml
+        dest: /etc/crowdsec/profiles.yaml
+        mode: "0644"
+      notify: Reload crowdsec
+
+    # ---- metrics (Prometheus on service scrapes these over WireGuard) ------
+    # The security group allows only 22 (house), 80, 443 and 51820 from the
+    # internet, so these ports are reachable over WireGuard only.
+    - name: Expose engine metrics beyond localhost
+      replace:
+        path: /etc/crowdsec/config.yaml
+        regexp: '^(\s+listen_addr:\s*)127\.0\.0\.1(\s*\n\s+listen_port:\s*6060)'
+        replace: '\g<1>0.0.0.0\g<2>'
+      notify: Reload crowdsec
+
+    - name: Enable the bouncer's metrics
+      replace:
+        path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+        regexp: '^(prometheus:\s*\n\s+enabled:\s*)false(\s*\n\s+listen_addr:\s*)127\.0\.0\.1'
+        replace: '\g<1>true\g<2>0.0.0.0'
+      notify: Restart bouncer
+
+    - name: Keep the engine and bouncer running
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+      loop:
+        - crowdsec
+        - crowdsec-firewall-bouncer
+
+  handlers:
+    - name: Reload crowdsec
+      systemd:
+        name: crowdsec
+        state: reloaded
+
+    - name: Restart bouncer
+      systemd:
+        name: crowdsec-firewall-bouncer
+        state: restarted

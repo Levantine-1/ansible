@@ -12,7 +12,8 @@ groups:
       # in this file, by design -- detection speed matters again now that
       # something competent and cheap responds to it.
       - alert: InstanceDown
-        expr: up == 0
+        # CrowdSec's two scrape jobs have their own alert (CrowdSecDown).
+        expr: up{job!~"crowdsec.*"} == 0
         for: 5m
         labels:
           severity: critical
@@ -542,3 +543,20 @@ groups:
           description: >-
             /var/lib/node_exporter/textfile/credential_rotation.prom on service
             hasn't been written; the credential-rotation timer may be gone.
+
+  # Security monitoring (2026-12-19). The log-based security rules live in
+  # Loki (loki_security_rules.yml.j2); this one is metric-based.
+  - name: security
+    rules:
+      - alert: CrowdSecDown
+        expr: up{job=~"crowdsec|crowdsec_bouncer"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "CrowdSec {{ $labels.job }} on the AWS bastion is down: the edge is not filtering scanners"
+          description: >-
+            Prometheus can't scrape {{ $labels.instance }} over WireGuard. Check
+            `systemctl status crowdsec crowdsec-firewall-bouncer` on the bastion,
+            and that wg0 is up. Sites keep serving; only the filtering is off.

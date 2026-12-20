@@ -1,0 +1,21 @@
+# Managed by ansible (roles/applications/crowdsec). Do not edit.
+#
+# Ban immediately. 4h for a first offence, 24h for a second, 7 days after
+# that (GetDecisionsCount counts this IP's earlier decisions).
+name: default_ip_remediation
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Ip"
+decisions:
+  - type: ban
+    duration: 4h
+duration_expr: |
+  GetDecisionsCount(Alert.GetValue()) == 0 ? "4h" : (GetDecisionsCount(Alert.GetValue()) == 1 ? "24h" : "168h")
+on_success: break
+---
+name: default_range_remediation
+filters:
+  - Alert.Remediation == true && Alert.GetScope() == "Range"
+decisions:
+  - type: ban
+    duration: 4h
+on_success: break

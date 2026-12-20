@@ -1,0 +1,23 @@
+# Managed by ansible (roles/applications/crowdsec). Do not edit.
+#
+# Ban on the FIRST request for a path that only an attacker asks for. None of
+# the sites behind levantine.io run PHP, WordPress, Spring or CGI, and no
+# site serves dotfiles, so a legitimate visitor never requests these. Scanners
+# hunt for exactly these files: the 2024-2026 edge log has 220k such requests.
+type: trigger
+name: levantine/honeypot-paths
+description: "Request for a secrets file or a PHP/WordPress/CGI path we don't host"
+filter: |
+  evt.Meta.log_type in ['http_access-log', 'http_error-log'] &&
+  evt.Meta.http_path matches '(?i)^/(.*/)?(\\.env[^/]*|\\.git(/.*)?|\\.aws(/.*)?|\\.ssh(/.*)?|\\.htaccess|\\.htpasswd|\\.ds_store|wp-(admin|login|content|includes|config)[^/]*(/.*)?|xmlrpc\\.php|phpmyadmin(/.*)?|pma(/.*)?|cgi-bin(/.*)?|vendor/phpunit(/.*)?|actuator(/.*)?|boaform(/.*)?|[^/]*\\.php[0-9]?|[^/]*\\.(asp|aspx|jsp|cgi)|server-status|\\.vscode(/.*)?|sendgrid\\.env|docker-compose\\.ya?ml|[^/]*\\.(sql|bak|tfvars|tfstate))$'
+groupby: evt.Meta.source_ip
+blackhole: 1m
+labels:
+  remediation: true
+  service: http
+  behavior: "http:scan"
+  classification:
+    - attack.T1595.003
+  label: "Probed for secrets files or software we don't host"
+  spoofable: 0
+  confidence: 3
