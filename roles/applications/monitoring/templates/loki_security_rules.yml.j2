@@ -83,13 +83,17 @@ groups:
         # Long-lived keys only ever work in us-west-2. Global services log
         # in us-east-1 and are excluded. So is security_reader, the CloudTrail
         # poller itself, which reads every region's history by design (it set
-        # this rule off 17 times over on 2026-12-20; a stolen security_reader
-        # key would still fire AwsKeyUsedFromUnknownIp). Grouped by principal,
-        # not region: one cause, one ticket.
+        # this rule off 17 times over on 2026-12-20), and incident_containment,
+        # whose inventory scans every region. A stolen key of either would
+        # still fire AwsKeyUsedFromUnknownIp. S3's ListBuckets and
+        # GetBucketLocation are global calls AWS logs in us-east-1 (any
+        # `aws s3 ls`); excluded too. Grouped by principal, not region: one
+        # cause, one ticket.
         expr: |
           sum by (account, principal, source_ip) (
             count_over_time({job="cloudtrail", region!="us-west-2"} | json | user_type="IAMUser" | test!="true"
-              | principal!="security_reader"
+              | principal!~"security_reader|incident_containment"
+              | (event_source!="s3.amazonaws.com" or event_name!~"ListBuckets|GetBucketLocation")
               | event_source!~"(iam|sts|route53|route53domains|cloudfront|ce|budgets|organizations|support|health|signin|access-analyzer)\\.amazonaws\\.com" [20m])
           ) > 0
         labels:
