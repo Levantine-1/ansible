@@ -24,8 +24,9 @@ ip_known is true when the call came from somewhere we expect:
   - the AWS bastion's public IP (resolved from DNS every run);
   - KNOWN_IPS from the environment;
   - AWS itself (service principals, "AWS Internal", *.amazonaws.com);
-  - GitHub Actions OIDC sessions (role github_actions_*), whose hosted
-    runners have no fixed IPs.
+  - GitHub Actions OIDC: the AssumeRoleWithWebIdentity call itself
+    (repo:Levantine-1/... or repo:nhitruong96/...) and the role sessions it
+    yields (github_actions_*). Hosted runners have no fixed IPs.
 
 Event history lags 5-15 minutes and events can show up out of order, so
 each run looks back LOOKBACK_MINUTES and skips event IDs it has already sent.
@@ -64,6 +65,7 @@ ACCOUNTS = {"main": f"{CRED_DIR}/aws-main.env", "zone": f"{CRED_DIR}/aws-zone.en
 HOME_REGION = os.environ.get("HOME_REGION", "us-west-2")
 BASTION_HOSTNAME = os.environ.get("BASTION_HOSTNAME", "bastion.prod.levantine.io")
 KNOWN_IPS = {ip.strip() for ip in os.environ.get("KNOWN_IPS", "").split(",") if ip.strip()}
+GITHUB_OIDC_SUBJECT_PREFIXES = ("repo:Levantine-1/", "repo:nhitruong96/")
 LOOKBACK_MINUTES = int(os.environ.get("LOOKBACK_MINUTES", "45"))
 # Event IDs are remembered this long, comfortably longer than the lookback.
 SEEN_TTL_SECONDS = 6 * 3600
@@ -164,6 +166,10 @@ def is_known(source_ip, user_type, principal, known_ips):
     if user_type == "AssumedRole" and (
         principal.startswith("github_actions_") or principal.startswith("AWSServiceRole")
     ):
+        return True
+    # GitHub Actions exchanging its OIDC token for a role. The trust policies
+    # only accept these repos' default branches, so the caller is GitHub.
+    if user_type == "WebIdentityUser" and principal.startswith(GITHUB_OIDC_SUBJECT_PREFIXES):
         return True
     return False
 
