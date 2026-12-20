@@ -266,8 +266,19 @@ automation:
 {% endraw %}{% endif %}{% raw %}
     conditions:
       - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
+      - "{{ trigger.from_state.state not in ['unknown', 'unavailable'] }}"
       # parent_id is set on everything HA's own automations do.
       - "{{ trigger.to_state.context.parent_id is none }}"
+      # Only a change to a setting counts. The AC reports its temperatures
+      # every poll; without this each reading would restart the timer and it
+      # would never run out.
+      - >
+        {% set f = trigger.from_state %}{% set t = trigger.to_state %}
+        {{ f.state != t.state
+           or f.attributes.get('temperature') != t.attributes.get('temperature')
+           or f.attributes.get('fan_mode') != t.attributes.get('fan_mode')
+           or f.attributes.get('swing_mode') != t.attributes.get('swing_mode')
+           or f.attributes.get('preset_mode') != t.attributes.get('preset_mode') }}
     actions:
       # Let any in-flight apply finish (its mode, temperature and fan calls
       # land one after another), then judge the state as it settled.
