@@ -7,6 +7,7 @@ containment.py), and usable by hand:
 
   sudo aws_key_containment.py deactivate --account main --key AKIA...
   sudo aws_key_containment.py activate   --account main --key AKIA...
+  sudo aws_key_containment.py lookup     --account main --key AKIA...   (read-only)
 
 Runs as the IAM user incident_containment, which may only list keys and set
 them Active/Inactive. Its key is a Vault static role, rendered by Vault Agent
@@ -40,7 +41,7 @@ def session(account):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("verb", choices=["deactivate", "activate"])
+    p.add_argument("verb", choices=["deactivate", "activate", "lookup"])
     p.add_argument("--account", choices=["main", "zone"], default="main")
     p.add_argument("--key", required=True)
     a = p.parse_args()
@@ -53,6 +54,13 @@ def main():
         if not user:
             print(json.dumps({"ok": False, "error": "key not found in this account"}))
             return 1
+        if a.verb == "lookup":
+            keys = iam.list_access_keys(UserName=user)["AccessKeyMetadata"]
+            print(json.dumps({"ok": True, "account": a.account, "user": user, "key": a.key,
+                              "last_used": {k: str(v) for k, v in last.items()},
+                              "user_keys": [{"key": k["AccessKeyId"], "status": k["Status"]} for k in keys]},
+                             indent=1))
+            return 0
         if user == OWN_USER:
             print(json.dumps({"ok": False, "error": "refusing to change incident_containment's own key"}))
             return 1
