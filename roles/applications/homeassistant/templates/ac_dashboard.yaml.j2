@@ -155,15 +155,6 @@ views:
             heading: Status
             icon: mdi:information-outline
           - type: tile
-            entity: {% endraw %}{{ ac_entity }}{% raw %}
-            name: AC right now
-            # Read-only here: changing the AC directly would just count as
-            # a manual override. Use the settings above.
-            tap_action:
-              action: none
-            icon_tap_action:
-              action: none
-          - type: tile
             entity: sensor.ac_desired_state
             name: App wants
             state_content:
