@@ -40,6 +40,31 @@ views:
             features_position: bottom
             features:
               - type: select-options
+          - type: tile
+            entity: input_boolean.ac_default_display
+            name: Display light (off also silences beeps)
+            tap_action:
+              action: toggle
+          - type: tile
+            entity: input_number.ac_override_minutes
+            name: Changes made on the AC itself last
+            features_position: bottom
+            features:
+              - type: numeric-input
+                style: buttons
+          - type: markdown
+            content: >-
+              **How this works.** These settings are what the AC should normally
+              do; changing one here applies it to the AC right away.
+
+
+              **Changed something on the AC itself** (its buttons or the
+              remote)? That's kept for
+              **{{ states('input_number.ac_override_minutes') | int(30) }} minutes**,
+              then the AC goes back to the settings above. The timer restarts
+              with every change on the AC, and is shown under Status while it
+              runs. Changing a setting here, or starting a sleep boost, ends it
+              early.
 
       - type: vertical-stack
         cards:
@@ -118,7 +143,7 @@ views:
             card:
               type: tile
               entity: timer.ac_override_reset
-              name: Manual change - app settings return in
+              name: Change made on the AC - settings return in
               state_content: remaining_time
 {% endraw %}{% if midea_ac_id is defined %}{% set u = 'midea_ac_' ~ midea_ac_id %}{% raw %}
 

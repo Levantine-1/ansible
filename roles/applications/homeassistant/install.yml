@@ -45,19 +45,19 @@
     midea_ac_sha256: e9ec416a346bb7ec2a9c805fb8fd93d2be921fa9086a76faf884a2b1723f2f9e
 
     # --- the AC -----------------------------------------------------------
-    # Until the Midea unit is on Wi-Fi, HA's demo climate.hvac stands in.
-    # To switch: set ha_use_demo_ac false, ac_entity to the real entity, and
-    # the two mode lists to its fan_modes / swing_modes (first = default).
-    ha_use_demo_ac: true
-    ac_entity: climate.hvac
-    ac_fan_modes: ["auto_low", "auto_high", "on_low", "on_high"]
-    ac_swing_modes: ["off", "auto", "1", "2", "3"]
-    # The real unit (midea_ac config entry, added 2026-12-19; token/key in
-    # kv/homeassistant/midea). Shown read-only in the dashboard's
-    # "AC unit (live)" section; the automations above still drive ac_entity.
+    # The Midea unit (config entry added 2026-12-19; token/key in
+    # kv/homeassistant/midea, static lease 10.69.69.70). Set ha_use_demo_ac
+    # back to true to rehearse changes on HA's demo climate.hvac instead.
+    # The mode lists are the entity's fan_modes / swing_modes, first = default.
+    ha_use_demo_ac: false
     midea_ac_id: "151732608042063"
+    ac_entity: "{{ 'climate.hvac' if ha_use_demo_ac else 'climate.midea_ac_' ~ midea_ac_id }}"
+    ac_display_entity: "switch.midea_ac_{{ midea_ac_id }}_display"
+    ac_fan_modes: ["medium", "low", "high", "auto"]
+    ac_swing_modes: ["off", "vertical"]
+    # First-install values only; afterwards they are settings in the app.
     ac_override_minutes: 30
-    ac_initial_temp: 76
+    ac_initial_temp: 79
     ac_initial_boost_temp: 74
 
   tasks:

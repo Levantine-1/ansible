@@ -7,8 +7,9 @@
 #     default fan and swing;
 #   - otherwise: the defaults.
 # A change to the AC that HA didn't make (its physical buttons, its remote)
-# starts timer.ac_override_reset; when it finishes, the desired state is
-# pushed again.
+# starts timer.ac_override_reset (length: input_number.ac_override_minutes);
+# when it finishes, the desired state is pushed again. Changing a setting in
+# the app, or starting a boost, cancels that timer and applies at once.
 #
 # The AC entity is {% endraw %}{{ ac_entity }}{% raw %} -- set by ac_entity in the role, so the
 # real Midea unit replaces the demo stand-in with a one-line change.
@@ -30,6 +31,20 @@ input_number:
     step: 1
     unit_of_measurement: "°F"
     mode: box
+  ac_override_minutes:
+    name: Manual change lasts
+    icon: mdi:timer-sand
+    min: 5
+    max: 240
+    step: 5
+    unit_of_measurement: min
+    mode: box
+
+# The display light (on this unit, turning it off also silences the beeps).
+input_boolean:
+  ac_default_display:
+    name: Display light
+    icon: mdi:monitor
 
 # No `initial:` anywhere, so every value survives restarts. First-install
 # values are set once by the role (temperature {% endraw %}{{ ac_initial_temp }}{% raw %}°F, boost {% endraw %}{{ ac_initial_boost_temp }}{% raw %}°F);
@@ -83,6 +98,7 @@ template:
                 else states('input_number.ac_default_temp')) | float(0) }}
           fan_mode: "{{ states('input_select.ac_default_fan') }}"
           swing_mode: "{{ states('input_select.ac_default_swing') }}"
+          display: "{{ states('input_boolean.ac_default_display') }}"
           boosting: "{{ is_state('timer.sleep_boost', 'active') }}"
 
 script:
@@ -104,6 +120,8 @@ script:
                 else states('input_number.ac_default_temp')) | float(0) }}
           want_fan: "{{ states('input_select.ac_default_fan') }}"
           want_swing: "{{ states('input_select.ac_default_swing') }}"
+          display: "{% endraw %}{{ ac_display_entity | default('') }}{% raw %}"
+          want_display: "{{ states('input_boolean.ac_default_display') }}"
       - if: "{{ want_mode == 'off' }}"
         then:
           - if: "{{ not is_state(ac, 'off') }}"
@@ -148,6 +166,14 @@ script:
               entity_id: "{{ ac }}"
             data:
               swing_mode: "{{ want_swing }}"
+      # Last, and only while the AC is on (the unit ignores it when off).
+      - if: >
+          {{ display != '' and states(display) in ['on', 'off']
+             and states(display) != want_display }}
+        then:
+          - action: "switch.turn_{{ want_display }}"
+            target:
+              entity_id: "{{ display }}"
 
   sleep_boost_start:
     alias: Sleep boost - start
@@ -195,6 +221,7 @@ automation:
           - input_select.ac_default_mode
           - input_select.ac_default_fan
           - input_select.ac_default_swing
+          - input_boolean.ac_default_display
           - input_number.sleep_boost_temp
     conditions:
       # Not the restore at startup (from_state is none then).
@@ -231,6 +258,12 @@ automation:
       # No to/from: fires on attribute changes too (temperature, fan, swing).
       - trigger: state
         entity_id: {% endraw %}{{ ac_entity }}{% raw %}
+{% endraw %}{% if ac_display_entity is defined %}{% raw %}
+      - trigger: state
+        entity_id: {% endraw %}{{ ac_display_entity }}{% raw %}
+        # The display entity also flips to unavailable while the AC is off.
+        to: ["on", "off"]
+{% endraw %}{% endif %}{% raw %}
     conditions:
       - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
       # parent_id is set on everything HA's own automations do.
@@ -242,6 +275,7 @@ automation:
       - condition: "{{ is_state('script.ac_apply_desired', 'off') }}"
       - variables:
           ac: "{% endraw %}{{ ac_entity }}{% raw %}"
+          display: "{% endraw %}{{ ac_display_entity | default('') }}{% raw %}"
           want_mode: "{{ states('sensor.ac_desired_state') }}"
           differs: >
             {% set d = 'sensor.ac_desired_state' %}
@@ -251,11 +285,15 @@ automation:
                or (want_mode != 'off' and state_attr(d, 'fan_mode') in (state_attr(ac, 'fan_modes') or [])
                    and state_attr(ac, 'fan_mode') != state_attr(d, 'fan_mode'))
                or (want_mode != 'off' and state_attr(d, 'swing_mode') in (state_attr(ac, 'swing_modes') or [])
-                   and state_attr(ac, 'swing_mode') != state_attr(d, 'swing_mode')) }}
+                   and state_attr(ac, 'swing_mode') != state_attr(d, 'swing_mode'))
+               or (want_mode != 'off' and display != '' and states(display) in ['on', 'off']
+                   and states(display) != state_attr(d, 'display')) }}
       - condition: "{{ differs }}"
       - action: timer.start
         target:
           entity_id: timer.ac_override_reset
+        data:
+          duration: "{{ (states('input_number.ac_override_minutes') | int(30)) * 60 }}"
 
   - id: ac_override_reset_done
     alias: AC - put the app's settings back
