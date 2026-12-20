@@ -10,6 +10,18 @@ server {
   ssl_certificate /etc/nginx/certs/{{ item }}/fullchain.pem;
   ssl_certificate_key /etc/nginx/certs/{{ item }}/privkey.pem;
 
+{% if rp_flow == 'upstream' %}
+  # AWS cost alerts (SNS) for the security monitoring: forwarded over
+  # WireGuard to sns_receiver.py on service, which checks AWS's signature.
+  # The path carries a secret token (Vault kv/security/sns_hook); anything
+  # else under /hooks/ gets a 404 from the receiver.
+  location ^~ /hooks/aws-sns/ {
+    proxy_pass http://10.0.0.5:9097;
+    proxy_set_header Host $host;
+    client_max_body_size 256k;
+  }
+
+{% endif %}
   location / {
 {% if rp_flow == 'upstream' %}
     # Per-IP rate limit, defined in 00-security.conf.j2 (edge only).

@@ -59,6 +59,15 @@ def evidence_queries(incident):
     lab = labels(incident)
     name = incident.get("alertname", "")
     out = []
+    if name == "AwsCostAlert":
+        out.append(("AWS write calls, any principal (48h): what was created or changed",
+                    '{job="cloudtrail"} | json | read_only="false"', 2880))
+        out.append(("AWS calls from unknown IPs (48h)", '{job="cloudtrail"} | json | ip_known="false"', 2880))
+        out.append(("Resource-creating calls (48h)",
+                    '{job="cloudtrail"} | json | event_name=~"RunInstances|CreateFunction.*|CreateCluster|'
+                    'CreateNotebookInstance|CreateEndpoint|RequestSpotInstances|CreateFleet|InvokeModel.*|Converse.*"',
+                    2880))
+        return out
     if name.startswith("Aws"):
         if lab.get("access_key_id"):
             out.append(("Every recorded call by this access key (24h)",

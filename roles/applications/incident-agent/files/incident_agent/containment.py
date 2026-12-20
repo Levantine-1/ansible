@@ -27,6 +27,10 @@ Actions:
   deactivate_aws_key  set an IAM access key Inactive (incident_containment
                       user, via a script on service whose credentials Vault
                       Agent keeps current, which still works with Vault sealed).
+  stop_ec2_instances  stop (never terminate) EC2 instances; refuses the bastion.
+  freeze_lambda       reserved concurrency 0 on a Lambda function (never delete).
+The AWS actions only stop spend; deleting anything stays the owner's call
+("stop, don't delete", 2026-12-20).
 """
 import ipaddress
 import os
@@ -50,14 +54,19 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["seal_vault", "take_edge_offline", "power_down", "ban_ip", "deactivate_aws_key"],
+                "enum": ["seal_vault", "take_edge_offline", "power_down", "ban_ip", "deactivate_aws_key",
+                         "stop_ec2_instances", "freeze_lambda"],
             },
             "reason": {"type": "string", "description": "The evidence that justifies this action, for the ticket."},
             "host": {"type": "string", "description": "power_down: fleet host name, e.g. dockerhost2"},
             "container": {"type": "string", "description": "power_down: container name; omit to shut down the whole VM"},
             "ip": {"type": "string", "description": "ban_ip: the public IPv4/IPv6 address to ban"},
             "access_key_id": {"type": "string", "description": "deactivate_aws_key: the AKIA... key id"},
-            "account": {"type": "string", "enum": ["main", "zone"], "description": "deactivate_aws_key: AWS account, default main"},
+            "account": {"type": "string", "enum": ["main", "zone"], "description": "AWS actions: account, default main"},
+            "region": {"type": "string", "description": "stop_ec2_instances / freeze_lambda: AWS region, e.g. us-east-1"},
+            "instance_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "stop_ec2_instances: i-... ids, all in `region`"},
+            "function_name": {"type": "string", "description": "freeze_lambda: Lambda function name"},
         },
         "required": ["action", "reason"],
     },
@@ -70,6 +79,8 @@ RATE_LIMITS = {
     "power_down": 5,
     "ban_ip": 20,
     "deactivate_aws_key": 5,
+    "stop_ec2_instances": 10,
+    "freeze_lambda": 10,
 }
 
 # power_down never touches these: the agent itself, the monitoring/ops host
@@ -90,6 +101,9 @@ PROTECTED_IPS = {ip.strip() for ip in os.environ.get("IA_PROTECTED_IPS", "").spl
 
 CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 AWS_KEY_RE = re.compile(r"^AKIA[A-Z0-9]{16}$")
+REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d$")
+INSTANCE_RE = re.compile(r"^i-[0-9a-f]{8,17}$")
+FUNCTION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class Refused(Exception):
@@ -203,12 +217,56 @@ def _plan_deactivate_aws_key(args):
     return key, steps, recovery
 
 
+def _aws_common(args):
+    account = (args.get("account") or "main").strip()
+    region = (args.get("region") or "").strip()
+    if account not in ("main", "zone"):
+        raise Refused("account must be main or zone.")
+    if not REGION_RE.match(region):
+        raise Refused(f"'{region}' is not an AWS region.")
+    return account, region
+
+
+def _plan_stop_ec2_instances(args):
+    account, region = _aws_common(args)
+    ids = [str(i).strip() for i in (args.get("instance_ids") or [])]
+    if not ids or not all(INSTANCE_RE.match(i) for i in ids):
+        raise Refused("instance_ids must be a list of i-... ids.")
+    joined = ",".join(ids)
+    steps = [(SERVICE, f"sudo {AWS_KEY_SCRIPT} stop-instances --account {account} --region {region} --ids {joined}")]
+    recovery = (
+        f"EC2 instance(s) `{joined}` in {region} ({account} account) are **stopped, not deleted**: "
+        f"compute billing stops (their disks still cost a little).\n\n"
+        f"**If they are not yours:** delete them in the console once you've looked (snapshot first if "
+        f"you want evidence).\n**If they are yours:** on `service`, "
+        f"`sudo {AWS_KEY_SCRIPT} start-instances --account {account} --region {region} --ids {joined}`."
+    )
+    return f"{region}/{joined}", steps, recovery
+
+
+def _plan_freeze_lambda(args):
+    account, region = _aws_common(args)
+    fn = (args.get("function_name") or "").strip()
+    if not FUNCTION_RE.match(fn):
+        raise Refused(f"'{fn}' is not a Lambda function name.")
+    steps = [(SERVICE, f"sudo {AWS_KEY_SCRIPT} freeze-lambda --account {account} --region {region} --function {fn}")]
+    recovery = (
+        f"Lambda `{fn}` in {region} ({account} account) is **frozen, not deleted**: reserved concurrency 0, "
+        f"so every invocation is throttled and nothing runs or bills.\n\n"
+        f"**If it is not yours:** delete it in the console.\n**If it is yours:** on `service`, "
+        f"`sudo {AWS_KEY_SCRIPT} unfreeze-lambda --account {account} --region {region} --function {fn}`."
+    )
+    return f"{region}/{fn}", steps, recovery
+
+
 PLANS = {
     "seal_vault": _plan_seal_vault,
     "take_edge_offline": _plan_take_edge_offline,
     "power_down": _plan_power_down,
     "ban_ip": _plan_ban_ip,
     "deactivate_aws_key": _plan_deactivate_aws_key,
+    "stop_ec2_instances": _plan_stop_ec2_instances,
+    "freeze_lambda": _plan_freeze_lambda,
 }
 
 

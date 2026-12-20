@@ -1687,6 +1687,33 @@ r = containment.run({"action": "deactivate_aws_key", "access_key_id": "AKIA; rm 
 check("deactivate_aws_key refuses a malformed key id", r.startswith("REFUSED"), r)
 check("no refusal ran any command", not any(e[0] == "ssh" for e in _events), _events)
 
+for args, label in [
+    ({"action": "stop_ec2_instances", "region": "us-east-1", "instance_ids": ["i-0abc; rm -rf /"]}, "malformed instance id"),
+    ({"action": "stop_ec2_instances", "region": "nowhere", "instance_ids": ["i-0123456789abcdef0"]}, "bad region"),
+    ({"action": "stop_ec2_instances", "region": "us-east-1", "instance_ids": []}, "no instance ids"),
+    ({"action": "freeze_lambda", "region": "us-east-1", "function_name": "x y"}, "malformed function name"),
+]:
+    r = containment.run(dict(args, reason="x"), _sec_incident(), ssh=_fake_ssh)
+    check(f"{args['action']} refuses {label}", r.startswith("REFUSED"), r)
+check("still no command ran", not any(e[0] == "ssh" for e in _events), _events)
+_events.clear()
+r = containment.run({"action": "stop_ec2_instances", "region": "us-east-1", "account": "main",
+                     "instance_ids": ["i-0123456789abcdef0", "i-0fedcba9876543210"], "reason": "crypto-mining"},
+                    _sec_incident("AwsCostAlert", iid=9201), ssh=_fake_ssh)
+cmds = [e[2] for e in _events if e[0] == "ssh"]
+check("stop_ec2_instances stops (never terminates) via the script on service",
+      r.startswith("succeeded") and len(cmds) == 1 and "stop-instances --account main --region us-east-1 "
+      "--ids i-0123456789abcdef0,i-0fedcba9876543210" in cmds[0] and "terminate" not in cmds[0], cmds)
+_events.clear()
+r = containment.run({"action": "freeze_lambda", "region": "eu-west-1", "function_name": "miner", "reason": "x"},
+                    _sec_incident("AwsCostAlert", iid=9202), ssh=_fake_ssh)
+cmds = [e[2] for e in _events if e[0] == "ssh"]
+check("freeze_lambda freezes (never deletes)", r.startswith("succeeded") and "freeze-lambda" in cmds[0]
+      and "--function miner" in cmds[0], cmds)
+check("AwsCostAlert takes the security fast path", security.is_fast_path(_sec_incident("AwsCostAlert")))
+check("AwsCostAlert evidence includes write calls",
+      any("read_only" in q for _, q, _ in security.evidence_queries(_sec_incident("AwsCostAlert"))))
+
 print("\n== security incidents: dry run, ordering, rate limits ==")
 _events.clear()
 r = containment.run({"action": "seal_vault", "reason": "test"}, _sec_incident(test="true", iid=9101), ssh=_fake_ssh)

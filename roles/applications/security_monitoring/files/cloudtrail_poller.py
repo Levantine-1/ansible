@@ -66,6 +66,7 @@ HOME_REGION = os.environ.get("HOME_REGION", "us-west-2")
 BASTION_HOSTNAME = os.environ.get("BASTION_HOSTNAME", "bastion.prod.levantine.io")
 KNOWN_IPS = {ip.strip() for ip in os.environ.get("KNOWN_IPS", "").split(",") if ip.strip()}
 GITHUB_OIDC_SUBJECT_PREFIXES = ("repo:Levantine-1/", "repo:nhitruong96/")
+KNOWN_SSO_USERS = {u.strip() for u in os.environ.get("KNOWN_SSO_USERS", "knguyen").split(",") if u.strip()}
 LOOKBACK_MINUTES = int(os.environ.get("LOOKBACK_MINUTES", "45"))
 # Event IDs are remembered this long, comfortably longer than the lookback.
 SEEN_TTL_SECONDS = 6 * 3600
@@ -170,6 +171,10 @@ def is_known(source_ip, user_type, principal, known_ips):
     # GitHub Actions exchanging its OIDC token for a role. The trust policies
     # only accept these repos' default branches, so the caller is GitHub.
     if user_type == "WebIdentityUser" and principal.startswith(GITHUB_OIDC_SUBJECT_PREFIXES):
+        return True
+    # The owner's IAM Identity Center sign-in (confirmed 2026-12-20). The SAML
+    # exchange itself comes from AWS's sign-in service, not the owner's IP.
+    if user_type == "SAMLUser" and principal in KNOWN_SSO_USERS:
         return True
     return False
 

@@ -55,6 +55,69 @@
         group: root
         mode: "0755"
 
+    # ---- cost alerts: SNS webhook receiver (files/sns_receiver.py) ----------
+    - name: Read the SNS webhook token from Vault
+      set_fact:
+        sns_hook: "{{ lookup('hashi_vault', 'secret=kv/data/security/sns_hook {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}') }}"
+      no_log: true
+
+    - name: Deploy the SNS receiver
+      copy:
+        src: files/sns_receiver.py
+        dest: "{{ poller_dir }}/sns_receiver.py"
+        owner: root
+        group: root
+        mode: "0755"
+      register: sns_receiver_script
+
+    - name: Deploy the SNS receiver's environment
+      copy:
+        dest: /etc/security-monitoring/sns-receiver.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          SNS_HOOK_TOKEN={{ sns_hook.token }}
+          SNS_TOPIC_ARN=arn:aws:sns:{{ aws.default_region }}:{{ aws.account_id }}:cost-alerts
+          SNS_LISTEN=0.0.0.0:9097
+          ALERTMANAGER_URL=http://localhost:9093/alertmanager
+      no_log: true
+      register: sns_receiver_env
+
+    - name: Deploy the SNS receiver unit
+      copy:
+        dest: /etc/systemd/system/sns-receiver.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AWS SNS cost-alert receiver (security monitoring)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          EnvironmentFile=/etc/security-monitoring/sns-receiver.env
+          Environment=PYTHONUNBUFFERED=1
+          ExecStart=/usr/bin/python3 {{ poller_dir }}/sns_receiver.py
+          Restart=always
+          RestartSec=5
+          # systemd reads EnvironmentFile as root before switching user, so
+          # the token file stays root-only.
+          User=nobody
+          NoNewPrivileges=yes
+
+          [Install]
+          WantedBy=multi-user.target
+      register: sns_receiver_unit
+
+    - name: Run the SNS receiver
+      systemd:
+        name: sns-receiver.service
+        enabled: yes
+        state: "{{ 'restarted' if (sns_receiver_script.changed or sns_receiver_env.changed or sns_receiver_unit.changed) else 'started' }}"
+        daemon_reload: yes
+
     - name: Deploy the poller's environment
       copy:
         dest: /etc/security-monitoring/poller.env

@@ -342,6 +342,29 @@ every one.
 | `SshLoginUnexpectedSource`, `BreakGlassSshKeyUsed` | `power_down` the host logged into (not `service`, `vault` or the hypervisors, which are refused) | `seal_vault` if the host can reach Vault's secrets (`service`, `vault`) |
 | An attack in the edge logs (exploitation succeeding, not mere probing) | `ban_ip` | `take_edge_offline` |
 | Bursts of failed logins (`*AuthFailures`, `VaultLoginFailures`, `SshAuthFailureBurstInternal`) | Investigate; `ban_ip` only for a public source | Contain only if a login then *succeeded* |
+| `AwsCostAlert` (AWS Budgets or Cost Anomaly Detection, via SNS) | See below | |
+
+**Cost alerts (`AwsCostAlert`).** The owner doesn't read email, so this is
+how unexpected AWS spend reaches anyone; they've asked you to decide whether
+it's legitimate and stop it if not. Steps:
+1. On `service`, run `sudo /opt/security-monitoring/aws_key_containment.py
+   inventory` (read-only): every EC2 instance and Lambda function in every
+   region. **The only thing of ours on EC2 is the instance named `Bastion` in
+   us-west-2, and we have no Lambda functions.** Anything else is suspect.
+2. Your bundle holds the CloudTrail write calls of the last 48h. Find who
+   created the spend (`RunInstances`, `CreateFunction`, Bedrock
+   `InvokeModel`/`Converse`...), with which key, from where.
+3. Unauthorised: `deactivate_aws_key` on the key that did it first (that
+   stops more being created), then `stop_ec2_instances` / `freeze_lambda`
+   for what is running. **Stop, never delete:** the owner deletes after
+   reviewing. Bedrock spend stops when the key is off. For spend you can't
+   stop with these tools (another service), say exactly what and where.
+4. Legitimate (the owner's own work, a known service growing): say so with
+   the evidence, and suggest a new budget figure if it's simply too low
+   (`monthly_budget_usd` in `terraform/security/main.tf`, $30 today).
+**Never touch S3.** The owner's important data is in S3: Vault backups,
+Terraform state, the timelapse archive, and `vhsbackup` in the zone account.
+The containment tools can't reach S3, and you must not try.
 
 3. **Write it up for someone who isn't a specialist:** what happened, what
    evidence shows it, what you did and why, what they must do next (for
@@ -361,10 +384,9 @@ non-security incidents.
 `security_reader`, `incident_containment` and `vault_aws_engine`, all owned
 and rotated by Vault. The per-app `terraform_<app>` users have no keys at all,
 so any call by one is a red flag. CI uses GitHub OIDC (`repo:Levantine-1/...`,
-`github_actions_*` roles). Console sign-ins seen through IAM Identity Center:
-SAML user `knguyen`, role `AWSReservedSSO_AdministratorAccess_*`, on 12-17
-and 12-18 during the leak response. Believed to be the owner, NOT yet
-confirmed: treat it as probably-legitimate context, not proof. Expected
+`github_actions_*` roles). The owner signs in to AWS
+through IAM Identity Center as SAML user `knguyen` (confirmed by the owner
+2026-12-20), role `AWSReservedSSO_AdministratorAccess_*`, with OTP. Expected
 SSH sources: service (192.168.1.50 / 10.69.69.50), the incident agent
 (192.168.1.51, or 10.69.69.102 through OPNsense NAT), the owner's PC
 (10.69.69.117), and the house IP for the AWS bastion.
