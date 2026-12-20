@@ -187,6 +187,16 @@
         replace: '\g<1>0.0.0.0\g<2>'
       notify: Reload crowdsec
 
+    - name: Log to the journal, so bans reach Loki
+      # Default is /var/log/crowdsec.log, which nothing ships. On stdout,
+      # systemd puts it in the journal and promtail sends it to Loki, where
+      # the Security dashboard's "CrowdSec decisions" panel reads it.
+      replace:
+        path: /etc/crowdsec/config.yaml
+        regexp: '^(\s+log_media:\s*)file\s*$'
+        replace: '\g<1>stdout'
+      notify: Reload crowdsec
+
     - name: Enable the bouncer's metrics
       replace:
         path: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
