@@ -63,8 +63,8 @@ views:
               **{{ states('input_number.ac_override_minutes') | int(30) }} minutes**,
               then the AC goes back to the settings above. The timer restarts
               with every change on the AC, and is shown under Status while it
-              runs. Changing a setting here, or starting a sleep boost, ends it
-              early.
+              runs. Changing a setting here, starting a sleep boost, or putting
+              the AC back to these settings by hand ends it early.
 
       - type: vertical-stack
         cards:
@@ -93,41 +93,61 @@ views:
                   data:
                     minutes: "{% endraw %}{{ m }}{% raw %}"
 {% endraw %}{% endfor %}{% raw %}
-          - type: horizontal-stack
-            cards:
-              - type: tile
-                entity: input_number.sleep_boost_custom_minutes
-                name: Custom length
-                features_position: bottom
-                features:
-                  - type: numeric-input
-                    style: buttons
-              - type: button
-                name: Start custom
-                icon: mdi:timer-play-outline
-                show_state: false
-                tap_action:
-                  action: perform-action
-                  perform_action: script.sleep_boost_start
           - type: conditional
             conditions:
               - condition: state
                 entity: timer.sleep_boost
                 state_not: idle
             card:
-              type: horizontal-stack
+              type: vertical-stack
               cards:
                 - type: tile
                   entity: timer.sleep_boost
-                  name: Boost ends in
+                  name: Boost time remaining
                   state_content: remaining_time
-                - type: button
-                  name: Cancel boost
-                  icon: mdi:close-circle-outline
-                  show_state: false
-                  tap_action:
-                    action: perform-action
-                    perform_action: script.sleep_boost_cancel
+                - type: grid
+                  columns: 3
+                  square: false
+                  cards:
+                    # The buttons show the step they add or take off.
+                    - type: button
+                      entity: input_number.sleep_boost_adjust_step
+                      name: Less time
+                      icon: mdi:minus-circle-outline
+                      show_state: true
+                      tap_action:
+                        action: perform-action
+                        perform_action: script.sleep_boost_adjust
+                        data:
+                          direction: -1
+                      hold_action:
+                        action: none
+                    - type: button
+                      entity: input_number.sleep_boost_adjust_step
+                      name: More time
+                      icon: mdi:plus-circle-outline
+                      show_state: true
+                      tap_action:
+                        action: perform-action
+                        perform_action: script.sleep_boost_adjust
+                        data:
+                          direction: 1
+                      hold_action:
+                        action: none
+                    - type: button
+                      name: Cancel boost
+                      icon: mdi:close-circle-outline
+                      show_state: false
+                      tap_action:
+                        action: perform-action
+                        perform_action: script.sleep_boost_cancel
+                - type: tile
+                  entity: input_number.sleep_boost_adjust_step
+                  name: Adjust by
+                  features_position: bottom
+                  features:
+                    - type: numeric-input
+                      style: buttons
 
       - type: vertical-stack
         cards:

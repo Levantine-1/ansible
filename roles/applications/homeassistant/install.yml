@@ -383,7 +383,7 @@
           loop:
             - { entity: input_number.ac_default_temp, value: "{{ ac_initial_temp }}" }
             - { entity: input_number.sleep_boost_temp, value: "{{ ac_initial_boost_temp }}" }
-            - { entity: input_number.sleep_boost_custom_minutes, value: 20 }
+            - { entity: input_number.sleep_boost_adjust_step, value: 2 }
           loop_control:
             label: "{{ item.entity }}"
           register: set_initial
