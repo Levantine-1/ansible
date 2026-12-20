@@ -311,12 +311,18 @@ automation:
                    and state_attr(ac, 'swing_mode') != state_attr(d, 'swing_mode'))
                or (want_mode != 'off' and display != '' and states(display) in ['on', 'off']
                    and states(display) != state_attr(d, 'display')) }}
-      - condition: "{{ differs }}"
-      - action: timer.start
-        target:
-          entity_id: timer.ac_override_reset
-        data:
-          duration: "{{ (states('input_number.ac_override_minutes') | int(30)) * 60 }}"
+      # Back on the app's settings by hand: nothing left to undo.
+      - if: "{{ differs }}"
+        then:
+          - action: timer.start
+            target:
+              entity_id: timer.ac_override_reset
+            data:
+              duration: "{{ (states('input_number.ac_override_minutes') | int(30)) * 60 }}"
+        else:
+          - action: timer.cancel
+            target:
+              entity_id: timer.ac_override_reset
 
   - id: ac_override_reset_done
     alias: AC - put the app's settings back
@@ -337,5 +343,10 @@ automation:
         event: start
     actions:
       - delay: "00:00:30"
+      # A manual change's timer survives restarts; leave that change alone
+      # until it runs out.
+      - condition: state
+        entity_id: timer.ac_override_reset
+        state: idle
       - action: script.ac_apply_desired
 {% endraw %}
