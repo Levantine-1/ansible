@@ -11,6 +11,10 @@ server {
   ssl_certificate_key /etc/nginx/certs/{{ item }}/privkey.pem;
 
   location / {
+{% if rp_flow == 'upstream' %}
+    # Per-IP rate limit, defined in 00-security.conf.j2 (edge only).
+    limit_req zone=per_ip burst=60 nodelay;
+{% endif %}
     proxy_pass {{ reverse_proxy_configs[rp_flow].proxy_pass_location }};
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;

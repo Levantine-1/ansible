@@ -38,10 +38,23 @@
           - {name: timelapse_backup, username: timelapse_backup}
           - {name: config_backup, username: config_backup}
           - {name: ecr_reader, username: ecr_reader}
+          # Security monitoring (2026-12-19): the CloudTrail poller's
+          # read-only user and the incident agent's key-deactivation user.
+          # Both are created by Terraform with no key, so Vault mints the
+          # first one; there is no old key to delete.
+          - {name: security_reader, username: security_reader}
+          - {name: incident_containment, username: incident_containment}
       - mount: aws-delegate
         description: "AWS account 361127977446 (levantine.io zone, delegation)"
-        static_roles:
-          - {name: terraform_admin, username: terraform_admin}
+        static_roles: >-
+          {{ [{'name': 'terraform_admin', 'username': 'terraform_admin'}]
+             + ([{'name': 'security_reader', 'username': 'security_reader'},
+                 {'name': 'incident_containment', 'username': 'incident_containment'}]
+                if aws_delegate_security_users | bool else []) }}
+    # The zone account's IAM users are made by hand in the console. Set true
+    # once security_reader and incident_containment exist there (no keys)
+    # and the engine's inline policy covers them; see docs/security-monitoring.md.
+    aws_delegate_security_users: false
     aws_static_rotation_period: 720h   # 30 days
     # Creating a static role rotates the user's key at once, so switch its
     # consumers to aws/static-creds first. false = engines only.

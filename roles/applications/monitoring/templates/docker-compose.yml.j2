@@ -86,6 +86,8 @@ services:
     volumes:
       - /opt/monitoring/loki-config.yml:/etc/loki/local-config.yaml:ro
       - loki-data:/loki
+      # Log alert rules (loki-config.yml's ruler; tenant "fake" = auth off).
+      - /opt/monitoring/loki-rules:/loki/rules/fake:ro
     command:
       - --config.file=/etc/loki/local-config.yaml
       - --server.http-listen-port=3100

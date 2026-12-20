@@ -1,0 +1,1068 @@
+{
+ "title": "Security: who's in",
+ "uid": "security",
+ "schemaVersion": 39,
+ "version": 1,
+ "editable": true,
+ "timezone": "browser",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "refresh": "1m",
+ "tags": [
+  "fleet",
+  "security"
+ ],
+ "templating": {
+  "list": []
+ },
+ "description": "Who is in the homelab and what they did: SSH, Vault, admin logins, AWS API calls, the public edge. Added 2026-12-19 after the AWS key leak. Alerts come from Loki rules (loki_security_rules.yml.j2); this is the place to review.",
+ "panels": [
+  {
+   "id": 1,
+   "type": "row",
+   "title": "At a glance (selected time range)",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "stat",
+   "title": "AWS calls from unknown IPs",
+   "description": "Long-lived IAM keys used from anywhere that is not us. Should always be 0: anything else is a leaked key.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"cloudtrail\"} | json | user_type=\"IAMUser\" | ip_known=\"false\" | test!=\"true\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 2,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Bedrock calls",
+   "description": "Nothing in the homelab uses Bedrock. Non-zero means a stolen credential probing for LLM access.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"cloudtrail\"} | json | event_source=\"bedrock.amazonaws.com\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 4,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 3,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Break-glass SSH logins",
+   "description": "Logins with the 1Password break-glass key. Expected only during an emergency you are running.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"journal\", unit=~\"ssh.*|sshd.*\"} |= \"Accepted publickey\" |= \"SHA256:b6qZo4dkFwtLq0KfUVdVucJZZbXEpXymg0A8QvsxBc0\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 4,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Failed Vault logins",
+   "description": "Failed logins against any Vault auth method.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"vault_audit\", type=\"response\"} | json path=\"request.path\", error=\"error\" | path=~\"auth/.*/login.*\" | error!=\"\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "red",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 5,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Edge scanner hits",
+   "description": "Requests to the AWS bastion that named none of our sites (bare IP or made-up Host): almost all scanners. Not an alarm; context.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"nginx\", layer=\"edge\"} | json | server_name=\"_\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 6,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "stat",
+   "title": "CrowdSec bans",
+   "description": "IPs CrowdSec banned at the edge. Not an alarm; context.",
+   "targets": [
+    {
+     "expr": "sum(count_over_time({job=\"journal\", host=\"bastion\", unit=\"crowdsec.service\"} |= \"performed\" |= \"ban on\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    },
+    "colorMode": "background",
+    "graphMode": "none",
+    "textMode": "value",
+    "justifyMode": "center"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "0",
+     "unit": "short",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 20,
+    "y": 1,
+    "w": 4,
+    "h": 4
+   },
+   "id": 7,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "id": 8,
+   "type": "row",
+   "title": "Who's in",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "table",
+   "title": "SSH logins",
+   "description": "Every successful SSH login: host, account, source address and method. Expected sources: service (192.168.1.50 / 10.69.69.50), incident-agent (192.168.1.51 / 10.69.69.102), the PC (10.69.69.117), the home IP for the bastion.",
+   "targets": [
+    {
+     "expr": "sum by (host, user, source, method) (count_over_time({job=\"journal\", unit=~\"ssh.*|sshd.*\"} |~ \"Accepted \" | regexp `Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<source>\\S+) port` [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "host": "Host",
+       "user": "User",
+       "source": "From",
+       "method": "Method",
+       "Value #A": "Logins"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Logins",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 12,
+    "h": 9
+   },
+   "id": 9,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Vault: who made requests",
+   "description": "Vault identities (AppRole, userpass-admin, GitHub JWT...) and the address they came from. Anything 'root' or from an unfamiliar address deserves a look.",
+   "targets": [
+    {
+     "expr": "sum by (who, ip) (count_over_time({job=\"vault_audit\", type=\"request\"} | json who=\"auth.display_name\", ip=\"request.remote_address\" | who!=\"\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "who": "Identity",
+       "ip": "From",
+       "Value #A": "Requests"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Requests",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 6,
+    "w": 12,
+    "h": 9
+   },
+   "id": 10,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Admin logins: Vault (human), Proxmox, OPNsense, Home Assistant, Immich",
+   "description": "Interactive logins and login failures across the admin UIs and apps, newest first.",
+   "targets": [
+    {
+     "expr": "{job=~\"vault_audit|journal|opnsense|docker\"} |~ \"(?i)userpass/login|successful auth for user|authentication failure|Web GUI authentication|Successful login|Login attempt failed|Failed login|login failed|invalid (user|password)\"",
+     "refId": "A",
+     "queryType": "range",
+     "legendFormat": ""
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "sortOrder": "Descending",
+    "enableLogDetails": true,
+    "dedupStrategy": "none"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 15,
+    "w": 24,
+    "h": 10
+   },
+   "id": 11,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "id": 12,
+   "type": "row",
+   "title": "AWS API activity (CloudTrail Event history, both accounts)",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 25,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "table",
+   "title": "Who called AWS",
+   "description": "Every principal that called the AWS API, from where. 'Known IP' is false when the address is not the house, the bastion, AWS itself or GitHub OIDC.",
+   "targets": [
+    {
+     "expr": "sum by (account, principal, user_type, source_ip, ip_known) (count_over_time({job=\"cloudtrail\"} | json | test!=\"true\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "account": "Account",
+       "principal": "Principal",
+       "user_type": "Type",
+       "source_ip": "From",
+       "ip_known": "Known IP",
+       "Value #A": "Calls"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Calls",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Known IP"
+      },
+      "properties": [
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-text"
+        }
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "false": {
+            "text": "NO - unknown",
+            "color": "red",
+            "index": 0
+           },
+           "true": {
+            "text": "yes",
+            "color": "text",
+            "index": 1
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 26,
+    "w": 14,
+    "h": 9
+   },
+   "id": 13,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "AWS calls: known vs unknown source",
+   "description": "Two series only. The unknown line should stay flat at zero.",
+   "targets": [
+    {
+     "expr": "sum by (ip_known) (count_over_time({job=\"cloudtrail\"} | json | test!=\"true\" [$__auto]))",
+     "refId": "A",
+     "queryType": "range",
+     "legendFormat": "known IP = {{ip_known}}"
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "drawStyle": "line",
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 14,
+    "y": 26,
+    "w": 10,
+    "h": 9
+   },
+   "id": 14,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "table",
+   "title": "AWS errors by principal (AccessDenied runs mean probing)",
+   "description": "API errors. A stolen key's first move is to try things it may not be allowed to do.",
+   "targets": [
+    {
+     "expr": "sum by (account, principal, event_name, error_code) (count_over_time({job=\"cloudtrail\"} | json | error_code!=\"\" | test!=\"true\" [$__range]))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "account": "Account",
+       "principal": "Principal",
+       "event_name": "Call",
+       "error_code": "Error",
+       "Value #A": "Count"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Count",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 35,
+    "w": 12,
+    "h": 8
+   },
+   "id": 15,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "AWS calls from unknown IPs (raw events)",
+   "description": "The raw CloudTrail events behind the unknown-IP counts.",
+   "targets": [
+    {
+     "expr": "{job=\"cloudtrail\"} | json | ip_known=\"false\"",
+     "refId": "A",
+     "queryType": "range",
+     "legendFormat": ""
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "sortOrder": "Descending",
+    "enableLogDetails": true,
+    "dedupStrategy": "none"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 35,
+    "w": 12,
+    "h": 8
+   },
+   "id": 16,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "id": 17,
+   "type": "row",
+   "title": "Public edge (AWS bastion nginx) and CrowdSec",
+   "collapsed": false,
+   "gridPos": {
+    "x": 0,
+    "y": 43,
+    "w": 24,
+    "h": 1
+   },
+   "panels": []
+  },
+  {
+   "type": "timeseries",
+   "title": "Edge requests by response class",
+   "description": "Up to five series: 2xx, 3xx, 4xx, 5xx and 444 (scanner connections dropped by the catch-all server). 429 = rate-limited.",
+   "targets": [
+    {
+     "expr": "sum by (class) (count_over_time({job=\"nginx\", layer=\"edge\"} | json | label_format class=`{{ if eq .status \"444\" }}444 dropped{{ else }}{{ substr 0 1 .status }}xx{{ end }}` [$__auto]))",
+     "refId": "A",
+     "queryType": "range",
+     "legendFormat": "{{class}}"
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "drawStyle": "line",
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 44,
+    "w": 14,
+    "h": 8
+   },
+   "id": 18,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Top clients at the edge",
+   "description": "The busiest client IPs. The house IP and the Blackbox probe are expected near the top.",
+   "targets": [
+    {
+     "expr": "topk(15, sum by (remote_addr) (count_over_time({job=\"nginx\", layer=\"edge\"} | json [$__range])))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "remote_addr": "Client IP",
+       "Value #A": "Requests"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Requests",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 14,
+    "y": 44,
+    "w": 10,
+    "h": 8
+   },
+   "id": 19,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "table",
+   "title": "Most-probed missing paths (4xx)",
+   "description": "Paths that returned 4xx most often. /.env, /wp-login.php and friends are scanners; CrowdSec bans them on sight.",
+   "targets": [
+    {
+     "expr": "topk(20, sum by (uri) (count_over_time({job=\"nginx\", layer=\"edge\"} | json | status >= 400 | status < 500 [$__range])))",
+     "refId": "A",
+     "queryType": "instant",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "transformations": [
+    {
+     "id": "labelsToFields",
+     "options": {
+      "mode": "columns"
+     }
+    },
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "uri": "Path",
+       "Value #A": "Hits"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Hits",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "filterable": true
+     }
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 52,
+    "w": 12,
+    "h": 9
+   },
+   "id": 20,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "CrowdSec decisions",
+   "description": "Bans CrowdSec applied at the edge, with the scenario that triggered each one.",
+   "targets": [
+    {
+     "expr": "{job=\"journal\", host=\"bastion\", unit=\"crowdsec.service\"} |~ \"performed|ban on|unban\"",
+     "refId": "A",
+     "queryType": "range",
+     "legendFormat": ""
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "sortOrder": "Descending",
+    "enableLogDetails": true,
+    "dedupStrategy": "none"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 52,
+    "w": 12,
+    "h": 9
+   },
+   "id": 21,
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   }
+  }
+ ]
+}

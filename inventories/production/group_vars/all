@@ -87,3 +87,51 @@ monitored_hosts:
     # this host is never triaged by the agent running on it (it would be
     # investigating its own outage) and goes straight to a human instead.
     - { name: incident-agent, host: incident-agent.internal.levantine.io }
+# ---- Security monitoring (added 2026-12-19) --------------------------------
+# Used by the Loki security rules (roles/applications/monitoring/templates/
+# loki_security_rules.yml.j2), CrowdSec's whitelist (roles/applications/
+# crowdsec) and the CloudTrail poller (roles/applications/security_monitoring).
+#
+# The house's public IP. It is dynamic; keep it in step with the bastion's SSH
+# security group (terraform/ec2/security_groups/ssh.tf). The CloudTrail poller
+# does not depend on it: it checks service's live egress IP every run.
+security_home_public_ip: 76.133.223.238
+
+# The only places an SSH login is expected to come from. Anything else fires
+# SshLoginUnexpectedSource (critical).
+#   192.168.1.50  service (Ansible, Semaphore, the PC's ProxyJump)
+#   10.69.69.50   service's other leg, as seen by the 10.69.69.x hosts
+#   10.69.69.117  the owner's PC, which SSHes to service directly (DHCP on
+#                 DD-WRT: if the PC's address changes, update this)
+#   192.168.1.51  incident-agent
+#   10.69.69.102  OPNsense's NAT address, as seen by the 10.69.69.x hosts
+#                 (Proxmox) for anything coming from 192.168.1.0/24
+#   10.0.0.5      service over WireGuard (to the AWS bastion)
+#   home IP       service to the AWS bastion over the internet
+security_expected_ssh_sources:
+  - 192.168.1.50
+  - 10.69.69.50
+  - 10.69.69.117
+  - 192.168.1.51
+  - 10.69.69.102
+  - 10.0.0.5
+  - 127.0.0.1
+  - "{{ security_home_public_ip }}"
+
+# SHA256 fingerprint of the break-glass SSH key (1Password "Homelab
+# break-glass SSH key"). sshd logs it on every login with that key.
+security_break_glass_fingerprint: "SHA256:b6qZo4dkFwtLq0KfUVdVucJZZbXEpXymg0A8QvsxBc0"
+
+# Hosts that talk to Vault's API (from its audit log, 2026-12-19). Anything
+# else fires VaultRequestFromUnexpectedSource (critical). The PC reaches Vault
+# through service's dashboard proxy, so it shows up as 192.168.1.50.
+#   192.168.1.50  service (Ansible, Vault Agent, the PC via the proxy)
+#   192.168.1.31  dockerhost1 (GitHub Actions runners, JWT auth)
+#   192.168.1.80  kube-c-00 (DataGateway, AppRole)
+#   192.168.1.41  Vault itself
+security_expected_vault_clients:
+  - 192.168.1.50
+  - 192.168.1.31
+  - 192.168.1.80
+  - 192.168.1.41
+  - 127.0.0.1

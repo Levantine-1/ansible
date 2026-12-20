@@ -26,7 +26,33 @@ schema_config:
 
 limits_config:
   retention_period: 336h
+  # Security and audit streams are kept 90 days (added 2026-12-19): long
+  # enough to investigate a leak that is noticed late, like the 2026-12-17
+  # AWS key leak. They are small: CloudTrail events, Vault requests, OPNsense
+  # auth, and sshd's journal lines.
+  retention_stream:
+    - selector: '{job=~"cloudtrail|vault_audit|opnsense"}'
+      priority: 1
+      period: 2160h
+    - selector: '{job="journal", unit=~"ssh.service|sshd.service"}'
+      priority: 1
+      period: 2160h
 
 compactor:
   retention_enabled: true
   delete_request_store: filesystem
+
+# Log-based alert rules (added 2026-12-19). The security rules in
+# loki_security_rules.yml are evaluated here and sent to the same
+# Alertmanager as Prometheus' rules, so they become Zammad tickets that the
+# incident agent triages. With auth disabled, Loki's tenant is "fake", so the
+# rule files live under /loki/rules/fake/.
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /loki/rules
+  rule_path: /loki/rules-temp
+  alertmanager_url: http://localhost:9093/alertmanager
+  enable_api: true
+  evaluation_interval: 1m

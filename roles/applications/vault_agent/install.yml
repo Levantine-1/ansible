@@ -1,16 +1,28 @@
 ---
 # Vault Agent on `service`: renders local files from secrets Vault owns and
 # rotates (see templates/agent.hcl.j2). Today: the AWS keys of the
-# terraform_admin users (both accounts, /root/.aws/credentials) and the
-# timelapse backup user (/etc/timelapse-aws.env).
+# terraform_admin users (both accounts, /root/.aws/credentials), the
+# timelapse backup user (/etc/timelapse-aws.env) and the security_reader
+# users of the CloudTrail poller (/etc/security-monitoring/aws-*.env, see
+# roles/applications/security_monitoring).
 - name: Install Vault Agent on service
   hosts: service
   become: yes
 
   vars:
-    vault_agent_templates:
+    # The zone account's security_reader user is created by hand (like every
+    # IAM user there). Until it exists and is a static role of aws-delegate/,
+    # leave this false: Vault Agent retries a template whose secret is
+    # missing forever, filling the journal.
+    security_reader_zone_ready: false
+    vault_agent_templates_base:
       - {name: aws-credentials, dest: /root/.aws/credentials, mode: "0600"}
       - {name: timelapse-aws.env, dest: /etc/timelapse-aws.env, mode: "0600"}
+      - {name: security-reader-main.env, dest: /etc/security-monitoring/aws-main.env, mode: "0600"}
+    vault_agent_templates: >-
+      {{ vault_agent_templates_base
+         + ([{'name': 'security-reader-zone.env', 'dest': '/etc/security-monitoring/aws-zone.env', 'mode': '0600'}]
+            if security_reader_zone_ready | bool else []) }}
 
   tasks:
     - name: Download HashiCorp's apt signing key

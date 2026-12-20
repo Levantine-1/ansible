@@ -1,0 +1,29 @@
+---
+# Send OPNsense's logs to promtail on service (Loki job=opnsense), for the
+# security rules and dashboard. See files/configure_remote_syslog.py.
+# Run after monitoring_agents.yml, which opens promtail's syslog listener.
+- name: Configure OPNsense remote logging
+  hosts: service
+  become: yes
+  gather_facts: no
+
+  tasks:
+    - name: Copy the script
+      copy:
+        src: files/configure_remote_syslog.py
+        dest: /usr/local/bin/opnsense_configure_remote_syslog.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Add or update the remote syslog destination
+      shell: >-
+        set -a && . /etc/vault-approle.env && set +a &&
+        /usr/bin/python3 /usr/local/bin/opnsense_configure_remote_syslog.py
+        --host 192.168.1.50 --port 1514 --vault-addr {{ hashicorp.vault.address }}
+      register: syslog_result
+      changed_when: "'added' in syslog_result.stdout or 'updated' in syslog_result.stdout"
+
+    - name: Show the result
+      debug:
+        var: syslog_result.stdout

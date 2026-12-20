@@ -181,7 +181,12 @@
       when: cadvisor_unit.changed
 
 - name: Deploy promtail (log shipping agent to Loki)
-  hosts: BastionHosts:!bastion.prod.levantine.io:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
+  # Unlike the two agents above, this includes the AWS bastion (since
+  # 2026-12-19): it is the public edge, and its nginx and sshd logs are the
+  # only record of who is knocking. It pushes to Loki over WireGuard
+  # (promtail_loki_url in the inventory). The bastion still runs no
+  # node_exporter or cAdvisor, to spare its 512 MB of RAM.
+  hosts: BastionHosts:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
   become: yes
 
   vars:
@@ -256,30 +261,28 @@
         group: root
         mode: "0755"
 
+    # Read access for the extra log sources in promtail-config.yml.j2:
+    #   vault  - Vault's audit log is 0640 vault:vault (configure_vault_audit.yml)
+    #   adm    - Debian's nginx logs are 0640 www-data:adm
+    #   docker - the Docker API, for container discovery. This group is
+    #            root-equivalent on the docker hosts, an accepted trade-off
+    #            for labelled container logs.
+    - name: Give promtail read access to the security and access logs
+      user:
+        name: promtail
+        groups: "{{ item.group }}"
+        append: yes
+      loop:
+        - {group: vault, when: "{{ 'Vault' in group_names }}"}
+        - {group: adm, when: "{{ 'Nginx' in group_names }}"}
+        - {group: docker, when: "{{ 'DockerHosts' in group_names }}"}
+      when: item.when | bool
+      register: promtail_groups
+
     - name: Deploy promtail config
-      copy:
+      template:
+        src: templates/promtail-config.yml.j2
         dest: /etc/promtail/config.yml
-        content: |
-          server:
-            http_listen_port: 9080
-            grpc_listen_port: 0
-
-          positions:
-            filename: /var/lib/promtail/positions.yaml
-
-          clients:
-            - url: http://service.internal.levantine.io:3100/loki/api/v1/push
-
-          scrape_configs:
-            - job_name: journal
-              journal:
-                max_age: 12h
-                labels:
-                  job: journal
-                  host: "{{ inventory_hostname_short }}"
-              relabel_configs:
-                - source_labels: ["__journal__systemd_unit"]
-                  target_label: unit
         owner: root
         group: root
         mode: "0644"
@@ -316,8 +319,9 @@
         enabled: yes
         state: started
 
-    - name: Restart promtail if config changed
+    - name: Restart promtail if its config or groups changed
+      # A new group membership only takes effect in a new process.
       systemd:
         name: promtail
         state: restarted
-      when: promtail_config.changed
+      when: promtail_config.changed or promtail_groups.changed

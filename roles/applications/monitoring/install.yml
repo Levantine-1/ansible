@@ -79,7 +79,26 @@
         - fleet-overview.json
         - host-detail.json
         - logs.json
+        - security.json
       register: dashboard_files
+
+    - name: Create the Loki rules directory
+      file:
+        path: /opt/monitoring/loki-rules
+        state: directory
+        owner: automation
+        group: automation
+        mode: "0755"
+
+    - name: Deploy Loki security alert rules
+      # Evaluated by Loki's ruler (loki-config.yml), sent to Alertmanager.
+      template:
+        src: templates/loki_security_rules.yml.j2
+        dest: /opt/monitoring/loki-rules/security.yml
+        owner: automation
+        group: automation
+        mode: "0644"
+      register: loki_rules
 
     - name: Deploy alertmanager.yml (templated to point at zammad-relay)
       template:
@@ -135,6 +154,13 @@
       # rules indefinitely. Found by adding a rule and watching it never load
       # -- the playbook reported changed=4 and looked entirely successful.
       when: prometheus_config.changed or static_configs.changed
+
+    - name: Restart Loki if its config or rules changed
+      # Same bind-mount-inode issue as Prometheus above. Before 2026-12-19
+      # nothing restarted Loki at all, so a loki-config.yml change only took
+      # effect at the next host reboot.
+      command: docker restart loki
+      when: loki_rules.changed or (static_configs.results | selectattr('item', 'eq', 'loki-config.yml') | selectattr('changed') | list | length > 0)
 
     - name: Restart Alertmanager if its config changed
       command: docker restart alertmanager

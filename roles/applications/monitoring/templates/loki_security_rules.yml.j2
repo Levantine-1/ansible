@@ -1,0 +1,355 @@
+# Managed by ansible (roles/applications/monitoring). Do not edit.
+#
+# Security alert rules, evaluated by Loki's ruler (loki-config.yml) over the
+# log streams promtail and the CloudTrail poller ship (added 2026-12-19,
+# after the 2026-12-17 AWS key leak that only AWS noticed).
+#
+# Every rule carries category=security. Because of that label:
+#   - zammad_relay.py never auto-closes the ticket when the event leaves the
+#     window; it stays open until reviewed;
+#   - the incident agent offers its `contain` tool (seal Vault, take the edge
+#     offline, power down, deactivate an AWS key, ban an IP).
+#
+# Cost: every critical ticket can escalate to Claude (about $0.50-1), so the
+# critical rules here are meant to fire only on something genuinely wrong.
+# Everything routine goes on the "Security" Grafana dashboard instead.
+#
+# Values from inventories/production/group_vars/all: security_*.
+groups:
+  # ---------------------------------------------------------------- AWS ----
+  # Source: cloudtrail_poller.py (roles/applications/security_monitoring),
+  # which reads CloudTrail Event history for both accounts every 5 minutes.
+  # Fields are precomputed by the poller, including ip_known (service's
+  # current egress IP, the bastion EIP, AWS-internal callers, GitHub OIDC).
+  - name: security-aws
+    rules:
+{% raw %}
+      - alert: AwsKeyUsedFromUnknownIp
+        # The 2026-12-17 leak, exactly: a long-lived IAM user key used from
+        # somewhere that is not us. CloudTrail Event history lags about 5-15
+        # minutes, so this fires within about 20 minutes of the first call.
+        expr: |
+          sum by (account, principal, access_key_id, source_ip) (
+            count_over_time({job="cloudtrail"} | json | user_type="IAMUser" | ip_known="false" | test!="true" [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            AWS access key {{ $labels.access_key_id }} (IAM user {{ $labels.principal }},
+            account {{ $labels.account }}) made {{ $value }} API call(s) from unknown IP
+            {{ $labels.source_ip }} in the last 20 minutes. Treat the key as leaked.
+            Evidence: Loki {job="cloudtrail"} |= "{{ $labels.access_key_id }}"
+
+      - alert: AwsKeyUsedFromUnknownIpTest
+        # Same rule for the poller's --self-test event, so the whole path
+        # (Loki -> Alertmanager -> Zammad -> incident agent) can be tested
+        # without a real leak. The agent must not take real action on it.
+        expr: |
+          sum by (account, principal, access_key_id, source_ip) (
+            count_over_time({job="cloudtrail"} | json | user_type="IAMUser" | ip_known="false" | test="true" [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          test: "true"
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            TEST ONLY (cloudtrail_poller.py --self-test): AWS access key {{ $labels.access_key_id }}
+            ({{ $labels.principal }}) used from {{ $labels.source_ip }}. Exercise the security
+            path with dry-run containment only; take no real action.
+
+      - alert: AwsBedrockCall
+        # Nothing of ours uses Bedrock. Any call, allowed or denied, is a
+        # leaked credential probing for "LLMjacking" (what 2026-12-17 was).
+        expr: |
+          sum by (account, principal, source_ip, event_name) (
+            count_over_time({job="cloudtrail"} | json | event_source="bedrock.amazonaws.com" | test!="true" [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            Bedrock API call {{ $labels.event_name }} by {{ $labels.principal }} from
+            {{ $labels.source_ip }} (account {{ $labels.account }}). Nothing in the homelab uses
+            Bedrock: this is a leaked credential.
+
+      - alert: AwsKeyUsedInUnusedRegion
+        # Long-lived keys only ever work in us-west-2. Global services log
+        # in us-east-1 and are excluded.
+        expr: |
+          sum by (account, region, principal, source_ip) (
+            count_over_time({job="cloudtrail", region!="us-west-2"} | json | user_type="IAMUser" | test!="true"
+              | event_source!~"(iam|sts|route53|route53domains|cloudfront|ce|budgets|organizations|support|health|signin|access-analyzer)\\.amazonaws\\.com" [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            IAM user {{ $labels.principal }} made API calls in {{ $labels.region }} (account
+            {{ $labels.account }}) from {{ $labels.source_ip }}. Nothing of ours runs outside
+            us-west-2.
+
+      - alert: AwsConsoleOrRootFromUnknownIp
+        expr: |
+          sum by (account, principal, user_type, source_ip, event_name) (
+            count_over_time({job="cloudtrail"} | json | ip_known="false" | test!="true"
+              | (user_type="Root" or event_name="ConsoleLogin") [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            AWS {{ $labels.event_name }} as {{ $labels.user_type }} {{ $labels.principal }} from
+            unknown IP {{ $labels.source_ip }} (account {{ $labels.account }}).
+
+      - alert: AwsIamChangeByUnexpectedPrincipal
+        # IAM writes normally come only from Terraform (terraform_admin) and
+        # Vault's key rotation (vault_aws_engine). A console change by the
+        # owner also lands here, which is rare and worth a ticket anyway.
+        expr: |
+          sum by (account, principal, source_ip, event_name) (
+            count_over_time({job="cloudtrail"} | json | event_source="iam.amazonaws.com" | error_code="" | test!="true"
+              | event_name=~"(Create|Delete|Attach|Detach|Put|Update|Add|Remove|Upload|Set|Enable|Deactivate).*"
+              | principal!~"terraform_admin|vault_aws_engine"
+              | user_type=~"IAMUser|Root|AssumedRole|FederatedUser" [20m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            IAM change {{ $labels.event_name }} by {{ $labels.principal }} from
+            {{ $labels.source_ip }} (account {{ $labels.account }}). Only Terraform and Vault
+            normally change IAM.
+
+      - alert: AwsAccessDeniedProbe
+        # A stolen key's first move is to find out what it can do, which
+        # produces a run of AccessDenied errors.
+        expr: |
+          sum by (account, principal, access_key_id) (
+            count_over_time({job="cloudtrail"} | json | user_type="IAMUser" | test!="true"
+              | error_code=~"AccessDenied.*|UnauthorizedOperation|.*NotAuthorized.*|Client.UnauthorizedOperation" [15m])
+          ) >= 5
+        labels:
+          severity: warning
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            {{ $value }} AccessDenied errors in 15 minutes for {{ $labels.principal }}
+            (key {{ $labels.access_key_id }}, account {{ $labels.account }}). Either a
+            misconfigured job or someone probing what a stolen key can do.
+
+      - alert: AwsAccessAnalyzerFinding
+        # New active external-access finding: something (bucket, role, key)
+        # is reachable from outside the account.
+        expr: |
+          sum by (account, resource_type, resource) (
+            count_over_time({job="aws_findings"} | json | status="ACTIVE" [20m])
+          ) > 0
+        labels:
+          severity: warning
+          category: security
+          instance: "aws/{{ $labels.account }}"
+        annotations:
+          summary: >-
+            IAM Access Analyzer: {{ $labels.resource_type }} {{ $labels.resource }} (account
+            {{ $labels.account }}) is accessible from outside the account.
+{% endraw %}
+
+  # ---------------------------------------------------------------- SSH ----
+  # Source: sshd's journal on every host. Every legitimate login comes from
+  # `service` (Ansible, Semaphore, the PC via ProxyJump) or the incident
+  # agent, so anything else is unexpected.
+  - name: security-ssh
+    rules:
+      - alert: SshLoginUnexpectedSource
+        expr: |
+          sum by (host, user, source) (
+            count_over_time({job="journal", unit=~"ssh.*|sshd.*"}
+              |~ "Accepted (publickey|password|keyboard-interactive)"
+              | regexp `Accepted \S+ for (?P<user>\S+) from (?P<source>\S+) port`
+              | source!~`{{ security_expected_ssh_sources | join('|') | replace('.', '\\.') }}` [10m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+{% raw %}
+          instance: "{{ $labels.host }}"
+        annotations:
+          summary: >-
+            SSH login as {{ $labels.user }} on {{ $labels.host }} from {{ $labels.source }},
+            which is not service, the incident agent or another expected source.
+            Evidence: Loki {host="{{ $labels.host }}", unit=~"ssh.*"} |= "{{ $labels.source }}"
+{% endraw %}
+
+      - alert: BreakGlassSshKeyUsed
+        # The break-glass key (1Password "Homelab break-glass SSH key") is for
+        # when Vault and the automation key are both unavailable. Any use
+        # should be the owner, during an emergency they know about.
+        expr: |
+          sum by (host, source) (
+            count_over_time({job="journal", unit=~"ssh.*|sshd.*"}
+              |= "Accepted publickey" |= "{{ security_break_glass_fingerprint }}"
+              | regexp `from (?P<source>\S+) port` [10m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+{% raw %}
+          instance: "{{ $labels.host }}"
+        annotations:
+          summary: >-
+            The break-glass SSH key was used to log into {{ $labels.host }} from
+            {{ $labels.source }}. Expected only during an emergency the owner is handling.
+{% endraw %}
+
+      - alert: SshAuthFailureBurstInternal
+        # Internal hosts are not reachable from the internet, so failures
+        # here come from inside the network. The AWS bastion is left out on
+        # purpose: internet noise there is CrowdSec's job.
+        expr: |
+          sum by (host) (
+            count_over_time({job="journal", unit=~"ssh.*|sshd.*", host!="bastion"}
+              |~ "Failed (password|publickey)|Invalid user|authentication failure" [10m])
+          ) >= 10
+        labels:
+          severity: warning
+          category: security
+{% raw %}
+          instance: "{{ $labels.host }}"
+        annotations:
+          summary: >-
+            {{ $value }} failed SSH logins on {{ $labels.host }} in 10 minutes, from inside the
+            network.
+{% endraw %}
+
+  # -------------------------------------------------------------- Vault ----
+  # Source: Vault's audit log (job=vault_audit). Only requests, and
+  # responses that carry an error, are shipped.
+  - name: security-vault
+    rules:
+{% raw %}
+      - alert: VaultSensitiveOperation
+        # Root-token generation, rekeying, raw storage access, disabling an
+        # audit device, or anything done with a root token. No root token
+        # exists in normal operation; emergencies are run by the owner.
+        expr: |
+          sum by (path, operation, who, ip) (
+            count_over_time({job="vault_audit", type="request"}
+              | json path="request.path", operation="request.operation", who="auth.display_name", ip="request.remote_address", policies="auth.policies"
+              | path=~"sys/generate-root.*|sys/rekey.*|sys/rekey-recovery-key.*|sys/generate-recovery-token.*|sys/raw.*"
+                or (path=~"sys/audit/.*" and operation="delete")
+                or policies=~".*\"root\".*" [10m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: vault
+        annotations:
+          summary: >-
+            Sensitive Vault operation: {{ $labels.operation }} {{ $labels.path }} by
+            "{{ $labels.who }}" from {{ $labels.ip }}. Root tokens, rekeys and audit changes
+            only happen in an emergency the owner is running.
+
+{% endraw %}
+
+      - alert: VaultRequestFromUnexpectedSource
+        # Only a handful of hosts ever talk to Vault (security_expected_vault_clients).
+        # A request from anywhere else means a new client nobody told the
+        # allowlist about, or someone using stolen credentials from a
+        # foothold elsewhere in the network.
+        expr: |
+          sum by (ip, who) (
+            count_over_time({job="vault_audit", type="request"}
+              | json ip="request.remote_address", who="auth.display_name"
+              | ip!="" | ip!~`{{ security_expected_vault_clients | join('|') | replace('.', '\\.') }}` [10m])
+          ) > 0
+        labels:
+          severity: critical
+          category: security
+          instance: vault
+        annotations:
+{% raw %}
+          summary: >-
+            Vault request from unexpected address {{ $labels.ip }} (identity
+            "{{ $labels.who }}"). Only service, dockerhost1's runners and kube-c-00 normally talk
+            to Vault.
+
+      - alert: VaultLoginFailures
+        expr: |
+          sum by (ip, path) (
+            count_over_time({job="vault_audit", type="response"}
+              | json path="request.path", ip="request.remote_address", error="error"
+              | path=~"auth/.*/login.*" | error!="" [10m])
+          ) >= 5
+        labels:
+          severity: warning
+          category: security
+          instance: vault
+        annotations:
+          summary: >-
+            {{ $value }} failed Vault logins at {{ $labels.path }} from {{ $labels.ip }} in 10
+            minutes.
+{% endraw %}
+
+  # ------------------------------------------------- OPNsense / Proxmox ----
+  - name: security-admin-ui
+    rules:
+{% raw %}
+      - alert: OpnsenseAuthFailures
+        expr: |
+          sum (
+            count_over_time({job="opnsense"} |~ "(?i)authentication (error|failed)|failed login" [10m])
+          ) >= 5
+        labels:
+          severity: warning
+          category: security
+          instance: opnsense
+        annotations:
+          summary: "{{ $value }} failed OPNsense logins (GUI, API or SSH) in 10 minutes."
+
+      - alert: ProxmoxAuthFailures
+        expr: |
+          sum by (host) (
+            count_over_time({job="journal", unit=~"pvedaemon.service|pveproxy.service"} |= "authentication failure" [10m])
+          ) >= 5
+        labels:
+          severity: warning
+          category: security
+          instance: "{{ $labels.host }}"
+        annotations:
+          summary: "{{ $value }} failed Proxmox web logins on {{ $labels.host }} in 10 minutes."
+{% endraw %}
+
+  # --------------------------------------------------------- Pipeline ----
+  # Alerts are only as good as their inputs: say so if a security log stops
+  # arriving.
+  - name: security-pipeline
+    rules:
+{% raw %}
+      - alert: SecurityLogMissing
+        expr: |
+          absent_over_time({job="vault_audit"}[30m])
+            or absent_over_time({job="nginx", layer="edge"}[30m])
+            or absent_over_time({job="cloudtrail_poller"}[30m])
+        labels:
+          severity: warning
+          category: security
+          instance: "loki/{{ $labels.job }}"
+        annotations:
+          summary: >-
+            No {{ $labels.job }} {{ $labels.layer }} logs have reached Loki for 30 minutes, so
+            the security alerts that depend on them are blind.
+{% endraw %}

@@ -1,0 +1,136 @@
+---
+# Security monitoring on `service` (added 2026-12-19, after the 2026-12-17
+# AWS key leak). Ships AWS API activity from CloudTrail Event history (free)
+# into Loki every 5 minutes; Loki's security rules alert on it. See
+# files/cloudtrail_poller.py and docs/security-monitoring.md.
+#
+# Prerequisites, in order:
+#   1. terraform apply: the security_reader IAM user (terraform/iam)
+#   2. configure_aws_engines.yml: Vault's static role for it
+#   3. vault_agent/install.yml: renders /etc/security-monitoring/aws-main.env
+#   4. this playbook. The first run backfills 6 days into Loki.
+- name: Deploy the CloudTrail poller
+  hosts: service
+  become: yes
+
+  vars:
+    poller_dir: /opt/security-monitoring
+    # Extra IPs whose AWS calls are expected, comma-separated. service's own
+    # egress IP and the bastion's are found automatically every run.
+    cloudtrail_known_ips: ""
+
+  tasks:
+    - name: Create the poller directories
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ poller_dir }}", mode: "0755"}
+        - {path: /etc/security-monitoring, mode: "0700"}
+        - {path: /var/lib/security-monitoring, mode: "0700"}
+
+    - name: Make sure boto3 is installed
+      apt:
+        name: python3-boto3
+        state: present
+
+    - name: Deploy the poller
+      copy:
+        src: files/cloudtrail_poller.py
+        dest: "{{ poller_dir }}/cloudtrail_poller.py"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the poller's environment
+      copy:
+        dest: /etc/security-monitoring/poller.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          LOKI_URL=http://localhost:3100/loki/api/v1/push
+          HOME_REGION={{ aws.default_region }}
+          BASTION_HOSTNAME=bastion.prod.levantine.io
+          KNOWN_IPS={{ cloudtrail_known_ips }}
+
+    - name: Deploy the systemd service and timer
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: cloudtrail-poller.service
+          content: |
+            [Unit]
+            Description=Ship CloudTrail Event history into Loki (security monitoring)
+            After=network-online.target docker.service vault-agent.service
+            Wants=network-online.target
+
+            [Service]
+            Type=oneshot
+            EnvironmentFile=/etc/security-monitoring/poller.env
+            ExecStart=/usr/bin/python3 {{ poller_dir }}/cloudtrail_poller.py
+            # Exit code 2 = partial (one account or region failed). The run
+            # still shipped what it could, and the heartbeat says what failed.
+            SuccessExitStatus=2
+            TimeoutStartSec=20min
+        - name: cloudtrail-poller.timer
+          content: |
+            [Unit]
+            Description=Run the CloudTrail poller every 5 minutes
+
+            [Timer]
+            OnBootSec=3min
+            OnUnitActiveSec=5min
+            AccuracySec=30s
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: poller_units
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: poller_units.changed
+
+    - name: Check that Vault Agent has rendered the main account's credentials
+      stat:
+        path: /etc/security-monitoring/aws-main.env
+      register: main_creds
+
+    - name: Stop here if the credentials are missing
+      fail:
+        msg: >-
+          /etc/security-monitoring/aws-main.env does not exist yet. Run terraform apply,
+          configure_aws_engines.yml and vault_agent/install.yml first (see the header).
+      when: not main_creds.stat.exists
+
+    - name: First run - backfill 6 days into Loki
+      # Loki accepts entries up to about 7 days old. Must run before the
+      # timer's first normal run: Loki rejects entries much older than what a
+      # stream already holds. Skipped once the state file exists.
+      shell: >-
+        set -a && . /etc/security-monitoring/poller.env && set +a &&
+        /usr/bin/python3 {{ poller_dir }}/cloudtrail_poller.py --backfill-hours 144
+      args:
+        creates: /var/lib/security-monitoring/cloudtrail_state.json
+      register: backfill
+      failed_when: backfill.rc not in [0, 2]
+
+    - name: Show the backfill summary
+      debug:
+        msg: "{{ backfill.stdout_lines | default([]) | last | default('already backfilled') }}"
+
+    - name: Enable and start the timer
+      systemd:
+        name: cloudtrail-poller.timer
+        enabled: yes
+        state: started

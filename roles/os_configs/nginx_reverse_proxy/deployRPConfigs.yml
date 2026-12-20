@@ -18,6 +18,18 @@
         path: /etc/nginx/sites-enabled/default
         state: absent
 
+    - name: Configure logging and edge hardening (both layers)
+      # JSON access log for Loki and CrowdSec, server_tokens off, and on the
+      # edge a rate limit plus a catch-all default_server for scanners; on
+      # the downstream layer, the real client IP. See the template header.
+      template:
+        src: "templates/00-security.conf.j2"
+        dest: "/etc/nginx/conf.d/00-security.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      when: rp_flow is defined
+
     - name: Configure Nginx Reverse Proxies
       template:
         src: "templates/reverse_proxy.j2"
