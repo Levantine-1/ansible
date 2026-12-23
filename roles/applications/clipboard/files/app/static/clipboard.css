@@ -1,0 +1,91 @@
+/* LAN clipboard. Plain CSS that old browsers (Kindle, smart TVs) can read. */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: #f4f4f2; color: #1d1d1b;
+  font: 16px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+header {
+  background: #fff; border-bottom: 1px solid #ddd; padding: 10px 16px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+}
+h1 { margin: 0; font-size: 22px; }
+.usage { display: flex; align-items: center; font-size: 14px; color: #555; }
+.meter { width: 120px; height: 8px; background: #e3e3e0; border-radius: 4px; margin-right: 8px; overflow: hidden; }
+.fill { height: 100%; background: #3a6ea5; }
+main { max-width: 900px; margin: 0 auto; padding: 12px; }
+
+.add { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+textarea {
+  width: 100%; font: inherit; padding: 8px; border: 1px solid #ccc; border-radius: 6px; resize: vertical;
+}
+.row { margin-top: 8px; }
+.row > * { margin: 4px 6px 4px 0; vertical-align: middle; }
+
+button, .btn, .pick {
+  display: inline-block; font: inherit; font-size: 15px; padding: 8px 14px; min-height: 40px;
+  border: 1px solid #bbb; border-radius: 6px; background: #fafafa; color: #1d1d1b;
+  text-decoration: none; cursor: pointer; line-height: 22px;
+}
+button:hover, .btn:hover, .pick:hover { background: #eee; }
+.primary { background: #3a6ea5; border-color: #3a6ea5; color: #fff; }
+.primary:hover { background: #2f5b88; }
+.go { border-color: #2e7d4f; color: #2e7d4f; }
+.del { color: #a33; }
+.on { color: #8a6d00; border-color: #c9a400; }
+.pick input { display: none; }
+.refresh { float: right; }
+.js-on .refresh { display: none; }
+.copy { display: none; }
+.js-on .copy { display: inline-block; }
+
+.progress { position: relative; height: 26px; background: #e3e3e0; border-radius: 6px; margin-top: 8px; overflow: hidden; }
+.bar-fill { height: 100%; width: 0; background: #7aa7d6; }
+.progress-text { position: absolute; left: 10px; top: 3px; font-size: 14px; }
+.error, .err { color: #a33; }
+.error { margin-top: 8px; }
+[hidden] { display: none !important; }
+
+.items { list-style: none; margin: 0; padding: 0; }
+.item { background: #fff; border: 1px solid #ddd; border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+.item.fresh { border-color: #3a6ea5; }
+.media { background: #fbfbfa; }
+.media img, .media video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; }
+.media audio { display: block; width: 100%; padding: 10px; }
+.text {
+  margin: 0; padding: 12px; white-space: pre-wrap; word-wrap: break-word;
+  font: 15px/1.4 Consolas, Menlo, monospace; max-height: 50vh; overflow: auto;
+}
+.ph, .file { padding: 22px 12px; color: #555; }
+.badge { display: inline-block; background: #555; color: #fff; border-radius: 4px; padding: 2px 6px; font-size: 13px; margin-right: 6px; }
+.bar { border-top: 1px solid #eee; padding: 6px 10px; }
+.info { font-size: 14px; color: #666; }
+.info > span { margin-right: 10px; }
+.name { color: #1d1d1b; word-break: break-all; }
+.actions form { display: inline; }
+.actions > * { margin: 4px 6px 4px 0; }
+.busy { display: inline-block; padding: 8px 0; color: #3a6ea5; }
+.empty { color: #777; padding: 30px; text-align: center; }
+
+.clear { text-align: center; margin: 24px 0; }
+.note { font-size: 13px; color: #777; }
+
+.drop {
+  position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 10;
+  background: rgba(58, 110, 165, .85); color: #fff; font-size: 28px;
+  display: flex; align-items: center; justify-content: center;
+}
+
+@media (prefers-color-scheme: dark) {
+  body { background: #161615; color: #e8e8e4; }
+  header, .add, .item { background: #222220; border-color: #3a3a37; }
+  .media { background: #1b1b1a; }
+  textarea { background: #1b1b1a; color: #e8e8e4; border-color: #444; }
+  button, .btn, .pick { background: #2b2b29; color: #e8e8e4; border-color: #4a4a46; }
+  button:hover, .btn:hover, .pick:hover { background: #353532; }
+  .primary { background: #3a6ea5; border-color: #3a6ea5; color: #fff; }
+  .info, .usage, .ph, .file, .note { color: #aaa; }
+  .name { color: #e8e8e4; }
+  .bar { border-color: #333; }
+  .meter, .progress { background: #333; }
+}

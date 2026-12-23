@@ -192,5 +192,6 @@ probe_targets:
   "https://pics.levantine.io": {host: immich, service: immich}
   "https://ha.levantine.io/manifest.json": {host: dockerhost1, service: homeassistant}
   "https://livecam-lan.levantine.io/login": {host: dockerhost1, service: livecam}
+  "https://clipboard.levantine.io/healthz": {host: dockerhost1, service: clipboard}
   "http://frigate.internal.levantine.io:5000/api/version": {host: frigate, service: frigate}
   "http://kube-c-00.internal.levantine.io:30080/mousey": {host: kube-c-00, service: datagateway}

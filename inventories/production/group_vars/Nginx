@@ -23,3 +23,16 @@ edge_routes:
     # (websockets and long timeouts for Home Assistant's live UI).
     ha.levantine.io:
         max_body_size: 100M
+
+# Home-network-only names. They resolve to service's home-LAN address
+# (10.69.69.50) for everyone, so no real visitor ever brings them to the AWS
+# bastion -- but the bastion's *.levantine.io catch-all would forward one that
+# did (a hand-crafted Host header) towards vmwarebastion. The bastion refuses
+# these names outright instead (00-security.conf.j2): 444 on :80, TLS
+# handshake refused on :443. clipboard has no login at all, so this matters
+# most for it; the other three are there for the same reason.
+lan_only_hosts:
+    - clipboard.levantine.io
+    - pics-lan.levantine.io
+    - ha-lan.levantine.io
+    - livecam-lan.levantine.io

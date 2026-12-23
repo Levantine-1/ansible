@@ -124,6 +124,10 @@ scrape_configs:
           # itself is already covered by the other app probes above, which
           # all traverse it.
           - https://livecam-lan.levantine.io/login
+          # LAN clipboard (roles/applications/clipboard), on dockerhost1 behind
+          # service's LAN-only relay. /healthz is the one path the relay opens
+          # to non-home addresses, which this probe (a docker network here) is.
+          - https://clipboard.levantine.io/healthz
           # Frigate's own API, probed directly on the LAN rather than
           # through livecam: livecam gates it behind a session, so a probe
           # would only ever see the login redirect and would stay green

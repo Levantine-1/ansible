@@ -49,6 +49,20 @@ server {
   server_name _;
   ssl_reject_handshake on;
 }
+{% if lan_only_hosts | default([]) %}
+
+# Home-network-only names (lan_only_hosts in group_vars/Nginx): never served
+# from the internet. An exact server_name beats reverse_proxy.j2's
+# *.levantine.io wildcard. The `return 444` also covers a request whose TLS
+# SNI names some other site but whose Host header names one of these.
+server {
+  listen 80;
+  listen 443 ssl;
+  server_name {{ lan_only_hosts | join(' ') }};
+  ssl_reject_handshake on;
+  return 444;
+}
+{% endif %}
 {% else %}
 
 # ---- Downstream (vmwarebastion) ----

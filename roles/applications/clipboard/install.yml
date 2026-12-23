@@ -1,0 +1,307 @@
+---
+# LAN clipboard: http(s)://clipboard.levantine.io, home network only, no login.
+# Paste or drop text, photos, videos or files on one device; they show up on
+# every other open page within ~2 s. Unpinned items expire after 24 h; when the
+# 5 GB disk fills, the oldest unpinned items go first. Photos, videos and audio
+# get "Download as JPG/MP4/MP3" buttons.
+#
+# Pieces:
+#   * dockerhost1 (supported_containers.clipboard.docker_host):
+#       - `clipboard`, the always-on web app (python + aiohttp, ~50 MB),
+#         published on the host's lab address :9098 only, no VIRTUAL_HOST;
+#       - its own 5 GB disk (scsi2, terraform/proxmox/vms.tf) at /opt/clipboard,
+#         so it can never fill the root disk;
+#       - `clipboard-convert`, an image only: clipboard-convert.path starts
+#         clipboard-convert.service when the app queues a job, which runs one
+#         throwaway, network-less container per job and exits. Nothing of it
+#         runs at idle, and the web app never gets Docker access.
+#   * service: a relay vhost only (templates/clipboard-lan.conf.j2), like
+#     livecam-lan. No app or data on service.
+#
+# Also needed (once): the Route53 record (terraform route53/hosted_zones/
+# levantine.io.tf), an OPNsense host override (add_dns_host_override.py
+# clipboard 10.69.69.50 --domain levantine.io), and the edge refusal
+# (lan_only_hosts in group_vars/Nginx, deployRPConfigs.yml --limit bastion.prod).
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/clipboard/install.yml
+
+- name: Clipboard app and converter (docker host)
+  hosts: DockerHosts
+  become: yes
+
+  vars:
+    clipboard_uid: 10001
+    clipboard_data: /opt/clipboard
+    clipboard_build: /opt/clipboard-build
+    clipboard_port: 9098
+    clipboard_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi2
+
+  tasks:
+    - name: Skip docker hosts that don't run the clipboard
+      meta: end_host
+      when: inventory_hostname_short != supported_containers['clipboard'].docker_host
+
+    # --- user -------------------------------------------------------------
+    # Fixed uid so the app container, the converter containers and the runner
+    # all share one owner for /opt/clipboard.
+    - name: Check uid {{ clipboard_uid }} is free or already the clipboard user
+      command: getent passwd {{ clipboard_uid }}
+      register: uid_owner
+      changed_when: false
+      failed_when: uid_owner.rc not in [0, 2] or (uid_owner.rc == 0 and not uid_owner.stdout.startswith('clipboard:'))
+
+    - name: Create the clipboard group
+      group:
+        name: clipboard
+        gid: "{{ clipboard_uid }}"
+        system: yes
+
+    # In the docker group only so clipboard-convert.service (which runs as
+    # this user) can start converter containers. The web app container runs
+    # as this uid too but has no Docker socket.
+    - name: Create the clipboard user
+      user:
+        name: clipboard
+        uid: "{{ clipboard_uid }}"
+        group: clipboard
+        groups: docker
+        append: yes
+        system: yes
+        create_home: no
+        shell: /usr/sbin/nologin
+
+    # --- data disk (the same guarded steps as homeassistant/install.yml) -----
+    - name: Identify the root disk, so it can never be a format target
+      shell: |
+        set -o pipefail
+        lsblk -no PKNAME "$(findmnt -no SOURCE /)"
+      args:
+        executable: /bin/bash
+      register: root_disk
+      changed_when: false
+
+    - name: Resolve the data disk (scsi2) to its current kernel device
+      command: readlink -f {{ clipboard_disk }}
+      register: data_disk
+      changed_when: false
+
+    - name: Refuse to touch the disk holding the root filesystem
+      assert:
+        that: data_disk.stdout | trim | basename != root_disk.stdout | trim
+        fail_msg: "scsi2 resolved to {{ data_disk.stdout }}, the root disk. Refusing to format."
+
+    # Also guards Home Assistant's disk (scsi1, /opt/homeassistant).
+    - name: Make sure scsi2 isn't already mounted somewhere else
+      command: findmnt -no TARGET --source {{ data_disk.stdout | trim }}
+      register: existing_mount
+      changed_when: false
+      failed_when: existing_mount.stdout | trim not in ['', clipboard_data]
+
+    - name: Check whether the data disk already has a filesystem
+      command: "blkid -o value -s TYPE {{ data_disk.stdout | trim }}"
+      register: data_blkid
+      changed_when: false
+      failed_when: false
+
+    # -m 0: no root-reserved blocks, so the app gets the whole 5 GB.
+    - name: Format the data disk (ext4) if blank
+      filesystem:
+        fstype: ext4
+        dev: "{{ data_disk.stdout | trim }}"
+        opts: -m 0 -L clipboard
+      when: data_blkid.stdout == ""
+
+    - name: Mount the data disk at {{ clipboard_data }}
+      mount:
+        path: "{{ clipboard_data }}"
+        src: "{{ clipboard_disk }}"
+        fstype: ext4
+        opts: defaults,nofail,nodev,nosuid,noexec
+        state: mounted
+
+    - name: Fail unless {{ clipboard_data }} is really the data disk
+      command: findmnt -no SOURCE --mountpoint {{ clipboard_data }}
+      register: clip_mount
+      changed_when: false
+      failed_when: clip_mount.stdout | trim != data_disk.stdout | trim
+
+    - name: Create the data directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: clipboard
+        group: clipboard
+        mode: "0750"
+      loop:
+        - "{{ clipboard_data }}"
+        - "{{ clipboard_data }}/items"
+        - "{{ clipboard_data }}/jobs"
+
+    # --- images ---------------------------------------------------------------
+    # Built here from this role's files: no registry, no CI. Rebuilt only
+    # when a file changes.
+    - name: Copy the build contexts
+      copy:
+        src: "files/{{ item }}/"
+        dest: "{{ clipboard_build }}/{{ item }}/"
+        mode: "0644"
+      loop: [app, convert]
+      register: build_ctx
+
+    - name: Build the images
+      community.docker.docker_image:
+        name: "{{ 'clipboard' if item.item == 'app' else 'clipboard-convert' }}"
+        tag: latest
+        source: build
+        build:
+          path: "{{ clipboard_build }}/{{ item.item }}"
+          pull: "{{ item.changed }}"
+        force_source: "{{ item.changed }}"
+        state: present
+      loop: "{{ build_ctx.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # --- web app --------------------------------------------------------------
+    - name: Run the clipboard web app
+      community.docker.docker_container:
+        name: clipboard
+        image: clipboard:latest
+        state: started
+        restart_policy: unless-stopped
+        user: "{{ clipboard_uid }}:{{ clipboard_uid }}"
+        read_only: yes
+        tmpfs:
+          - /tmp:size=16m
+        cap_drop: [ALL]
+        security_opts: [no-new-privileges]
+        memory: 192m
+        cpus: 1
+        pids_limit: 128
+        # The lab address only. No VIRTUAL_HOST: nginx-proxy and the public
+        # edge must never route to this. The only way in is service's
+        # LAN-only relay vhost.
+        published_ports:
+          - "{{ ansible_default_ipv4.address }}:{{ clipboard_port }}:8080"
+        volumes:
+          - "{{ clipboard_data }}:/data"
+        env:
+          DATA_DIR: /data
+          LISTEN: "0.0.0.0:8080"
+
+    # --- converter runner --------------------------------------------------------
+    - name: Install the converter runner
+      copy:
+        src: files/clipboard-convert-runner.sh
+        dest: /usr/local/bin/clipboard-convert-runner.sh
+        mode: "0755"
+
+    - name: Install the converter units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: clipboard-convert.service
+          content: |
+            # Managed by ansible (roles/applications/clipboard). Do not edit.
+            [Unit]
+            Description=Run queued clipboard conversions (one throwaway container each)
+            RequiresMountsFor={{ clipboard_data }}
+            After=docker.service
+            Requires=docker.service
+
+            [Service]
+            Type=oneshot
+            User=clipboard
+            Group=clipboard
+            SupplementaryGroups=docker
+            ExecStart=/usr/local/bin/clipboard-convert-runner.sh
+        - name: clipboard-convert.path
+          content: |
+            # Managed by ansible (roles/applications/clipboard). Do not edit.
+            [Unit]
+            Description=Start clipboard conversions when the web app queues one
+            RequiresMountsFor={{ clipboard_data }}
+
+            [Path]
+            DirectoryNotEmpty={{ clipboard_data }}/jobs
+
+            [Install]
+            WantedBy=multi-user.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: units
+
+    - name: Enable the converter trigger
+      systemd:
+        name: clipboard-convert.path
+        enabled: yes
+        state: "{{ 'restarted' if units.changed else 'started' }}"
+        daemon_reload: "{{ units.changed }}"
+
+    - name: Wait for the web app to answer
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:{{ clipboard_port }}/healthz"
+        return_content: yes
+      register: clip_up
+      until: clip_up.status == 200
+      retries: 20
+      delay: 3
+
+
+- name: Clipboard LAN relay (service)
+  hosts: service
+  become: yes
+
+  vars:
+    clipboard_lan_hostname: clipboard.levantine.io
+    clipboard_lan_address: 10.69.69.50
+    clipboard_docker_host: "{{ hostvars[groups['DockerHosts'][0]]['supported_containers']['clipboard'].docker_host }}"
+    clipboard_upstream: "{{ clipboard_docker_host }}.internal.levantine.io:9098"
+
+  tasks:
+    - name: Verify the wildcard certificate is present
+      stat:
+        path: /etc/nginx/certs/levantine.io/fullchain.pem
+      register: clipboard_cert
+
+    - name: Fail if the certificate is missing
+      fail:
+        msg: >-
+          /etc/nginx/certs/levantine.io/fullchain.pem is missing on {{ inventory_hostname }}.
+          Run roles/os_configs/deploySSLCerts.yml first.
+      when: not clipboard_cert.stat.exists
+
+    - name: Deploy the clipboard relay vhost
+      template:
+        src: templates/clipboard-lan.conf.j2
+        dest: /etc/nginx/conf.d/clipboard.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: clipboard_conf
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: clipboard_conf.changed
+
+    - name: Check that the vhost answers on the home-LAN address and reaches the app
+      command: >-
+        curl -sS --max-time 15
+        --resolve {{ clipboard_lan_hostname }}:443:{{ clipboard_lan_address }}
+        -o /dev/null -w '%{http_code} %{ssl_verify_result}'
+        https://{{ clipboard_lan_hostname }}/
+      register: clipboard_probe
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: clipboard_probe.stdout == "200 0"

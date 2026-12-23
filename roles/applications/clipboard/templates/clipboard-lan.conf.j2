@@ -1,0 +1,59 @@
+# Managed by ansible (roles/applications/clipboard/install.yml). Do not edit.
+#
+# The clipboard's LAN entrance, on `service`. A relay only, the same pattern as
+# livecam-lan / pics-lan / ha-lan: the home LAN (10.69.69.0/24) can't route to
+# the lab network, and service is the one VM on both. The app and its data
+# live on {{ clipboard_docker_host }}; nothing is stored here.
+#
+# Home network only, no login, by design:
+#   * allows only the home LAN, 10.69.69.0/24 (not WireGuard 10.0.0.x, not
+#     the lab side). The listen lines stay unbound like every other vhost
+#     here: an address-specific `listen 10.69.69.50:443` would make nginx
+#     match only that block for connections to that address, silently
+#     stealing pics-lan, ha-lan and livecam-lan;
+#   * the AWS bastion refuses this name outright (lan_only_hosts in
+#     group_vars/Nginx), and the container has no VIRTUAL_HOST, so no other
+#     path leads here either.
+#
+# Plain HTTP is served as-is, no redirect: old smart TVs and e-readers whose
+# TLS is too old must still work. Modern browsers can use https://.
+
+server {
+    listen 80;
+    listen 443 ssl;
+    server_name {{ clipboard_lan_hostname }};
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    allow 10.69.69.0/24;
+    allow 127.0.0.1;
+    deny  all;
+
+    # The whole 5 GB disk in one file is allowed; the app checks free space.
+    client_max_body_size 5g;
+
+    # Uptime probe (blackbox exporter, which runs in a docker network on this
+    # host and so isn't on the home LAN). Answers "ok" and nothing else.
+    location = /healthz {
+        allow all;
+        proxy_pass http://{{ clipboard_upstream }};
+    }
+
+    location / {
+        proxy_pass http://{{ clipboard_upstream }};
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Stream uploads and downloads straight through, never spooling
+        # multi-GB files on service's disk.
+        proxy_http_version      1.1;
+        proxy_request_buffering off;
+        proxy_buffering         off;
+        proxy_read_timeout      3600s;
+        proxy_send_timeout      3600s;
+        send_timeout            3600s;
+    }
+}

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clipboard</title>
+<link rel="stylesheet" href="/static/clipboard.css">
+</head>
+<body data-rev="{{rev}}">
+<header>
+  <h1>Clipboard</h1>
+  <div class="usage" title="Oldest unpinned items are removed when full">
+    <div class="meter"><div class="fill" style="width:{{pct}}%"></div></div>
+    <span class="usage-text">{{used}} of {{cap}}</span>
+  </div>
+</header>
+
+<main>
+  <form class="add" method="post" action="/upload" enctype="multipart/form-data">
+    <textarea name="text" rows="3" placeholder="Type or paste text here. Anywhere on the page: Ctrl+V pastes text or screenshots, or drop files."></textarea>
+    <div class="row">
+      <label class="pick">Choose files<input type="file" name="file" multiple></label>
+      <button type="submit" class="primary">Add</button>
+      <a class="btn refresh" href="/">Refresh</a>
+    </div>
+    <div class="progress" hidden><div class="bar-fill"></div><span class="progress-text"></span></div>
+    <div class="error" hidden></div>
+  </form>
+
+  <ul class="items">{{items}}</ul>
+
+  <form class="clear" method="post" action="/api/clear">
+    <button class="del">Delete all unpinned</button>
+    <p class="note">Home network only, no login: anyone at home can see this page.
+    Items expire 24 hours after upload unless pinned. When the 5 GB disk fills up, the oldest unpinned items go first.</p>
+  </form>
+</main>
+
+<div class="drop" hidden>Drop to add to the clipboard</div>
+<script src="/static/clipboard.js"></script>
+</body>
+</html>

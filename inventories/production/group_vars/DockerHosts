@@ -133,6 +133,15 @@ supported_containers:
       VIRTUAL_HOST: ha.levantine.io,ha-lan.levantine.io
       VIRTUAL_PORT: "8123"
 
+  # LAN clipboard (clipboard.levantine.io), deployed by
+  # roles/applications/clipboard/install.yml, not the ECR pipeline. Listed for
+  # placement, the nightly restart and remove_strays only. Deliberately NO
+  # env_vars/VIRTUAL_HOST: that would route it through nginx-proxy and the
+  # public edge, and this is a no-login, home-network-only app. Its one way in
+  # is the LAN relay vhost on service.
+  clipboard:
+    docker_host: dockerhost1
+
 # Extra docker networks nginx-proxy must be on, with a fixed address, where
 # they exist on a host. Re-attached by configure-jwilder-nginx-proxy-
 # container.yml whenever it (re)creates nginx-proxy. ha_proxy is Home

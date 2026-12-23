@@ -14,6 +14,8 @@ Run the app.yml to cover all the playbooks in this category.
 
 The `applications` category contains playbooks for setting up and configuring specific applications on the hosts. This could include tasks such as installing and configuring web servers, databases, and other application-specific software. These playbooks are used to set up the specific services that the hosts are intended to run.
 
+**Home-network-only apps.** Names that resolve to `service`'s home-LAN address (10.69.69.50), which relays them into the lab, because the home network can't route there itself: `livecam-lan`, `pics-lan`, `ha-lan` and `clipboard`. The AWS bastion refuses all of them (`lan_only_hosts` in `group_vars/Nginx`). `clipboard.levantine.io` (`roles/applications/clipboard/install.yml`) is a no-login drop box for moving text, photos, videos and files between devices at home. It runs as a container on dockerhost1 with its own 5 GB disk. Unpinned items expire after 24 hours, and the oldest go first when the disk is full. Conversions to JPG, MP4 and MP3 run in a throwaway, network-less container started only on demand.
+
 # Note:
 ### SSL Certificates:
 The SSL certificates are stored in hashicorp vault so the playbook will need access to retrieve the certificates from vault and deploy them to the hosts.

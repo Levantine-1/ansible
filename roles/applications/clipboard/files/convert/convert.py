@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Clipboard converter: one job, then exit.
+
+Run by clipboard-convert-runner.sh on dockerhost1 as a throwaway container
+(`docker run --rm --network none --read-only ...`) with exactly one item's
+directory mounted at /work. It parses untrusted uploads (HEIC, TIFF, any
+video), which is why it is sandboxed and never long-lived.
+
+    convert.py inspect   preview.jpg for HEIC/TIFF; probe.json for videos
+    convert.py jpg       out.jpg   (any image -> JPEG, EXIF-rotated, flattened)
+    convert.py mp4       out.mp4   (H.264 + AAC, at most 1080p, faststart)
+    convert.py mp3       out.mp3
+
+State goes to /work/job-<target>.json ({state, progress, error}), which the
+clipboard app shows on the page.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+WORK = os.environ.get("WORK", "/work")
+SRC = os.path.join(WORK, "blob")
+PREVIEW_MAX = 1600
+
+
+def state(target, st, progress=0, error=None):
+    data = {"state": st, "progress": int(progress), "t": time.time()}
+    if error:
+        data["error"] = error[:300]
+    tmp = os.path.join(WORK, "job-%s.json.tmp" % target)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, os.path.join(WORK, "job-%s.json" % target))
+
+
+def meta():
+    with open(os.path.join(WORK, "meta.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ---- images -------------------------------------------------------------------
+def open_image():
+    from PIL import Image, ImageOps
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    Image.MAX_IMAGE_PIXELS = 200_000_000  # big panoramas yes, decompression bombs no
+    img = Image.open(SRC)
+    img.seek(0)  # first frame of a GIF / first page of a TIFF
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P", "PA") or "transparency" in img.info:
+        img = img.convert("RGBA")
+        flat = Image.new("RGB", img.size, (255, 255, 255))
+        flat.paste(img, mask=img.getchannel("A"))
+        img = flat
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    return img
+
+
+def save_jpeg(img, path, quality):
+    tmp = path + ".part"
+    img.save(tmp, "JPEG", quality=quality, optimize=True, progressive=True)
+    os.replace(tmp, path)
+
+
+def to_jpg():
+    save_jpeg(open_image(), os.path.join(WORK, "out.jpg"), 90)
+
+
+def make_preview():
+    img = open_image()
+    img.thumbnail((PREVIEW_MAX, PREVIEW_MAX))
+    save_jpeg(img, os.path.join(WORK, "preview.jpg"), 82)
+
+
+# ---- audio / video ------------------------------------------------------------------
+def probe():
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", SRC],
+        capture_output=True, text=True, timeout=120)
+    if out.returncode != 0:
+        raise RuntimeError("Couldn't read this file: " + (out.stderr.strip().splitlines() or ["unknown error"])[-1])
+    data = json.loads(out.stdout)
+    v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"
+              and not s.get("disposition", {}).get("attached_pic")), None)
+    a = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    return {
+        "vcodec": v and v.get("codec_name"),
+        "acodec": a and a.get("codec_name"),
+        "width": v and v.get("width"),
+        "height": v and v.get("height"),
+        "transfer": v and v.get("color_transfer"),
+        "pix_fmt": v and v.get("pix_fmt"),
+        "duration": float(data.get("format", {}).get("duration") or 0),
+    }
+
+
+def write_probe(p):
+    tmp = os.path.join(WORK, "probe.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(p, f)
+    os.replace(tmp, os.path.join(WORK, "probe.json"))
+
+
+def run_ffmpeg(args, target, duration):
+    """Run ffmpeg, reporting progress from its -progress output."""
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-i", SRC] + args + ["-progress", "pipe:1", "-nostats"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    last = 0
+    for line in proc.stdout:
+        m = re.match(r"out_time_us=(\d+)", line)
+        if m and duration > 0:
+            pct = min(99, int(int(m.group(1)) / 1e6 / duration * 100))
+            if pct != last:
+                state(target, "running", pct)
+                last = pct
+    err = proc.stderr.read()
+    proc.wait()
+    if proc.returncode != 0:
+        lines = [l for l in err.strip().splitlines() if l.strip()]
+        raise RuntimeError("ffmpeg failed: " + (lines[-1] if lines else "exit %d" % proc.returncode))
+
+
+def scale_filter(p):
+    # At most 1080p on the short side (1920x1080 or 1080x1920), even dimensions.
+    return ("scale='if(gte(iw,ih),-2,min(1080,iw))':'if(gte(iw,ih),min(1080,ih),-2)'")
+
+
+def to_mp4(target):
+    p = probe()
+    write_probe(p)
+    if not p["vcodec"]:
+        raise RuntimeError("No video stream in this file")
+    hdr = p.get("transfer") in ("arib-std-b67", "smpte2084")
+    base_vf = scale_filter(p)
+    tonemap = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+               "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,")
+    out = os.path.join(WORK, "out.mp4")
+    part = out + ".part.mp4"
+
+    def args(vf):
+        return ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0",
+                "-vf", vf + ",format=yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-profile:v", "high", "-level", "4.1", "-threads", "3",
+                "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+                "-movflags", "+faststart", part]
+    try:
+        # iPhone HDR (HLG / Dolby Vision) looks washed out unless tone-mapped to SDR.
+        run_ffmpeg(args((tonemap if hdr else "") + base_vf), target, p["duration"])
+    except RuntimeError:
+        if not hdr:
+            raise
+        run_ffmpeg(args(base_vf), target, p["duration"])
+    os.replace(part, out)
+
+
+def to_mp3(target):
+    p = probe()
+    if not p["acodec"]:
+        raise RuntimeError("No audio in this file")
+    out = os.path.join(WORK, "out.mp3")
+    part = out + ".part.mp3"
+    run_ffmpeg(["-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "2", part], target, p["duration"])
+    os.replace(part, out)
+
+
+def inspect():
+    m = meta()
+    if m["kind"] == "video":
+        write_probe(probe())
+    elif m["kind"] == "image":
+        make_preview()
+
+
+def main():
+    target = sys.argv[1] if len(sys.argv) > 1 else ""
+    if target not in ("inspect", "jpg", "mp4", "mp3"):
+        print("usage: convert.py inspect|jpg|mp4|mp3", file=sys.stderr)
+        return 2
+    state(target, "running", 0)
+    try:
+        if target == "inspect":
+            inspect()
+        elif target == "jpg":
+            to_jpg()
+        elif target == "mp4":
+            to_mp4(target)
+        else:
+            to_mp3(target)
+    except Exception as e:  # report anything to the page, never a stack trace
+        for leftover in ("out.jpg.part", "out.mp4.part.mp4", "out.mp3.part.mp3", "preview.jpg.part"):
+            try:
+                os.remove(os.path.join(WORK, leftover))
+            except OSError:
+                pass
+        msg = str(e) or e.__class__.__name__
+        if "cannot identify image file" in msg:
+            msg = "This image format can't be converted."
+        state(target, "failed", 0, msg)
+        print("failed:", msg, file=sys.stderr)
+        return 1
+    state(target, "done", 100)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
