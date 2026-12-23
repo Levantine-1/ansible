@@ -315,6 +315,15 @@
     var el = e.target;
     while (el && el !== document && !(el.tagName === "BUTTON")) { el = el.parentNode; }
     if (!el || el === document) { return; }
+    if (el.className.indexOf("expand") !== -1) {
+      var box = el.parentNode.querySelector(".clip");
+      if (box) {
+        var open = box.className.indexOf(" open") === -1;
+        box.className = open ? box.className + " open" : box.className.replace(" open", "");
+        el.textContent = open ? "Show less" : "Show all";
+      }
+      return;
+    }
     if (el.className.indexOf("copy") !== -1) {
       var item = el;
       while (item && item.tagName !== "LI") { item = item.parentNode; }

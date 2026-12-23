@@ -27,7 +27,10 @@ Reachable only from the home LAN, through a relay vhost on `service`
 """
 
 import asyncio
+import csv
 import html
+import io
+import itertools
 import json
 import mimetypes
 import os
@@ -50,6 +53,25 @@ VIDEO = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".3gp", ".wmv",
          ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".flv"}
 AUDIO = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac",
          ".wma", ".amr"}
+# Shown as text (with a "Show all" toggle) when no bigger than PREVIEW_FILE_MAX.
+# Any other small file that turns out to be UTF-8 text is shown too (sniffed
+# at upload); these are just the ones we trust by name.
+TEXT_EXT = {
+    ".txt", ".text", ".md", ".markdown", ".rst", ".log", ".json", ".jsonl", ".xml",
+    ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env", ".properties",
+    ".html", ".htm", ".css", ".scss", ".js", ".mjs", ".tsx", ".jsx",
+    ".py", ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".sql", ".java", ".kt",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".pl", ".lua",
+    ".r", ".swift", ".tf", ".hcl", ".j2", ".srt", ".vtt", ".tex", ".diff", ".patch",
+}
+TABLE_EXT = {".csv", ".tsv"}
+# Office documents: the converter extracts their text (or Excel's first sheet)
+# into preview.txt / preview.csv, since parsing them means unzipping and
+# parsing XML from an untrusted file.
+DOC_EXT = {".docx", ".odt", ".xlsx"}
+PREVIEW_FILE_MAX = 1 * MiB     # bigger than this: download only
+PREVIEW_CHARS = 64 * 1024      # at most this much text is put on the page
+TABLE_ROWS, TABLE_COLS, CELL_CHARS = 200, 30, 200
 TARGETS = ("jpg", "mp4", "mp3")
 JOB_STATES = ("queued", "running", "done", "failed")
 
@@ -119,6 +141,30 @@ def disposition(kind, name):
     ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
     return '%s; filename="%s"; filename*=UTF-8\'\'%s' % (
         kind, ascii_name, urllib.parse.quote(name, safe=""))
+
+
+def looks_like_text(path):
+    """True if the start of the file is UTF-8 text (no NULs)."""
+    with open(path, "rb") as f:
+        head = f.read(8192)
+    if not head or b"\x00" in head:
+        return False
+    for cut in range(4):  # the sample may end mid-character
+        try:
+            head[:len(head) - cut].decode("utf-8")
+            return True
+        except UnicodeDecodeError:
+            continue
+    return False
+
+
+def read_text(path, limit=PREVIEW_CHARS):
+    """(text, truncated): at most `limit` bytes of a file, as text."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    truncated = len(data) > limit
+    text = data[:limit].decode("utf-8", "replace")
+    return (text[1:] if text.startswith("\ufeff") else text), truncated
 
 
 class Full(Exception):
@@ -284,8 +330,11 @@ class Store:
         m = {"id": item_id, "kind": kind_for(ext), "name": name, "ext": ext,
              "mime": mime_for(ext), "size": size, "created": self.clock(),
              "pinned": False}
+        if m["kind"] == "file" and ext not in DOC_EXT and ext not in TEXT_EXT | TABLE_EXT \
+                and size <= PREVIEW_FILE_MAX:
+            m["textual"] = looks_like_text(self.path(item_id, "blob"))
         self.write_meta(m)
-        if ext in NEEDS_PREVIEW or m["kind"] == "video":
+        if ext in NEEDS_PREVIEW or m["kind"] == "video" or (ext in DOC_EXT and size <= 50 * MiB):
             self.enqueue(item_id, "inspect")
         self.bump()
         return m
@@ -429,15 +478,86 @@ def file_url(m, download=False):
     return "/f/%s/%s%s" % (m["id"], urllib.parse.quote(m["name"]), "?dl=1" if download else "")
 
 
+TRUNC_NOTE = '<p class="note-in">Showing the first %d KB. Download for the rest.</p>' % (PREVIEW_CHARS // 1024)
+
+
+def clip(inner, long, note=""):
+    """A phone-height box; "Show all" (JavaScript) expands it. Without
+    JavaScript the box simply scrolls."""
+    button = '<button type="button" class="expand js">Show all</button>' if long else ""
+    return '<div class="clip%s">%s</div>%s%s' % (" long" if long else "", inner, note, button)
+
+
+def render_text(text, truncated):
+    long = text.count("\n") >= 12 or len(text) > 700
+    return clip('<pre class="text">%s</pre>' % esc(text), long, TRUNC_NOTE if truncated else "")
+
+
+def render_table(text, ext, truncated, note=""):
+    """CSV/TSV as a small table, or None if it doesn't parse as one."""
+    if ext == ".tsv":
+        delim = "\t"
+    else:
+        try:
+            delim = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|").delimiter
+        except csv.Error:
+            delim = ","
+    try:
+        rows = list(itertools.islice(csv.reader(io.StringIO(text), delimiter=delim), TABLE_ROWS + 1))
+    except csv.Error:
+        return None
+    if not rows or max(len(r) for r in rows) < 2:
+        return None
+    more = len(rows) > TABLE_ROWS or truncated
+    rows = rows[:TABLE_ROWS]
+    out = []
+    for i, row in enumerate(rows):
+        tag = "th" if i == 0 else "td"
+        out.append("<tr>%s</tr>" % "".join(
+            "<%s>%s</%s>" % (tag, esc(cell[:CELL_CHARS]), tag) for cell in row[:TABLE_COLS]))
+    if more:
+        note += '<p class="note-in">Showing the first %d rows. Download for the rest.</p>' % len(rows)
+    return clip('<div class="tablewrap"><table>%s</table></div>' % "".join(out), len(rows) > 8, note)
+
+
+def render_file(store, m):
+    """Inline preview for text-like files and office documents, or None."""
+    ext, path = m["ext"], store.path(m["id"], "blob")
+    if m["size"] <= PREVIEW_FILE_MAX and (ext in TEXT_EXT | TABLE_EXT or m.get("textual")):
+        text, truncated = read_text(path)
+        if ext in TABLE_EXT:
+            table = render_table(text, ext, truncated)
+            if table:
+                return table, "tbl"
+        return render_text(text, truncated), "txt"
+    if ext in DOC_EXT:
+        csv_p, txt_p = store.path(m["id"], "preview.csv"), store.path(m["id"], "preview.txt")
+        if os.path.exists(csv_p):
+            text, truncated = read_text(csv_p)
+            table = render_table(text, ".csv", truncated, '<p class="note-in">First sheet only.</p>')
+            if table:
+                return table, "dcsv"
+        if os.path.exists(txt_p):
+            text, truncated = read_text(txt_p)
+            if not text.strip():
+                return '<div class="ph">No text in this document.</div>', "dempty"
+            return render_text(text, truncated), "dtxt"
+        j = store.job(m["id"], "inspect")
+        state = (j or {}).get("state", "")
+        if state == "failed" or (not j and m["size"] > 50 * MiB):
+            return None, "dfail"
+        return '<div class="ph">%s: reading the document...</div>' % esc(ext.upper().lstrip(".")), "dw" + state
+    if m["size"] > PREVIEW_FILE_MAX and ext in TEXT_EXT | TABLE_EXT:
+        return '<div class="ph">Too large to preview (over %d MB). Download to read it.</div>' % (
+            PREVIEW_FILE_MAX // MiB), "big"
+    return None, "f"
+
+
 def render_media(store, m):
     kind, ext, url = m["kind"], m["ext"], file_url(m)
     if kind == "text":
-        try:
-            with open(store.path(m["id"], "blob"), encoding="utf-8", errors="replace") as f:
-                body = f.read()
-        except OSError:
-            body = ""
-        return '<pre class="text">%s</pre>' % esc(body), "t"
+        text, truncated = read_text(store.path(m["id"], "blob"))
+        return render_text(text, truncated), "t"
     if kind == "image":
         if ext in WEB_IMAGE:
             return '<a href="%s"><img src="%s" alt="%s"></a>' % (esc(url), esc(url), esc(m["name"])), "i"
@@ -451,6 +571,9 @@ def render_media(store, m):
         return ('<video controls playsinline preload="metadata" src="%s"></video>' % esc(url)), "v"
     if kind == "audio":
         return ('<audio controls preload="none" src="%s"></audio>' % esc(url)), "a"
+    preview, version = render_file(store, m)
+    if preview:
+        return preview, version
     label = (ext.lstrip(".") or "file").upper()[:6]
     return '<div class="file"><span class="badge">%s</span> %s</div>' % (esc(label), esc(m["name"])), "f"
 
@@ -458,8 +581,11 @@ def render_media(store, m):
 def render_actions(store, m, now):
     parts = []
     stem = os.path.splitext(m["name"])[0] or "file"
-    if m["kind"] == "text":
+    copyable = m["size"] <= PREVIEW_CHARS and (
+        m["kind"] == "text" or m["ext"] in TEXT_EXT or m.get("textual"))
+    if copyable:
         parts.append('<button type="button" class="copy js">Copy</button>')
+    if m["kind"] == "text":
         parts.append('<a class="btn" href="%s">Download .txt</a>' % esc(file_url(dict(m, name="clipboard.txt"), True)))
     else:
         parts.append('<a class="btn" href="%s">Download</a>' % esc(file_url(m, True)))

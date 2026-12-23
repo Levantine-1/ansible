@@ -36,8 +36,8 @@ button:hover, .btn:hover, .pick:hover { background: #eee; }
 .pick input { display: none; }
 .refresh { float: right; }
 .js-on .refresh { display: none; }
-.copy { display: none; }
-.js-on .copy { display: inline-block; }
+.js { display: none; }
+.js-on .js { display: inline-block; }
 
 .progress { position: relative; height: 26px; background: #e3e3e0; border-radius: 6px; margin-top: 8px; overflow: hidden; }
 .bar-fill { height: 100%; width: 0; background: #7aa7d6; }
@@ -54,8 +54,27 @@ button:hover, .btn:hover, .pick:hover { background: #eee; }
 .media audio { display: block; width: 100%; padding: 10px; }
 .text {
   margin: 0; padding: 12px; white-space: pre-wrap; word-wrap: break-word;
-  font: 15px/1.4 Consolas, Menlo, monospace; max-height: 50vh; overflow: auto;
+  font: 15px/1.4 Consolas, Menlo, monospace;
 }
+/* Long text and tables: a phone-height box. With JavaScript it's clipped with
+   a "Show all" button; without, it scrolls. */
+.clip { max-height: 50vh; overflow: auto; }
+.js-on .clip { max-height: none; overflow: visible; }
+.js-on .clip.long { max-height: 16em; overflow: hidden; position: relative; }
+.js-on .clip.long:after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3em;
+  background: linear-gradient(rgba(251, 251, 250, 0), #fbfbfa);
+}
+.js-on .clip.long.open { max-height: none; }
+.js-on .clip.long.open:after { display: none; }
+.expand { margin: 4px 10px 8px; }
+.note-in { margin: 6px 12px; font-size: 13px; color: #777; }
+.tablewrap { overflow-x: auto; }
+.tablewrap table { border-collapse: collapse; font-size: 14px; margin: 8px; }
+.tablewrap th, .tablewrap td {
+  border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; max-width: 22em;
+}
+.tablewrap th { background: #f0f0ee; }
 .ph, .file { padding: 22px 12px; color: #555; }
 .badge { display: inline-block; background: #555; color: #fff; border-radius: 4px; padding: 2px 6px; font-size: 13px; margin-right: 6px; }
 .bar { border-top: 1px solid #eee; padding: 6px 10px; }
@@ -80,6 +99,9 @@ button:hover, .btn:hover, .pick:hover { background: #eee; }
   body { background: #161615; color: #e8e8e4; }
   header, .add, .item { background: #222220; border-color: #3a3a37; }
   .media { background: #1b1b1a; }
+  .js-on .clip.long:after { background: linear-gradient(rgba(27, 27, 26, 0), #1b1b1a); }
+  .tablewrap th, .tablewrap td { border-color: #3a3a37; }
+  .tablewrap th { background: #2b2b29; }
   textarea { background: #1b1b1a; color: #e8e8e4; border-color: #444; }
   button, .btn, .pick { background: #2b2b29; color: #e8e8e4; border-color: #4a4a46; }
   button:hover, .btn:hover, .pick:hover { background: #353532; }

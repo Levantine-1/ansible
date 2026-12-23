@@ -466,3 +466,148 @@ def test_converter_video_to_mp4(tmp_path):
     v = [s for s in streams if s["codec_type"] == "video"][0]
     assert v["codec_name"] == "h264" and v["height"] == 1080 and v["pix_fmt"] == "yuv420p"
     assert [s for s in streams if s["codec_type"] == "audio"][0]["codec_name"] == "aac"
+
+
+# --- text, table and document previews -----------------------------------------------------
+
+def _item_html(c_json, item_id):
+    import re
+    html = "".join(c_json["items"])
+    return re.search(r'<li[^>]*id="i-%s".*?</li>' % item_id, html, re.S).group(0)
+
+
+def test_text_file_previews(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            short = (await (await put(c, "notes.txt", b"hello\nworld")).json())["id"]
+            long_text = "\n".join("line %d" % i for i in range(200)).encode()
+            long_id = (await (await put(c, "app.log", long_text)).json())["id"]
+            big = (await (await put(c, "huge.txt", b"x" * (clipboard.PREVIEW_FILE_MAX + 1))).json())["id"]
+            mid = (await (await put(c, "mid.json", b"[" + b"1," * 40000 + b"1]")).json())["id"]
+            sniffed = (await (await put(c, "README", b"plain text without an extension")).json())["id"]
+            binary = (await (await put(c, "blob.bin", b"\x00\x01\x02binary")).json())["id"]
+            html_file = (await (await put(c, "page.html", b"<script>alert(1)</script><b>x</b>")).json())["id"]
+            data = await (await c.get("/api/items")).json()
+
+            li = _item_html(data, short)
+            assert '<pre class="text">hello\nworld</pre>' in li
+            assert "Show all" not in li and 'class="copy js"' in li
+
+            li = _item_html(data, long_id)
+            assert 'class="clip long"' in li and "Show all" in li and "line 199" in li
+
+            li = _item_html(data, big)
+            assert "Too large to preview" in li and "<pre" not in li and 'class="copy' not in li
+
+            li = _item_html(data, mid)  # 80 KB: previewed, but only the first 64 KB
+            assert "Showing the first 64 KB" in li and 'class="copy' not in li
+
+            assert "plain text without an extension" in _item_html(data, sniffed)
+            li = _item_html(data, binary)
+            assert "<pre" not in li and 'class="badge"' in li
+
+            li = _item_html(data, html_file)  # shown as text, never rendered
+            assert "&lt;script&gt;alert(1)&lt;/script&gt;" in li and "<script>" not in li
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_csv_and_tsv_tables(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            csv_id = (await (await put(c, "people.csv", b'name,age\n"Smith, J",42\n<b>x</b>,7\n')).json())["id"]
+            semi = (await (await put(c, "eu.csv", b"a;b;c\n1;2;3\n")).json())["id"]
+            tsv = (await (await put(c, "t.tsv", b"x\ty\n1\t2\n")).json())["id"]
+            rows = b"n,v\n" + b"".join(b"%d,%d\n" % (i, i) for i in range(500))
+            many = (await (await put(c, "many.csv", rows)).json())["id"]
+            one_col = (await (await put(c, "list.csv", b"apples\npears\n")).json())["id"]
+            data = await (await c.get("/api/items")).json()
+
+            li = _item_html(data, csv_id)
+            assert "<th>name</th><th>age</th>" in li and "<td>Smith, J</td>" in li
+            assert "&lt;b&gt;x&lt;/b&gt;" in li
+            assert "<td>1</td><td>2</td><td>3</td>" in _item_html(data, semi)
+            assert "<td>1</td><td>2</td>" in _item_html(data, tsv)
+            li = _item_html(data, many)
+            assert "Showing the first 200 rows" in li and li.count("<tr>") == 200
+            assert "Show all" in li
+            # A single column isn't a table: shown as text instead.
+            li = _item_html(data, one_col)
+            assert "<table" not in li and "apples" in li
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_documents_queue_preview_and_render(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            doc = (await (await put(c, "letter.docx", b"PK fake")).json())["id"]
+            sheet = (await (await put(c, "budget.xlsx", b"PK fake")).json())["id"]
+            jobs = os.listdir(os.path.join(str(tmp_path), "jobs"))
+            assert doc + ".inspect" in jobs and sheet + ".inspect" in jobs
+            data = await (await c.get("/api/items")).json()
+            assert "reading the document" in _item_html(data, doc)
+            # The converter (simulated) writes the previews.
+            d = lambda i, n: os.path.join(str(tmp_path), "items", i, n)
+            open(d(doc, "preview.txt"), "w", encoding="utf-8", newline="").write("Dear <you>,\nthanks.")
+            open(d(sheet, "preview.csv"), "w", encoding="utf-8", newline="").write("item,cost\nrent,1000\n")
+            for i in (doc, sheet):
+                json.dump({"state": "done"}, open(d(i, "job-inspect.json"), "w"))
+            data = await (await c.get("/api/items")).json()
+            assert "Dear &lt;you&gt;,\nthanks." in _item_html(data, doc)
+            li = _item_html(data, sheet)
+            assert "<td>rent</td><td>1000</td>" in li and "First sheet only" in li
+        finally:
+            await c.close()
+    run(go())
+
+
+def _zip(path, members):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+
+
+def test_converter_docx_odt_xlsx(tmp_path):
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    docx = ('<w:document %s><w:body><w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:tab/><w:t>world</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>Second &amp; last</w:t></w:r></w:p></w:body></w:document>' % W)
+    p, state, work = _convert(tmp_path, lambda path: _zip(path, {"word/document.xml": docx}), ".docx", "file", "inspect")
+    assert p.returncode == 0, p.stderr
+    assert (work / "preview.txt").read_text(encoding="utf-8") == "Hello\tworld\nSecond & last"
+
+    T = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+    odt = ('<office:document-content %s><office:body><office:text><text:h>Title</text:h>'
+           '<text:p>a<text:s text:c="2"/>b<text:span> c</text:span></text:p></office:text></office:body>'
+           '</office:document-content>' % T)
+    shutil.rmtree(str(tmp_path / "work"))
+    p, state, work = _convert(tmp_path, lambda path: _zip(path, {"content.xml": odt}), ".odt", "file", "inspect")
+    assert p.returncode == 0, p.stderr
+    assert (work / "preview.txt").read_text(encoding="utf-8") == "Title\na  b c"
+
+    X = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    shared = '<sst %s><si><t>item</t></si><si><t>cost</t></si><si><t>rent</t></si></sst>' % X
+    sheet = ('<worksheet %s><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+             '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="C2"><v>1000</v></c></row></sheetData></worksheet>' % X)
+    shutil.rmtree(str(tmp_path / "work"))
+    p, state, work = _convert(tmp_path, lambda path: _zip(path, {
+        "xl/sharedStrings.xml": shared, "xl/worksheets/sheet1.xml": sheet,
+        "xl/worksheets/sheet2.xml": "<worksheet %s/>" % X}), ".xlsx", "file", "inspect")
+    assert p.returncode == 0, p.stderr
+    assert (work / "preview.csv").read_text(encoding="utf-8") == "item,cost\nrent,,1000\n"
+
+    shutil.rmtree(str(tmp_path / "work"))
+    p, state, _ = _convert(tmp_path, lambda path: open(path, "wb").write(b"not a zip"), ".docx", "file", "inspect")
+    assert p.returncode == 1 and "Not a valid docx" in state["error"]

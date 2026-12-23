@@ -6,7 +6,8 @@ Run by clipboard-convert-runner.sh on dockerhost1 as a throwaway container
 directory mounted at /work. It parses untrusted uploads (HEIC, TIFF, any
 video), which is why it is sandboxed and never long-lived.
 
-    convert.py inspect   preview.jpg for HEIC/TIFF; probe.json for videos
+    convert.py inspect   preview.jpg for HEIC/TIFF; probe.json for videos;
+                         preview.txt for .docx/.odt, preview.csv for .xlsx
     convert.py jpg       out.jpg   (any image -> JPEG, EXIF-rotated, flattened)
     convert.py mp4       out.mp4   (H.264 + AAC, at most 1080p, faststart)
     convert.py mp3       out.mp3
@@ -15,12 +16,16 @@ State goes to /work/job-<target>.json ({state, progress, error}), which the
 clipboard app shows on the page.
 """
 
+import csv
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import zipfile
+import xml.etree.ElementTree as ET
 
 WORK = os.environ.get("WORK", "/work")
 SRC = os.path.join(WORK, "blob")
@@ -170,12 +175,143 @@ def to_mp3(target):
     os.replace(part, out)
 
 
+# ---- office documents (text preview only) -------------------------------------------
+# .docx/.odt/.xlsx are zip files of XML. Only the text is wanted, so the
+# standard library is enough. Untrusted input: each archive member is
+# size-checked before it's read (zip bombs), and expat refuses entity
+# expansion attacks.
+PREVIEW_TEXT_MAX = 64 * 1024 + 1   # one past the app's limit, so it can say "truncated"
+MEMBER_MAX = 64 * 1024 * 1024
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+X = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+
+
+def zip_xml(z, name):
+    info = z.getinfo(name)
+    if info.file_size > MEMBER_MAX:
+        raise RuntimeError("Document too large to preview")
+    with z.open(info) as f:
+        return ET.parse(f).getroot()
+
+
+def docx_text(z):
+    out = []
+    for p in zip_xml(z, "word/document.xml").iter(W + "p"):
+        line = []
+        for el in p.iter():
+            if el.tag == W + "t" and el.text:
+                line.append(el.text)
+            elif el.tag == W + "tab":
+                line.append("\t")
+            elif el.tag in (W + "br", W + "cr"):
+                line.append("\n")
+        out.append("".join(line))
+        if sum(len(x) for x in out) > PREVIEW_TEXT_MAX:
+            break
+    return "\n".join(out)
+
+
+def odt_text(z):
+    out = []
+
+    def walk(el, buf):
+        if el.text:
+            buf.append(el.text)
+        for child in el:
+            if child.tag == TEXT_NS + "s":
+                buf.append(" " * int(child.get(TEXT_NS + "c", "1")))
+            elif child.tag == TEXT_NS + "tab":
+                buf.append("\t")
+            elif child.tag == TEXT_NS + "line-break":
+                buf.append("\n")
+            else:
+                walk(child, buf)
+            if child.tail:
+                buf.append(child.tail)
+
+    for el in zip_xml(z, "content.xml").iter():
+        if el.tag in (TEXT_NS + "p", TEXT_NS + "h"):
+            buf = []
+            walk(el, buf)
+            out.append("".join(buf))
+            if sum(len(x) for x in out) > PREVIEW_TEXT_MAX:
+                break
+    return "\n".join(out)
+
+
+def col_index(ref):
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def xlsx_rows(z, max_rows=201, max_cols=30):
+    shared = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in zip_xml(z, "xl/sharedStrings.xml").iter(X + "si"):
+            shared.append("".join(t.text or "" for t in si.iter(X + "t")))
+    sheets = sorted((n for n in z.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
+                    key=lambda n: int(re.search(r"(\d+)", n.rsplit("/", 1)[1]).group(1)))
+    if not sheets:
+        return []
+    rows = []
+    for row in zip_xml(z, sheets[0]).iter(X + "row"):
+        cells = {}
+        for c in row.iter(X + "c"):
+            ref, t = c.get("r", ""), c.get("t")
+            idx = col_index(ref) if ref else len(cells)
+            if idx >= max_cols:
+                continue
+            if t == "inlineStr":
+                val = "".join(x.text or "" for x in c.iter(X + "t"))
+            else:
+                v = c.find(X + "v")
+                val = v.text if v is not None and v.text else ""
+                if t == "s" and val.isdigit() and int(val) < len(shared):
+                    val = shared[int(val)]
+                elif t == "b":
+                    val = "TRUE" if val == "1" else "FALSE"
+            cells[idx] = val
+        if cells:
+            rows.append([cells.get(i, "") for i in range(max(cells) + 1)])
+        if len(rows) >= max_rows:
+            break
+    return rows
+
+
+def write_text_file(name, text):
+    tmp = os.path.join(WORK, name + ".part")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text[:PREVIEW_TEXT_MAX])
+    os.replace(tmp, os.path.join(WORK, name))
+
+
+def document_preview(ext):
+    try:
+        z = zipfile.ZipFile(SRC)
+    except zipfile.BadZipFile:
+        raise RuntimeError("Not a valid %s document" % ext.lstrip("."))
+    with z:
+        if ext == ".docx":
+            write_text_file("preview.txt", docx_text(z))
+        elif ext == ".odt":
+            write_text_file("preview.txt", odt_text(z))
+        elif ext == ".xlsx":
+            buf = io.StringIO()
+            csv.writer(buf, lineterminator="\n").writerows(xlsx_rows(z))
+            write_text_file("preview.csv", buf.getvalue())
+
+
 def inspect():
     m = meta()
     if m["kind"] == "video":
         write_probe(probe())
     elif m["kind"] == "image":
         make_preview()
+    elif m.get("ext") in (".docx", ".odt", ".xlsx"):
+        document_preview(m["ext"])
 
 
 def main():
@@ -194,7 +330,8 @@ def main():
         else:
             to_mp3(target)
     except Exception as e:  # report anything to the page, never a stack trace
-        for leftover in ("out.jpg.part", "out.mp4.part.mp4", "out.mp3.part.mp3", "preview.jpg.part"):
+        for leftover in ("out.jpg.part", "out.mp4.part.mp4", "out.mp3.part.mp3", "preview.jpg.part",
+                         "preview.txt.part", "preview.csv.part"):
             try:
                 os.remove(os.path.join(WORK, leftover))
             except OSError:
