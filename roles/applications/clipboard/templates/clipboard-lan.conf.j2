@@ -26,6 +26,10 @@ server {
     ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
 
+    # Lab hosts (192.168.1.x, including dockerhost1's CI runners) reach the
+    # home LAN through OPNsense's NAT and so arrive as its home-side address,
+    # which sits inside the range below. They have no business here.
+    deny  10.69.69.102;
     allow 10.69.69.0/24;
     allow 127.0.0.1;
     deny  all;
