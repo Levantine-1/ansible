@@ -85,7 +85,10 @@
       docker_container:
         name: "{{ item }}"
         state: started
-        env: "{{ supported_containers[item].env_vars | default([]) }}"
+        # default({}), not []: env must be a dict, and some entries (clipboard)
+        # deliberately have no env_vars. A list failed the start for them
+        # after the stop had succeeded, leaving them down every night.
+        env: "{{ supported_containers[item].env_vars | default({}) }}"
         restart_policy: unless-stopped
         # Start the container as it is; never reconcile its config. Containers
         # with `vault_secrets` (livecam, thisper) get secrets merged into their
