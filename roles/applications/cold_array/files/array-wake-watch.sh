@@ -113,6 +113,20 @@ array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
         fi
     fi
 
+    # Health while it's awake anyway: a disk that did I/O in the last 5
+    # minutes is certainly spinning, so a SMART read can't wake it. At most
+    # every 6 hours per disk (the nightly window reads it too).
+    if [ ! -e "$STATE/asleep.$name" ] && [ $(( now - last_io )) -lt 300 ]; then
+        last_smart=$(sed -n 's/^array_smart_last_read_timestamp{[^}]*} //p' "$STATE/smart.$name.prom" 2>/dev/null)
+        if [ $(( now - ${last_smart:-0} )) -ge 21600 ]; then
+            if ! reason=$(smart_check "$name" "$serial"); then
+                /usr/local/sbin/array-quarantine "$reason"
+                exit 0
+            fi
+            log "SMART read for $name ($serial) while awake: ok"
+        fi
+    fi
+
     state=1; [ -e "$STATE/asleep.$name" ] && state=0
     metrics="$metrics
 array_disk_active{disk=\"$name\",serial=\"$serial\"} $state

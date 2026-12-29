@@ -38,3 +38,43 @@ write_metric_file() {   # name, content: atomic write of one textfile-collector 
     tmp="$TEXTDIR/.$1.$$"
     printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$TEXTDIR/$1"
 }
+
+# SMART health of one array disk. Call ONLY while the disk is known to be
+# spinning: through this USB bridge any SMART read spins a sleeping disk up.
+# Writes the disk's metrics; prints a reason and returns 1 if the disk shows
+# signs of failing (health not PASSED, or growth of reallocated (5),
+# reported-uncorrect (187), pending (197) or offline-uncorrectable (198)
+# against the baseline taken on its first read) -- the caller quarantines.
+smart_check() {   # name serial
+    local name=$1 serial=$2 dev s v base now="" m="" bad=""
+    dev=$(dev_of "$serial")
+    [ -e "$dev" ] || { echo "disk $name ($serial) missing at SMART check"; return 1; }
+    s=$(smartctl -H -A -d sat "$dev" 2>&1)
+    printf '%s' "$s" | grep -q "overall-health self-assessment test result: PASSED" \
+        || bad="disk $name ($serial) SMART health not PASSED: $(printf '%s' "$s" | grep -i 'result' | head -1)"
+    # raw value = 10th column, first number (temperature's raw carries "(Min/Max ...)")
+    for id in 5 187 197 198 194 9 4 193; do
+        v=$(printf '%s\n' "$s" | awk -v id="$id" '$1==id {print $10+0}')
+        v=${v:-0}
+        m="${m}array_smart_attribute{disk=\"$name\",id=\"$id\"} $v
+"
+        case "$id" in 5|187|197|198)
+            now="$now $id=$v"
+            base=$(sed -n "s/.* $id=\([0-9]*\).*/\1/p" "$STATE/smart.base.$name" 2>/dev/null)
+            if [ -n "$base" ] && [ "$v" -gt "$base" ] && [ -z "$bad" ]; then
+                bad="disk $name ($serial) SMART attribute $id grew from $base to $v"
+            fi ;;
+        194) m="${m}array_smart_temp_celsius{disk=\"$name\"} $v
+" ;;
+        esac
+    done
+    [ -e "$STATE/smart.base.$name" ] || echo " $now " > "$STATE/smart.base.$name"
+    m="${m}array_smart_last_read_timestamp{disk=\"$name\"} $(date +%s)
+array_smart_healthy{disk=\"$name\"} $([ -z "$bad" ] && echo 1 || echo 0)"
+    printf '%s\n' "$m" > "$STATE/smart.$name.prom"
+    write_metric_file cold_array_smart.prom "# HELP array_smart_attribute Raw SMART values (5 realloc, 187 uncorrect, 197 pending, 198 offline-unc, 194 temp, 9 hours, 4 start/stop, 193 load cycles)
+# TYPE array_smart_attribute gauge
+$(cat "$STATE"/smart.*.prom 2>/dev/null)"
+    [ -z "$bad" ] || { echo "$bad"; return 1; }
+    return 0
+}

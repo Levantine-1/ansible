@@ -27,8 +27,7 @@ finish() {   # write the result metrics; $1 = 1 ok, 0 failed
 # TYPE array_last_sync_timestamp gauge
 array_last_sync_timestamp $(cat "$STATE/last_sync_ok" 2>/dev/null || echo 0)
 array_last_nightly_ok $1
-array_last_nightly_timestamp $(date +%s)
-$(cat "$STATE/smart.prom" 2>/dev/null)"
+array_last_nightly_timestamp $(date +%s)"
 }
 quarantine() { /usr/local/sbin/array-quarantine "$1"; finish 0; exit 1; }
 
@@ -69,32 +68,13 @@ if [ "$rc" = 0 ] && [ $(( 10#$(date +%j) % 3 )) = 0 ]; then
     fi
 fi
 
-# 5. SMART, while the disks are awake anyway. A failed health check, or any
-#    growth of the counters that precede a failure, quarantines the array.
-smart_metrics="# HELP array_smart_attribute Raw SMART counters read in the nightly window
-# TYPE array_smart_attribute gauge"
+# 5. SMART, while the disks are awake anyway (smart_check in the config).
+#    A failed health check, or any growth of the counters that precede a
+#    failure, quarantines the array.
 for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
-    dev=$(dev_of "$serial")
-    [ -e "$dev" ] || quarantine "disk $name ($serial) missing at SMART check"
-    s=$(smartctl -H -A -d sat "$dev" 2>&1)
-    printf '%s' "$s" | grep -q "overall-health self-assessment test result: PASSED" \
-        || quarantine "disk $name ($serial) SMART health not PASSED: $(printf '%s' "$s" | grep -i 'result' | head -1)"
-    now=""
-    for id in 5 187 197 198; do   # reallocated, reported-uncorrect, pending, offline-uncorrectable
-        v=$(printf '%s\n' "$s" | awk -v id="$id" '$1==id {print $NF+0}')
-        v=${v:-0}
-        now="$now $id=$v"
-        smart_metrics="$smart_metrics
-array_smart_attribute{disk=\"$name\",id=\"$id\"} $v"
-        base=$(sed -n "s/.* $id=\([0-9]*\).*/\1/p" "$STATE/smart.base.$name" 2>/dev/null)
-        if [ -n "$base" ] && [ "$v" -gt "$base" ]; then
-            quarantine "disk $name ($serial) SMART attribute $id grew from $base to $v"
-        fi
-    done
-    [ -e "$STATE/smart.base.$name" ] || echo " $now " > "$STATE/smart.base.$name"
+    reason=$(smart_check "$name" "$serial") || quarantine "$reason"
 done
-printf '%s\n' "$smart_metrics" > "$STATE/smart.prom"
 
 # 6. Done: parity off, every disk to sleep now rather than in 15 minutes.
 umount "$pmnt"

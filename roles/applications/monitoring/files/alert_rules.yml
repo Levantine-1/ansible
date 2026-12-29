@@ -628,6 +628,27 @@ groups:
             Without it the array's disks are never spun down and wake-ups go
             uncounted. Check cold-array-wake-watch.timer on the 3800XT.
 
+      - alert: ArrayDiskHot
+        expr: array_smart_temp_celsius > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array disk {{ $labels.disk }} at {{ $value }} C"
+          description: >-
+            Read while the disk was awake. The enclosure's fan or airflow may be
+            blocked; these SMR drives are rated to 60 C but heat shortens their life.
+
+      - alert: ArraySmartStale
+        expr: (time() - array_smart_last_read_timestamp > 36 * 3600) and on() array_quarantined == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "No SMART read of cold array disk {{ $labels.disk }} for 36+ hours"
+          description: >-
+            SMART is read in the nightly window and whenever the disk is awake
+            anyway. Check cold-array-nightly and the wake watcher on the 3800XT.
+
       - alert: ImmichArchiveStale
         expr: (time() - immich_archive_last_success_timestamp > 6 * 3600) or immich_archive_backlog_bytes > 1e9
         labels:
