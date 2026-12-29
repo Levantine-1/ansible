@@ -87,8 +87,13 @@ if [ -e "$STATE/needs-fsck" ]; then
     rm -f "$STATE/needs-fsck"
 fi
 
-# 4. Mount and export. array-mount quarantines on a missing/unmountable disk.
-/usr/local/sbin/array-mount start >/dev/null || true
+# 4. Mount and export, through cold-array-mount.service and never by calling
+#    array-mount here: the mergerfs daemon must live in that long-running
+#    unit's cgroup. Started from a short-lived unit (the window timer, the
+#    wake API's systemd-run), it was killed the moment that unit finished and
+#    the pool died under the clients (found 2026-12-29 on the first wake).
+#    array-mount quarantines on a missing/unmountable disk.
+systemctl restart cold-array-mount.service || true
 [ -e "$FLAG" ] && { rm -f "$RUNDIR/transition"; exit 1; }
 mountpoint -q "$POOL" || fail "pool did not mount"
 
