@@ -22,13 +22,22 @@ Settings for all the pieces live in `roles/applications/cold_array/vars/cold_arr
 - **Redundancy:** SnapRAID 4+1. Any one disk can be rebuilt from the others, as of the last nightly sync.
 - **Why not ZFS or RAID:** with ZFS every read wakes every disk. Rebuilding RAIDZ on SMR drives takes days and often fails. SnapRAID wakes only the disk that holds a file.
 
+Clients mount these with **systemd automounts** (`TimeoutIdleSec=0`), so a client that boots before the 3800XT's exports simply mounts on first access.
+
+**Immich's tiers:**
+- **hot:** two SSD branches, where every upload lands;
+- **warm:** `/mnt/warm`, the WD Black 1 TB HDD in the 3800XT (Proxmox storage `WD1TB`, the VM's `scsi3`);
+- **cold:** this array.
+
+`immich-tier-mover` (04:00 Pacific) moves the oldest originals hot → warm, and warm → cold, whenever a tier passes 80% full (down to 70%). Originals leave flash only once they're in S3.
+
 The mounts are deliberately **not in `/etc/fstab`**. `cold-array-mount.service` mounts and exports them, and it skips itself while the array is quarantined.
 
 NFS areas (from 192.168.1.253, the 3800XT's lab bridge). Each area has one owner on the array; every client write is squashed to it:
 
 | Area | Client | Used for |
 |---|---|---|
-| `immich/` | immich VM (rw), at `/mnt/photos-cold` | Immich's cold originals |
+| `immich/` | immich VM (rw), at `/mnt/photos-cold` | Immich's cold originals (the tier after warm) |
 | `frigate-exports/` | frigate VM (rw), dockerhost1 (ro) | nightly copy of Frigate's exports |
 | `files/` | dockerhost1 (rw) | the file browser at https://files.levantine.io |
 
@@ -45,8 +54,14 @@ The drives spin up at most once a day for the nightly window, plus whenever some
   - `maintenance`: within 30 minutes of a `cold_array/install.yml` run, which reads the disks on purpose. Not alerted on.
   - `unexplained`: the **ArrayWokeUnexplained** alert fires. The journal line `WAKE <disk> ... cause=unexplained` (tag `cold-array`) lists the top I/O processes and open files.
 - **Metrics:** `array_disk_active`, `array_spinups_total{cause}`, `array_disk_idle_seconds`. **ArraySpinupsHigh** fires at more than 6 a day.
+- **Health (SMART) is read only while a disk is already spinning:**
+  - in the nightly window;
+  - whenever the wake watcher sees a disk do I/O in the last 5 minutes, at most every 6 hours per disk.
+
+  The shared check is `smart_check` in `/etc/cold-array/config`. It covers health, reallocated/pending/uncorrectable growth (which quarantines the array), temperature, hours, start/stops and load cycles. Metrics: `array_smart_*`; alerts: **ArrayDiskHot** (> 50 °C), **ArraySmartStale** (36 h).
+- **disk1 (Z840S4C8) refuses the SMART data read** through the bridge ("aborted command") while the other four answer. Its health is therefore **unknown** (`array_smart_readable 0`, **ArraySmartUnreadable**); kernel I/O errors still quarantine it. **Next step:** swap disk1 into another bay. If the problem follows the drive, its SMART is failing; if it stays with the bay, it's the enclosure.
 - **Kept away from the disks:**
-  - **smartctl_exporter:** excluded (`array-smart-exporter` wrapper). SMART is read in the nightly window instead.
+  - **smartctl_exporter:** excluded (`array-smart-exporter` wrapper). SMART is read by `smart_check` instead.
   - **LVM:** `global_filter` rejects them, so `pvestatd` never probes them.
   - **Proxmox storage:** they aren't one.
   - **hd-idle:** off.
@@ -84,12 +99,21 @@ The drives spin up at most once a day for the nightly window, plus whenever some
 2. Download once restored. Internet egress is about $0.09/GB.
 3. Restore the `db/immich-db-backup-*.sql.gz` dump into Immich's Postgres, and put `originals/upload/...` and `originals/library/...` back under `/mnt/photos`.
 
-**One-time owner step (pending):** the bucket's versioning and lifecycle rule couldn't be set by `terraform_admin`. The bucket protection policy (correctly) denies those changes to every key except the owner's SSO admin role. Run this once, signed in with SSO:
+**One-time owner step (pending): versioning and lifecycle on the bucket.** `terraform_admin` can't set them: the bucket's protection policy denies those changes to every key except your SSO admin role, as designed.
+1. Sign in to the AWS console through SSO (account 975050308029).
+2. Open **CloudShell**: the `>_` icon in the top bar. It's free and already signed in as your SSO role.
+3. Paste:
 
-    aws sso login --profile <sso-profile>
-    cd terraform && AWS_PROFILE=<sso-profile> terraform apply \
-      -target=module.s3_resources.module.s3_buckets.aws_s3_bucket_versioning.s3_bucket_immich_archive_versioning \
-      -target=module.s3_resources.module.s3_buckets.aws_s3_bucket_lifecycle_configuration.s3_bucket_immich_archive_lifecycle
+       aws s3api put-bucket-versioning --region us-west-2 --bucket prod-levantine-immich-archive --versioning-configuration Status=Enabled
+       aws s3api put-bucket-lifecycle-configuration --region us-west-2 --bucket prod-levantine-immich-archive --lifecycle-configuration '{"Rules":[{"ID":"abort-incomplete-uploads","Status":"Enabled","Filter":{},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}'
+
+Then on `service`, import both into Terraform. This needs only read access, which `terraform_admin` has:
+
+    cd ~/terraform
+    sudo env HOME=/root terraform import -var-file=vars/production.tfvars -var-file=<vault token tfvars> \
+      module.s3_resources.module.s3_buckets.aws_s3_bucket_versioning.s3_bucket_immich_archive_versioning prod-levantine-immich-archive
+    sudo env HOME=/root terraform import ... \
+      module.s3_resources.module.s3_buckets.aws_s3_bucket_lifecycle_configuration.s3_bucket_immich_archive_lifecycle prod-levantine-immich-archive
 
 ## When a disk fails: quarantine
 

@@ -408,6 +408,14 @@ Vault:
     their host booted.
   - **Hypervisors:** sends Wake-on-LAN to a hypervisor that doesn't answer.
   - **DataGateway:** kicks it, then proxysql if that wasn't enough.
+  - **Public DNS** (`dns` phase, since 2026-12-29). After the 2026-12-28 power cycle, OPNsense's Unbound came up before its WAN link: it answered the internal overrides but resolved nothing on the internet, which broke image pulls, CI and the edge tunnel. The internal-name precondition couldn't see that.
+    - When `registry-1.docker.io` doesn't resolve but `https://1.1.1.1` answers, it restarts Unbound **once** through the OPNsense API. The key comes from Vault (`kv/opnsense/api`) via service's AppRole.
+    - No internet at all (ISP or home router) is waited out, not "fixed".
+  - **Kubernetes** (`kube` phase, since 2026-12-29). The same power cycle left kube-c-00's flannel pod in "Completed", so new pods got no network and DataGateway hung in ContainerCreating.
+    - It recreates the flannel pods once, then CoreDNS's, and DataGateway waits for this.
+  - **Cold array** (`cold_array` phase, report only). It checks that the 3800XT's array is mounted and its three clients are attached.
+    - A client that lost its mounts gets one `systemctl restart remote-fs.target`.
+    - A **quarantined** array is never touched; it waits for a person by design (docs/cold-array.md).
   - **Alerts:** silences them for at most 45 minutes, and lifts that as soon
     as everything not waiting on Vault is healthy.
 
@@ -418,8 +426,22 @@ blocks):
 
 The manual steps below are the **fallback** if `fleet-recovery` itself is
 broken, and the reference for what it does. `sudo fleet-recover --only
-<phase>` runs one phase by hand: `galera`, `datagateway`, `hypervisors`,
-`nginx` or `vault`.
+<phase>` runs one phase by hand: `preconditions`, `dns`, `hypervisors`,
+`nginx`, `galera`, `kube`, `datagateway`, `cold_array` or `vault`.
+
+**Also set up for a power loss (2026-12-29):**
+- **FX8200's e1000e NIC hang:** `e1000e-offload-off.service` (from `roles/os_configs/hypervisor_nic_offload.yml`) turns TSO/GSO off at every boot. Before this, the fix was lost on each reboot.
+- **The cold array (3800XT, USB enclosure):**
+  - It needs the enclosure powered on.
+  - `cold-array-mount.service` mounts and exports it at boot. The clients use systemd automounts, so their boot order doesn't matter.
+  - A quarantine (`/etc/cold-array/QUARANTINED`) deliberately survives reboots: the disks stay off and nothing remounts them.
+- **Immich's warm tier** is a disk on the 3800XT's WD Black 1 TB (Proxmox storage `WD1TB`). If that disk is missing, Immich still serves flash and cold.
+- **Shutting down for maintenance:**
+  1. Stop the Galera nodes one at a time (pxdbc3, pxdbc2, then pxdbc1), so pxdbc1 restarts with `safe_to_bootstrap: 1`.
+  2. Shut down the 3800XT **first**. It hosts `service`, and fleet-recovery would otherwise Wake-on-LAN FX8200 back up.
+  3. Then shut down FX8200.
+
+  Proxmox stops each host's VMs one at a time in reverse boot order, which takes 3–6 minutes per host.
 
 **One thing software can't do:** start a hypervisor that stays off. Both
 hosts' BIOS should have **"Restore on AC power loss = Power On"**; 3800XT
