@@ -80,3 +80,59 @@
           - "/var/lib/registry-mirror-cache:/var/lib/registry"
         env:
           REGISTRY_PROXY_REMOTEURL: "https://registry-1.docker.io"
+
+    # The cache never shrank by itself: 5.5 GB of old image layers by 2026-12,
+    # on service's 50 GB root disk. Everything in it is re-downloaded on
+    # demand, so once it passes 4 GB it is simply emptied. Docker falls back
+    # to Docker Hub while the mirror is briefly down.
+    - name: Deploy the registry cache cleanup
+      copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - dest: /usr/local/bin/registry-mirror-prune
+          mode: "0755"
+          content: |
+            #!/bin/bash
+            # Managed by ansible (roles/applications/apt_cache_mirror).
+            set -euo pipefail
+            cache=/var/lib/registry-mirror-cache
+            used=$(du -sm "$cache" | cut -f1)
+            if [ "$used" -lt 4096 ]; then echo "cache is ${used} MB, nothing to do"; exit 0; fi
+            docker stop registry-mirror >/dev/null
+            trap 'docker start registry-mirror >/dev/null' EXIT
+            rm -rf "$cache/docker/registry" "$cache/scheduler-state.json"
+            echo "emptied the registry cache (was ${used} MB)"
+        - dest: /etc/systemd/system/registry-mirror-prune.service
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Empty the Docker Hub mirror cache once it passes 4 GB
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/registry-mirror-prune
+        - dest: /etc/systemd/system/registry-mirror-prune.timer
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Weekly check of the Docker Hub mirror cache
+
+            [Timer]
+            OnCalendar=Sun 05:30
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Enable the registry cache cleanup
+      systemd:
+        name: registry-mirror-prune.timer
+        enabled: yes
+        state: started
+        daemon_reload: yes

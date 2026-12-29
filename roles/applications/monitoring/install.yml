@@ -254,6 +254,14 @@
         state: restarted
       when: zammad_relay_script.changed or zammad_relay_env.changed or zammad_relay_unit.changed
 
+    - name: Deploy homelab-silence (silence alerts for planned work)
+      copy:
+        src: files/homelab-silence
+        dest: /usr/local/bin/homelab-silence
+        owner: root
+        group: root
+        mode: "0755"
+
     # egress-tracker (2026-12-29): month-to-date AWS egress from the bastion's
     # ens5 counter (Prometheus keeps 15 days, so the month is accumulated
     # here) and the house's internet counters from the DD-WRT router, both as

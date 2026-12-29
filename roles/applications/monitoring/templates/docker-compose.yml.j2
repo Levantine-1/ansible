@@ -12,6 +12,9 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
+      # Whichever comes first. 15 days was 6.5 GB in 2026-12 and growing with
+      # every new exporter, which tripped TimelapseDiskFilling on service.
+      - --storage.tsdb.retention.size=8GB
       - --web.listen-address=:9090
       - --web.route-prefix=/prometheus/
       - --web.external-url=http://service.internal.levantine.io/prometheus/

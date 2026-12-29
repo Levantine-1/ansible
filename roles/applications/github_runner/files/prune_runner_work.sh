@@ -52,6 +52,34 @@ for tf_cache in /opt/actions-runner/*/_work/*/*/terraform/.terraform; do
   fi
 done
 
+# 3. bin.<version> / externals.<version> left behind by each self-update: the
+#    runner installs the new pair and repoints the bin/externals symlinks but
+#    never deletes the old one (~1.3GB per runner; DiskSpaceLow tickets 16136
+#    and 16140). Only versions that neither symlink points to and that no
+#    running process was started from are removed. A runner directory whose
+#    symlinks can't be read is skipped entirely.
+for runner in /opt/actions-runner/*/; do
+  runner=${runner%/}
+  for kind in bin externals; do
+    [ -L "$runner/$kind" ] || continue
+    live=$(readlink -f "$runner/$kind") || continue
+    [ -d "$live" ] || continue
+    for old in "$runner/$kind".[0-9]*; do
+      [ -d "$old" ] && [ ! -L "$old" ] || continue
+      [ "$(readlink -f "$old")" = "$live" ] && continue
+      find "$old" -maxdepth 0 -mmin +120 | grep -q . || continue
+      if find /proc -maxdepth 2 -name exe -lname "$old/*" 2>/dev/null | grep -q .; then
+        log "still in use, keeping: $old"
+        continue
+      fi
+      size=$(du -sh "$old" 2>/dev/null | cut -f1)
+      log "removing superseded runner version: $old ($size)"
+      rm -rf "$old"
+      pruned_any=1
+    done
+  done
+done
+
 if [ "$pruned_any" -eq 0 ]; then
   log "nothing to prune"
 fi

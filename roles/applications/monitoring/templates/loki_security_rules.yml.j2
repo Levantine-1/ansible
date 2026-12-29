@@ -80,20 +80,19 @@ groups:
             Bedrock: this is a leaked credential.
 
       - alert: AwsKeyUsedInUnusedRegion
-        # Long-lived keys only ever work in us-west-2. Global services log
-        # in us-east-1 and are excluded. So is security_reader, the CloudTrail
-        # poller itself, which reads every region's history by design (it set
-        # this rule off 17 times over on 2026-12-20), and incident_containment,
-        # whose inventory scans every region. A stolen key of either would
-        # still fire AwsKeyUsedFromUnknownIp. S3's ListBuckets and
-        # GetBucketLocation are global calls AWS logs in us-east-1 (any
-        # `aws s3 ls`); excluded too. Grouped by principal, not region: one
-        # cause, one ticket.
+        # Long-lived keys only ever CHANGE things in us-west-2, so only write
+        # calls count. Read-only calls elsewhere are ours by nature (the
+        # CloudTrail poller and the containment inventory sweep every region;
+        # the aws CLI's s3/freetier calls log in us-east-1) and cost 11
+        # Claude runs in December 2026, none real. Nothing is lost: a read
+        # from an address that isn't ours still fires AwsKeyUsedFromUnknownIp.
+        # Global services log their writes in us-east-1 and are excluded; IAM
+        # writes have AwsIamChangeByUnexpectedPrincipal. No user is exempt.
+        # Grouped by principal, not region: one cause, one ticket.
         expr: |
           sum by (account, principal, source_ip) (
             count_over_time({job="cloudtrail", region!="us-west-2"} | json | user_type="IAMUser" | test!="true"
-              | principal!~"security_reader|incident_containment"
-              | (event_source!="s3.amazonaws.com" or event_name!~"ListBuckets|GetBucketLocation")
+              | read_only="false"
               | event_source!~"(iam|sts|route53|route53domains|cloudfront|ce|budgets|organizations|support|health|signin|access-analyzer)\\.amazonaws\\.com" [20m])
           ) > 0
         labels:
@@ -102,7 +101,7 @@ groups:
           instance: "aws/{{ $labels.account }}"
         annotations:
           summary: >-
-            IAM user {{ $labels.principal }} made {{ $value }} API call(s) outside us-west-2
+            IAM user {{ $labels.principal }} made {{ $value }} write call(s) outside us-west-2
             (account {{ $labels.account }}) from {{ $labels.source_ip }} in the last 20 minutes.
             Nothing of ours runs outside us-west-2. Evidence: Loki
             {job="cloudtrail", region!="us-west-2"} | json | principal="{{ $labels.principal }}"
@@ -163,9 +162,12 @@ groups:
 
       - alert: AwsAccessAnalyzerFinding
         # New active external-access finding: something (bucket, role, key)
-        # is reachable from outside the account.
+        # is reachable from outside the account. Sharing that is meant to be
+        # there (CI roles, SSO, Organizations) is archived by the rules in
+        # terraform/security/main.tf. Grouped by account: one scan, one
+        # ticket, however many findings (the first scan made 12).
         expr: |
-          sum by (account, resource_type, resource) (
+          sum by (account) (
             count_over_time({job="aws_findings"} | json | status="ACTIVE" [20m])
           ) > 0
         labels:
@@ -174,8 +176,9 @@ groups:
           instance: "aws/{{ $labels.account }}"
         annotations:
           summary: >-
-            IAM Access Analyzer: {{ $labels.resource_type }} {{ $labels.resource }} (account
-            {{ $labels.account }}) is accessible from outside the account.
+            IAM Access Analyzer: {{ $value }} new finding(s) in account {{ $labels.account }}:
+            something is accessible from outside the account. Evidence: Loki
+            {job="aws_findings", account="{{ $labels.account }}"} | json | status="ACTIVE"
 {% endraw %}
 
   # ---------------------------------------------------------------- SSH ----
@@ -301,8 +304,8 @@ groups:
 {% raw %}
           summary: >-
             Vault request from unexpected address {{ $labels.ip }} (identity
-            "{{ $labels.who }}"). Only service, dockerhost1's runners and kube-c-00 normally talk
-            to Vault.
+            "{{ $labels.who }}"). The known clients are
+            security_expected_vault_clients in group_vars/all; a new host has to be added there.
 
       - alert: VaultLoginFailures
         expr: |

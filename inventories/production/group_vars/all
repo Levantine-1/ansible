@@ -128,10 +128,12 @@ security_break_glass_fingerprint: "SHA256:b6qZo4dkFwtLq0KfUVdVucJZZbXEpXymg0A8Qv
 #   192.168.1.50  service (Ansible, Vault Agent, the PC via the proxy)
 #   192.168.1.31  dockerhost1 (GitHub Actions runners, JWT auth)
 #   192.168.1.80  kube-c-00 (DataGateway, AppRole)
+#   192.168.1.33  immich (its app secret and the S3 archive key, AppRole)
 #   192.168.1.41  Vault itself
 security_expected_vault_clients:
   - 192.168.1.50
   - 192.168.1.31
+  - 192.168.1.33
   - 192.168.1.80
   - 192.168.1.41
   - 127.0.0.1

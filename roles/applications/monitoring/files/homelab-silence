@@ -1,0 +1,34 @@
+#!/bin/bash
+# Managed by ansible (roles/applications/monitoring).
+#
+# Silence alerts for planned work, so it opens no ticket and starts no triage.
+#
+#   homelab-silence <instance|AlertName> <duration> <reason...>
+#   homelab-silence immich.levantine.io 30m "renaming the vhost"
+#   homelab-silence HighChipTemperature 2h "fan swap"
+#   homelab-silence --list
+#   homelab-silence --end <silence id>
+#
+# An instance matches as a substring (10.69.69.41 covers every port on it).
+# The duration is required and capped at 24h: a forgotten silence hides real
+# failures just as well as planned ones.
+set -euo pipefail
+am() { docker exec alertmanager amtool --alertmanager.url=http://localhost:9093/alertmanager "$@"; }
+usage() { sed -n '4,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+case "${1:-}" in
+  --list) am silence query; exit ;;
+  --end) [ -n "${2:-}" ] || usage; am silence expire "$2"; exit ;;
+esac
+[ $# -ge 3 ] || usage
+target=$1 duration=$2; shift 2
+[[ $duration =~ ^([1-9][0-9]*)(m|h)$ ]] || { echo "duration must look like 30m or 2h" >&2; exit 2; }
+minutes=${BASH_REMATCH[1]}; [ "${BASH_REMATCH[2]}" = h ] && minutes=$((minutes * 60))
+[ "$minutes" -le 1440 ] || { echo "24h at most" >&2; exit 2; }
+if [[ $target =~ ^[A-Z][A-Za-z0-9]+$ ]]; then
+  matcher="alertname=$target"
+else
+  [ ${#target} -ge 5 ] || { echo "instance '$target' is too short: it would match too much" >&2; exit 2; }
+  matcher="instance=~.*$(printf '%s' "$target" | sed 's/[.[\*^$()+?{|]/\\&/g').*"
+fi
+id=$(am silence add --author="${SUDO_USER:-$USER}" --duration="$duration" --comment="$*" "$matcher")
+echo "silenced $matcher for $duration (end early: homelab-silence --end $id)"

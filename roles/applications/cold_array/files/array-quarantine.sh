@@ -30,6 +30,15 @@ if [ -e "$FLAG" ]; then
     exit 0
 fi
 
+# A drill's side effects shouldn't open tickets. Best effort, and short: a
+# real quarantine has no --test and is never silenced.
+if [ -n "$test" ]; then
+    curl -fsS -m 10 -H 'Content-Type: application/json' -o /dev/null \
+        -d "{\"matchers\":[{\"name\":\"alertname\",\"value\":\"Array.*\",\"isRegex\":true}],\"startsAt\":\"$(date -u +%FT%TZ)\",\"endsAt\":\"$(date -u -d '+30 min' +%FT%TZ)\",\"createdBy\":\"array-quarantine\",\"comment\":\"quarantine drill\"}" \
+        "${ALERTMANAGER_URL:-http://10.69.69.50:9093/alertmanager}/api/v2/silences" \
+        || log "could not silence the drill's alerts; expect tickets"
+fi
+
 mkdir -p "$(dirname "$FLAG")"
 printf '%s\n%s\n' "$reason" "$(date -Is)" > "$FLAG"
 esc=$(printf '%s' "$reason" | tr -d '"\\' | cut -c1-200)
