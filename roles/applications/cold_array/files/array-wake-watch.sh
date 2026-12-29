@@ -19,8 +19,10 @@
 #   window       the nightly window (03:55-07:00): expected, once a day
 #   requested    the NFS server moved data meanwhile: an app asked for cold
 #                data (an old Immich original, the file browser) -- fine
-#   unexplained  neither: something on this host touched the disks. Logged
-#                with evidence and alerted on (ArrayWokeUnexplained).
+#   reattached   the disk was re-enumerated (re-plug, re-authorize, reboot):
+#                its I/O counter went back down. Not alerted on.
+#   unexplained  none of the above: something on this host touched the disks.
+#                Logged with evidence and alerted on (ArrayWokeUnexplained).
 set -u
 . /etc/cold-array/config
 mkdir -p "$STATE"
@@ -75,10 +77,15 @@ array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
     echo "$io" > "$STATE/io.$name"; echo "$last_io" > "$STATE/lastio.$name"
 
     if [ -e "$STATE/asleep.$name" ]; then
-        if [ "$io" != "$(cat "$STATE/asleep.$name")" ]; then
-            # I/O since we put it to sleep: it spun up.
+        slept_at=$(cat "$STATE/asleep.$name")
+        if [ "$io" != "$slept_at" ]; then
+            # I/O since we put it to sleep: it spun up. A counter that went
+            # DOWN means the disk was re-enumerated (enclosure re-plugged or
+            # re-authorized, host rebooted): "reattached", not a wake-up to
+            # chase -- the kernel's partition scan is what touched it.
             rm -f "$STATE/asleep.$name"
-            if [ "$in_window" = 1 ]; then cause=window
+            if [ "$io" -lt "$slept_at" ]; then cause=reattached
+            elif [ "$in_window" = 1 ]; then cause=window
             elif [ "$nfs_moved" -gt 0 ]; then cause=requested
             else cause=unexplained
             fi
@@ -106,7 +113,7 @@ array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
     metrics="$metrics
 array_disk_active{disk=\"$name\",serial=\"$serial\"} $state
 array_disk_idle_seconds{disk=\"$name\"} $(( now - last_io ))"
-    for cause in window requested unexplained; do
+    for cause in window requested reattached unexplained; do
         metrics="$metrics
 array_spinups_total{disk=\"$name\",cause=\"$cause\"} $(cat "$STATE/spinups.$name.$cause" 2>/dev/null || echo 0)"
     done

@@ -190,7 +190,10 @@ groups:
             count_over_time({job="journal", unit=~"ssh.*|sshd.*"}
               |~ "Accepted (publickey|password|keyboard-interactive)"
               | regexp `Accepted \S+ for (?P<user>\S+) from (?P<source>\S+) port`
-              | source!~`{{ security_expected_ssh_sources | join('|') | replace('.', '\\.') }}` [10m])
+              | source!~`{{ security_expected_ssh_sources | join('|') | replace('.', '\\.') }}`
+              # The cold array's quarantine reaches its clients as `arraydetach`
+              # from the 3800XT's lab address; that key can run one command only.
+              | user!="arraydetach" or source!="192.168.1.253" [10m])
           ) > 0
         labels:
           severity: critical
