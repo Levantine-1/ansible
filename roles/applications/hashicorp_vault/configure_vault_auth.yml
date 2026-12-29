@@ -8,6 +8,9 @@
 #   automation    /etc/vault-automation.env Ansible + Terraform runs on `service`
 #   semaphore     Semaphore env secrets     Ansible runs inside Semaphore
 #   vault-admin   /etc/vault-admin.env      playbooks that manage Vault itself
+#   immich-archive  /etc/immich-archive-approle.env ON THE IMMICH VM (written
+#                 by roles/applications/immich): reads aws/static-creds/
+#                 immich_archive and nothing else
 # Plus userpass user `admin` (vault-admin policy) for a human login; its
 # password is in 1Password only.
 # Each holder's secret_id is generated only when it has none -- running this
@@ -40,6 +43,9 @@
       - name: vault-admin
         policy: vault-admin
         env_file: /etc/vault-admin.env
+      # No env_file: its credentials live on the immich VM, not here.
+      - name: immich-archive
+        policy: immich-archive
 
   tasks:
     - name: Check which auth methods are already enabled

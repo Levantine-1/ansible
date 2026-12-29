@@ -44,6 +44,10 @@
           # first one; there is no old key to delete.
           - {name: security_reader, username: security_reader}
           - {name: incident_containment, username: incident_containment}
+          # Immich's upload-only Deep Archive writer (2026-12-28), read at
+          # each run by immich-s3-archive on the immich VM through the
+          # immich-archive AppRole (configure_vault_auth.yml).
+          - {name: immich_archive, username: immich_archive}
       - mount: aws-delegate
         description: "AWS account 361127977446 (levantine.io zone, delegation)"
         static_roles: >-
