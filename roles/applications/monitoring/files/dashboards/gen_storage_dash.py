@@ -51,16 +51,18 @@ place(stat("Cold array", "max(array_quarantined)",
            "QUARANTINED means a disk showed signs of failing and the array took itself offline, waiting for you (docs/cold-array.md).",
            steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
            mappings=[{"type": "value", "options": {"0": {"text": "In service"}, "1": {"text": "QUARANTINED"}}}]), 0, 4, 4)
-place(stat("Disks spinning now", "sum(array_disk_active == bool 1)",
-           "Of the 5 array disks. Normally 0 outside the nightly window (04:00-07:00 Pacific) and cold reads.",
+place(stat("Array state", 'max by (state) (array_state_info == 1)',
+           "Parked (the normal resting state): drives stopped and the enclosure off USB -- the only state the ORICO enclosure stays quiet in. Online for the nightly window (03:50 Pacific) and when someone asks for an archived original in Immich (the cold-storage prompt), then parked again after 30 min idle.",
            steps=[{"color": "text", "value": None}]), 4, 4, 4)
+panels[-1]["options"]["textMode"] = "name"
+panels[-1]["targets"][0]["legendFormat"] = "{{state}}"
 place(stat("Hours since last parity sync", "(time() - max(array_last_sync_timestamp)) / 3600",
            "Files written since the last nightly SnapRAID sync aren't parity-protected yet. Alerts past 36 h.",
            unit="h", decimals=1,
            steps=[{"color": "text", "value": None}, {"color": "orange", "value": 30}, {"color": "red", "value": 36}]), 8, 4, 4)
-place(stat("Unexplained wake-ups", 'sum(increase(array_spinups_total{cause="unexplained"}[$__range]))',
-           "Something on the 3800XT touched the array outside the window with no NFS request. Each one is worth finding (journal: cold-array WAKE ... cause=unexplained).",
-           decimals=0, steps=[{"color": "text", "value": None}, {"color": "red", "value": 1}]), 12, 4, 4)
+place(stat("Enclosure resets", 'sum(increase(array_enclosure_resets_total[$__range]))',
+           "Times the enclosure dropped off USB while the array was online (its firmware, a cable, power). The array is parked cleanly and checked at the next wake.",
+           decimals=0, steps=[{"color": "text", "value": None}, {"color": "orange", "value": 1}]), 12, 4, 4)
 place(stat("Disks with unreadable SMART", "count(array_smart_readable == 0) or vector(0)",
            "Health unknown for these: the drive refuses the SMART data read through the enclosure's bridge. Try the drive in another bay.",
            decimals=0, steps=[{"color": "text", "value": None}, {"color": "orange", "value": 1}]), 16, 4, 4)
@@ -70,24 +72,24 @@ place(stat("Photos waiting for S3", "max(immich_archive_backlog_files)",
 y += 4
 
 # ---------------------------------------------------------------- disks
-row("Array disks: sleep and wake-ups")
+row("Array disks: parked and woken")
 place({"type": "state-timeline", "title": "Disk state",
-       "description": "Spinning or asleep, per disk. The wake watcher puts a disk to sleep after 15 min without I/O.",
+       "description": "Spinning (array online) or stopped (parked or quarantined), per disk.",
        "targets": [target("max by (disk) (array_disk_active)", "{{disk}}")],
        "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {
-           "1": {"text": "Spinning", "color": "orange"}, "0": {"text": "Asleep", "color": "blue"},
+           "1": {"text": "Spinning", "color": "orange"}, "0": {"text": "Stopped", "color": "blue"},
            "-1": {"text": "Absent", "color": "red"}}}], "color": {"mode": "thresholds"},
            "thresholds": {"mode": "absolute", "steps": [{"color": "blue", "value": None}]}}, "overrides": []},
        "options": {"showValue": "never", "mergeValues": True, "rowHeight": 0.8,
                    "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom"}}}, 0, 14, 8)
-place({"type": "barchart", "title": "Wake-ups per day by cause",
-       "description": "window = the nightly job; requested = an app asked for cold data; reattached = the enclosure re-enumerated; maintenance = a playbook run; unexplained = needs looking at.",
-       "targets": [target('sum by (cause) (increase(array_spinups_total[1d]))', "{{cause}}", interval="1d")],
+place({"type": "barchart", "title": "Wakes per day by reason",
+       "description": "window = the nightly job; user = someone said Yes to the cold-storage prompt in Immich's web page; app = the Immich phone app asked for an archived original; maintenance = by hand; boot = the host came up with the array mounted. Each wake spins all five drives up once.",
+       "targets": [target('sum by (reason) (increase(array_wakes_total[1d]))', "{{reason}}", interval="1d")],
        "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "custom": {"fillOpacity": 85, "lineWidth": 0}},
                        "overrides": [{"matcher": {"id": "byName", "options": n},
                                       "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": c}}]}
-                                     for n, c in (("window", "blue"), ("requested", "green"), ("reattached", "purple"),
-                                                  ("maintenance", "yellow"), ("unexplained", "red"))]},
+                                     for n, c in (("window", "blue"), ("user", "green"), ("app", "purple"),
+                                                  ("maintenance", "yellow"), ("boot", "orange"))]},
        "options": {"stacking": "normal", "xTickLabelSpacing": 100, "showValue": "never", "barWidth": 0.7,
                    "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom"},
                    "tooltip": {"mode": "multi"}},

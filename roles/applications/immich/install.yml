@@ -334,18 +334,24 @@
         path: "{{ cold_array_client_flag }}"
       register: immich_cold_flag
 
+    - name: Is the cold array parked (its normal resting state)?
+      stat:
+        path: "{{ cold_array_client_parked }}"
+      register: immich_cold_parked
+
     - name: Read the running pool's branches
       command: getfattr -n user.mergerfs.branches --only-values {{ immich_upload_location }}/.mergerfs
       register: live_branches
       changed_when: false
 
     # Set the whole branch list live (no remount), in tier order. The cold
-    # branch is left out while the array is quarantined.
+    # branch is left out while the array is quarantined or parked (the
+    # array host's `array-client attach` puts it back when it wakes).
     - name: Put the running pool's branches in tier order
       vars:
         wanted_branches: >-
           {{ (immich_branches | map(attribute='path') | list + [immich_warm.path]
-              + ([] if immich_cold_flag.stat.exists else [immich_cold_branch]))
+              + ([] if immich_cold_flag.stat.exists or immich_cold_parked.stat.exists else [immich_cold_branch]))
              | map('regex_replace', '$', '=RW') | join(':') }}
       command: setfattr -n user.mergerfs.branches -v "{{ wanted_branches }}" {{ immich_upload_location }}/.mergerfs
       when: live_branches.stdout | trim != wanted_branches

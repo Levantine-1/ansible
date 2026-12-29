@@ -133,7 +133,12 @@ groups:
 
       # See InstanceDown's comment above -- same revert, same reason.
       - alert: ProbeFailed
-        expr: probe_success{job!="blackbox_cameras"} == 0
+        # The file browser lives on the cold array and is stopped while the
+        # array is parked (its normal resting state), so its probe is excused
+        # then.
+        expr: >-
+          probe_success{job!="blackbox_cameras"} == 0
+          unless on(instance) label_replace(max(array_parked) == 1, "instance", "https://files.levantine.io/healthz", "", "")
         for: 5m
         labels:
           severity: critical
@@ -584,28 +589,31 @@ groups:
             removes /etc/cold-array/QUARANTINED and re-runs
             roles/applications/cold_array/install.yml. See docs/cold-array.md.
 
-      - alert: ArrayWokeUnexplained
-        expr: increase(array_spinups_total{cause="unexplained"}[15m]) > 0
+      - alert: ArrayEnclosureReset
+        expr: increase(array_enclosure_resets_total[30m]) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Cold array disk {{ $labels.disk }} woke up for no known reason"
+          summary: "The cold array's enclosure dropped off USB while online"
           description: >-
-            Outside the nightly window and with no NFS request, something on
-            the 3800XT touched the array. The journal line `WAKE {{ $labels.disk }}
-            ... cause=unexplained` (tag cold-array) lists the top I/O processes
-            and open files at the time. Find what did it and stop it -- every
-            spin-up wears these irreplaceable drives.
+            The ORICO enclosure re-enumerated behind our back while the array
+            was in use (its firmware sleep, a cable, power). The wake watcher
+            parked the array cleanly and the filesystems get checked
+            (e2fsck -p) at the next wake. Not a disk failure, so no
+            quarantine. If it repeats, check the USB cable/port and the
+            keep-alive (`journalctl -t cold-array` on the 3800XT).
 
-      - alert: ArraySpinupsHigh
-        expr: sum by (disk) (increase(array_spinups_total[24h])) > 6
+      - alert: ArrayWakesHigh
+        expr: max(array_wakes_today) > 12
         labels:
           severity: warning
         annotations:
-          summary: "Cold array disk {{ $labels.disk }} spun up {{ $value | humanize }} times in 24h"
+          summary: "Cold array woken {{ $value }} times today"
           description: >-
-            The target is about once a day plus the odd cold read. Check the
-            cold-array journal for WAKE lines and their causes.
+            Every wake spins all five drives up. The design is about one a day
+            (the nightly window) plus the odd request for an archived
+            original. Further user/app wakes are refused for the rest of the
+            day; see `journalctl -t cold-array | grep -i wak` on the 3800XT.
 
       - alert: ArraySyncStale
         expr: (time() - array_last_sync_timestamp > 36 * 3600) and on() array_quarantined == 0
@@ -625,8 +633,9 @@ groups:
         annotations:
           summary: "Cold array wake watcher hasn't run for 15+ minutes"
           description: >-
-            Without it the array's disks are never spun down and wake-ups go
-            uncounted. Check cold-array-wake-watch.timer on the 3800XT.
+            Without it an online array is never parked, the enclosure gets no
+            keep-alive (it may reset), and metrics go stale. Check
+            cold-array-wake-watch.timer on the 3800XT.
 
       - alert: ArrayDiskHot
         expr: array_smart_temp_celsius > 50

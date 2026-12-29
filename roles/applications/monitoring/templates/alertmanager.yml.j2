@@ -30,7 +30,7 @@ route:
 # around the one critical ticket that matters, so they're held back.
 inhibit_rules:
   - source_matchers: ['alertname="ArrayQuarantined"']
-    target_matchers: ['alertname=~"ArrayWokeUnexplained|ArraySpinupsHigh|ArraySyncStale|ArrayWatcherStale|ArrayUsbResets|ArrayDiskHot|ArraySmartStale|ArraySmartUnreadable"']
+    target_matchers: ['alertname=~"ArrayEnclosureReset|ArrayWakesHigh|ArraySyncStale|ArrayWatcherStale|ArrayUsbResets|ArrayDiskHot|ArraySmartStale|ArraySmartUnreadable"']
   - source_matchers: ['alertname="ArrayQuarantined"']
     target_matchers: ['alertname="ProbeFailed"', 'instance="https://files.levantine.io/healthz"']
 

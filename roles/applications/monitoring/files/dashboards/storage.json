@@ -103,16 +103,16 @@
   },
   {
    "type": "stat",
-   "title": "Disks spinning now",
-   "description": "Of the 5 array disks. Normally 0 outside the nightly window (04:00-07:00 Pacific) and cold reads.",
+   "title": "Array state",
+   "description": "Parked (the normal resting state): drives stopped and the enclosure off USB -- the only state the ORICO enclosure stays quiet in. Online for the nightly window (03:50 Pacific) and when someone asks for an archived original in Immich (the cold-storage prompt), then parked again after 30 min idle.",
    "targets": [
     {
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(array_disk_active == bool 1)",
-     "legendFormat": "",
+     "expr": "max by (state) (array_state_info == 1)",
+     "legendFormat": "{{state}}",
      "refId": "A",
      "instant": true,
      "range": false
@@ -142,7 +142,7 @@
     },
     "colorMode": "background",
     "graphMode": "none",
-    "textMode": "value",
+    "textMode": "name",
     "justifyMode": "center"
    },
    "gridPos": {
@@ -224,15 +224,15 @@
   },
   {
    "type": "stat",
-   "title": "Unexplained wake-ups",
-   "description": "Something on the 3800XT touched the array outside the window with no NFS request. Each one is worth finding (journal: cold-array WAKE ... cause=unexplained).",
+   "title": "Enclosure resets",
+   "description": "Times the enclosure dropped off USB while the array was online (its firmware, a cable, power). The array is parked cleanly and checked at the next wake.",
    "targets": [
     {
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(increase(array_spinups_total{cause=\"unexplained\"}[$__range]))",
+     "expr": "sum(increase(array_enclosure_resets_total[$__range]))",
      "legendFormat": "",
      "refId": "A",
      "instant": true,
@@ -251,7 +251,7 @@
         "value": null
        },
        {
-        "color": "red",
+        "color": "orange",
         "value": 1
        }
       ]
@@ -407,7 +407,7 @@
   },
   {
    "type": "row",
-   "title": "Array disks: sleep and wake-ups",
+   "title": "Array disks: parked and woken",
    "id": 8,
    "collapsed": false,
    "gridPos": {
@@ -421,7 +421,7 @@
   {
    "type": "state-timeline",
    "title": "Disk state",
-   "description": "Spinning or asleep, per disk. The wake watcher puts a disk to sleep after 15 min without I/O.",
+   "description": "Spinning (array online) or stopped (parked or quarantined), per disk.",
    "targets": [
     {
      "datasource": {
@@ -444,7 +444,7 @@
          "color": "orange"
         },
         "0": {
-         "text": "Asleep",
+         "text": "Stopped",
          "color": "blue"
         },
         "-1": {
@@ -493,16 +493,16 @@
   },
   {
    "type": "barchart",
-   "title": "Wake-ups per day by cause",
-   "description": "window = the nightly job; requested = an app asked for cold data; reattached = the enclosure re-enumerated; maintenance = a playbook run; unexplained = needs looking at.",
+   "title": "Wakes per day by reason",
+   "description": "window = the nightly job; user = someone said Yes to the cold-storage prompt in Immich's web page; app = the Immich phone app asked for an archived original; maintenance = by hand; boot = the host came up with the array mounted. Each wake spins all five drives up once.",
    "targets": [
     {
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (cause) (increase(array_spinups_total[1d]))",
-     "legendFormat": "{{cause}}",
+     "expr": "sum by (reason) (increase(array_wakes_total[1d]))",
+     "legendFormat": "{{reason}}",
      "refId": "A",
      "interval": "1d"
     }
@@ -535,7 +535,7 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "requested"
+       "options": "user"
       },
       "properties": [
        {
@@ -550,7 +550,7 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "reattached"
+       "options": "app"
       },
       "properties": [
        {
@@ -580,14 +580,14 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "unexplained"
+       "options": "boot"
       },
       "properties": [
        {
         "id": "color",
         "value": {
          "mode": "fixed",
-         "fixedColor": "red"
+         "fixedColor": "orange"
         }
        }
       ]

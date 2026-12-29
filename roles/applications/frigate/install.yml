@@ -379,6 +379,7 @@
           set -u
           dst=/mnt/array-frigate
           [ -e {{ cold_array_client_flag }} ] && { echo "cold array quarantined: skipped"; exit 0; }
+          [ -e {{ cold_array_client_parked }} ] && { echo "cold array parked (its window wake didn't happen): skipped"; exit 0; }
           mountpoint -q "$dst" || { echo "$dst not mounted: skipped"; exit 1; }
           rsync -rt --partial-dir=.rsync-partial --exclude='*.part' {{ frigate_media_path }}/exports/ "$dst/" || exit 1
           date +%F > "$dst/.sync-done"

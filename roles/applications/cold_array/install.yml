@@ -47,6 +47,19 @@
           delete that file, then re-run this playbook.
       when: quarantine_flag.stat.exists
 
+    # Parked (the normal resting state): drives stopped, enclosure off USB.
+    # This run then deploys scripts and units only and leaves the drives
+    # alone -- every look at them would spin all five up. To format, or to
+    # check labels, wake it first (`array-wake maintenance` on the 3800XT).
+    - name: Is the array parked?
+      stat:
+        path: "{{ cold_array_parked_flag }}"
+      register: parked_flag
+
+    - name: Remember whether this run may touch the drives
+      set_fact:
+        ca_parked: "{{ parked_flag.stat.exists }}"
+
     # This run will read the disks (labels, mounts): tell the wake watcher, so
     # the wake-ups it causes count as "maintenance" rather than "unexplained".
     - name: State directory
@@ -73,11 +86,13 @@
         done
       register: reauth
       changed_when: "'reauthorized' in reauth.stdout"
+      when: not ca_parked
 
     - name: Wait for all five disks
       wait_for:
         path: "/dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}"
         timeout: 120
+      when: not ca_parked
       loop: "{{ cold_array_disks }}"
       loop_control:
         label: "{{ item.name }} {{ item.serial }}"
@@ -112,6 +127,7 @@
       register: labels
       changed_when: false
       failed_when: false
+      when: not ca_parked
       loop: "{{ cold_array_disks }}"
       loop_control:
         label: "{{ item.name }}"
@@ -119,7 +135,7 @@
     - name: Work out which disks need formatting
       set_fact:
         to_format: "{{ to_format | default([]) + [item.item] }}"
-      when: item.stdout != 'cold-' ~ item.item.name
+      when: not ca_parked and item.stdout != 'cold-' ~ item.item.name
       loop: "{{ labels.results }}"
       loop_control:
         label: "{{ item.item.name }}: {{ item.stdout | default('') or 'no label' }}"
@@ -225,9 +241,16 @@
         src: "files/{{ item }}.sh"
         dest: "/usr/local/sbin/{{ item }}"
         mode: "0755"
-      loop: [array-mount, array-quarantine, array-wake-watch, array-nightly, array-ioerror-watch, array-usb-guard, array-smart-exporter]
+      loop: [array-mount, array-quarantine, array-wake-watch, array-nightly, array-ioerror-watch, array-usb-guard, array-smart-exporter, array-park, array-wake, array-sleep-test]
 
-    - name: udev guard (keeps a quarantined enclosure off the bus across reboots and re-plugs)
+    - name: Install the wake API (Immich's cold-storage prompt asks it to wake the array)
+      copy:
+        src: files/array-wake-api.py
+        dest: /usr/local/sbin/array-wake-api
+        mode: "0755"
+      register: wake_api_script
+
+    - name: udev guard (keeps a quarantined or parked enclosure off the bus across reboots and re-plugs)
       template:
         src: templates/99-cold-array-guard.rules.j2
         dest: /etc/udev/rules.d/99-cold-array-guard.rules
@@ -289,8 +312,9 @@
           content: |
             # Managed by ansible (roles/applications/cold_array). Do not edit.
             [Unit]
-            Description=Mount and export the cold array (skipped while quarantined)
+            Description=Mount and export the cold array (skipped while quarantined or parked)
             ConditionPathExists=!{{ cold_array_flag }}
+            ConditionPathExists=!{{ cold_array_parked_flag }}
             After=local-fs.target nfs-server.service systemd-udev-settle.service
             Wants=nfs-server.service
             [Service]
@@ -339,6 +363,38 @@
             OnUnitActiveSec=2min
             [Install]
             WantedBy=timers.target
+        - name: cold-array-window.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Bring the cold array online for the nightly window
+            ConditionPathExists=!{{ cold_array_flag }}
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/array-wake window
+            TimeoutStartSec=600
+        - name: cold-array-window.timer
+          content: |
+            [Unit]
+            Description=Cold array nightly window: wake before the clients' jobs
+            [Timer]
+            OnCalendar={{ cold_array_window_wake_time }}
+            [Install]
+            WantedBy=timers.target
+        - name: cold-array-wake-api.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Cold array wake API for Immich's cold-storage prompt
+            After=network-online.target
+            Wants=network-online.target
+            [Service]
+            Environment=BIND={{ cold_array_nfs_server }} PORT={{ cold_array_api_port }} "ALLOWED={{ cold_array_api_clients | join(' ') }}"
+            ExecStart=/usr/bin/python3 /usr/local/sbin/array-wake-api
+            Restart=always
+            RestartSec=5
+            [Install]
+            WantedBy=multi-user.target
         - name: cold-array-ioerror-watch.service
           content: |
             # Managed by ansible (roles/applications/cold_array). Do not edit.
@@ -374,32 +430,44 @@
           # TYPE array_quarantined gauge
           array_quarantined 0
 
+    - name: The mount unit runs at boot unless parked or quarantined
+      systemd:
+        name: cold-array-mount.service
+        enabled: yes
+
+    # Online (not parked): make sure it really is mounted and exported.
     - name: Is the pool mounted right now?
       command: findmnt -no FSTYPE --mountpoint {{ cold_array_pool }}
       register: pool_before
       changed_when: false
       failed_when: false
+      when: not ca_parked
 
     # restarted, not started, when the pool isn't there: after a quarantine
     # the unit can still read "active" (RemainAfterExit) with nothing mounted.
     - name: Mount and export the array
       systemd:
         name: cold-array-mount.service
-        enabled: yes
         state: "{{ 'started' if pool_before.stdout | trim == 'fuse.mergerfs' else 'restarted' }}"
+      when: not ca_parked
 
     - name: Fail unless the pool is really mounted
       command: findmnt -no FSTYPE --mountpoint {{ cold_array_pool }}
       register: pool_fs
       changed_when: false
       failed_when: pool_fs.stdout | trim != 'fuse.mergerfs'
+      when: not ca_parked
 
-    - name: Enable the watchers and the nightly window
+    - name: Enable the watchers, the nightly window and the wake API
       systemd:
         name: "{{ item }}"
         enabled: yes
-        state: "{{ 'restarted' if item == 'cold-array-ioerror-watch.service' and units.changed else 'started' }}"
-      loop: [cold-array-wake-watch.timer, cold-array-nightly.timer, cold-array-ioerror-watch.service]
+        state: "{{ 'restarted' if (item == 'cold-array-ioerror-watch.service' and units.changed) or (item == 'cold-array-wake-api.service' and (units.changed or wake_api_script.changed)) else 'started' }}"
+      loop: [cold-array-wake-watch.timer, cold-array-nightly.timer, cold-array-window.timer, cold-array-ioerror-watch.service, cold-array-wake-api.service]
+
+    - name: Record the array's state for the clients' play
+      set_fact:
+        ca_state: "{{ 'parked' if ca_parked else 'online' }}"
 
 
 - name: Cold array clients (mounts and the detach hook)
@@ -425,17 +493,22 @@
         shell: /bin/sh
         create_home: yes
 
-    - name: Detach script
+    - name: Client script (quarantine | park | attach, run by the array host)
       template:
-        src: templates/array-detach.j2
-        dest: /usr/local/sbin/array-detach
+        src: templates/array-client.j2
+        dest: /usr/local/sbin/array-client
         mode: "0755"
+
+    - name: Remove the old detach script (replaced by array-client 2026-12-29)
+      file:
+        path: /usr/local/sbin/array-detach
+        state: absent
 
     - name: Allow arraydetach to run exactly that script as root
       copy:
         dest: /etc/sudoers.d/arraydetach
         mode: "0440"
-        content: "arraydetach ALL=(root) NOPASSWD: /usr/local/sbin/array-detach\n"
+        content: "arraydetach ALL=(root) NOPASSWD: /usr/local/sbin/array-client\n"
         validate: visudo -cf %s
 
     - name: Forced-command key
@@ -443,7 +516,7 @@
         user: arraydetach
         exclusive: yes
         key: >-
-          command="sudo /usr/local/sbin/array-detach",restrict,from="{{ cold_array_nfs_server }}"
+          command="sudo /usr/local/sbin/array-client",restrict,from="{{ cold_array_nfs_server }}"
           {{ detach_pubkey }}
 
     # The host play above refused to run while quarantined, so reaching this
@@ -492,6 +565,7 @@
           [Unit]
           Description=Cold array: {{ item.item.area }}
           ConditionPathExists=!{{ cold_array_client_flag }}
+          ConditionPathExists=!{{ cold_array_client_parked }}
           After=network-online.target
           Wants=network-online.target
           [Mount]
@@ -516,6 +590,7 @@
           [Unit]
           Description=Cold array: {{ item.item.area }} (automount)
           ConditionPathExists=!{{ cold_array_client_flag }}
+          ConditionPathExists=!{{ cold_array_client_parked }}
           [Automount]
           Where={{ item.item.path }}
           TimeoutIdleSec=0
@@ -554,22 +629,11 @@
       loop_control:
         label: "{{ item.0.item.path }}"
 
-    - name: Touch each mount so it's mounted now
-      command: "ls {{ item.path }}"
+    # End in the host's state: attach when it's online (mount, put the cold
+    # branch back into a running pool, restart the file browser), park when
+    # it's parked (detach, with the parked flag so boot doesn't mount).
+    - name: Match the array's state (attach or park)
+      command: "/usr/local/sbin/array-client {{ 'attach' if hostvars[cold_array_host].ca_state | default('parked') == 'online' else 'park' }}"
+      register: client_state
       changed_when: false
-      loop: "{{ c.mounts }}"
-      loop_control:
-        label: "{{ item.path }}"
-
-    # The inverse of array-detach's first step: put the cold branch back into
-    # the running mergerfs pool (no-create), so a restore through this
-    # playbook alone brings Immich's cold tier back too.
-    - name: Read the running pool's branches
-      command: "getfattr -n user.mergerfs.branches --only-values {{ c.mergerfs_remove.pool }}/.mergerfs"
-      register: live_branches
-      changed_when: false
-      when: c.mergerfs_remove is defined
-
-    - name: Put the cold branch back into the running pool
-      command: "setfattr -n user.mergerfs.branches -v '+>{{ c.mergerfs_remove.branch }}=RW' {{ c.mergerfs_remove.pool }}/.mergerfs"
-      when: c.mergerfs_remove is defined and c.mergerfs_remove.branch not in live_branches.stdout
+      failed_when: client_state.rc != 0 or 'ok' not in client_state.stdout

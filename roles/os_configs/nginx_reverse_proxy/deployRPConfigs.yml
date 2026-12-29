@@ -69,6 +69,16 @@
         mode: '0644'
       when: rp_flow is defined and rp_flow == "downstream"
 
+    - name: Deploy the cold-storage prompt script (downstream only)
+      # Served at /__cold/archive.js for edge_routes with `cold_archive:`.
+      copy:
+        src: "downstream/files/cold-archive.js"
+        dest: "/etc/nginx/cold-archive.js"
+        owner: root
+        group: root
+        mode: '0644'
+      when: rp_flow is defined and rp_flow == "downstream"
+
     - name: Configure Theia One Off Reverse Proxy DownStream
       copy:
         src: "downstream/files/theia_reverse_proxy_downstream.conf"

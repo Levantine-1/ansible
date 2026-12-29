@@ -430,12 +430,15 @@ class Recovery:
         return WAIT
 
     CA_HOST_CMD = ("test -e /etc/cold-array/QUARANTINED && echo quarantined; "
+                   "test -e /etc/cold-array/PARKED && echo parked; "
                    "mountpoint -q /mnt/array && echo mounted; true")
 
     def phase_cold_array(self):
         """The cold array on the 3800XT: report only. A quarantine waits for
-        a person by design; the only repair is restarting a client's mount
-        units when the array itself is fine and a client lost its mounts."""
+        a person by design, and "parked" (drives stopped, enclosure off USB)
+        is its normal resting state -- it wakes itself for the nightly window
+        and on request. The only repair is restarting a client's mount units
+        when the array is online and a client lost its mounts."""
         ca = self.cfg.get("cold_array")
         if not ca:
             return OK
@@ -446,6 +449,8 @@ class Recovery:
         if "quarantined" in out:
             self.note("The cold array is QUARANTINED -- waiting for a person by design (docs/cold-array.md). "
                       "Not touching it.")
+            return OK
+        if "parked" in out and "mounted" not in out:
             return OK
         if "mounted" not in out:
             self.note("The cold array isn't mounted on the 3800XT (cold-array-mount.service). "

@@ -20,6 +20,9 @@
     immich_lan_upstream: immich.internal.levantine.io:2283
     # The public name whose pages probe /__lan/ping (lan-switch.js).
     immich_public_hostname: immich.levantine.io
+    # The cold array's wake API on the 3800XT (roles/applications/cold_array),
+    # behind the "power on the archive disks?" prompt.
+    immich_cold_api: http://192.168.1.253:8790
 
   tasks:
     - name: Verify the wildcard certificate is present
@@ -42,6 +45,14 @@
         group: root
         mode: "0644"
       register: immich_lan_conf
+
+    - name: Deploy the cold-storage prompt script
+      copy:
+        src: ../../os_configs/nginx_reverse_proxy/downstream/files/cold-archive.js
+        dest: /etc/nginx/cold-archive.js
+        owner: root
+        group: root
+        mode: "0644"
 
     - name: Remove the old pics-lan vhost (renamed to immich-lan 2026-12-29)
       file:

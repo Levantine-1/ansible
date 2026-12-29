@@ -47,16 +47,16 @@ write_metric_file cold_array_state.prom "# HELP array_quarantined 1 while the co
 array_quarantined 1
 array_quarantine_info{reason=\"$esc\"} $(date +%s)"
 log "QUARANTINE: $reason"
+set_state quarantined
 
 # 1. Host-side jobs that use the array.
 systemctl stop cold-array-nightly.service cold-array-nightly.timer 2>/dev/null
 
 # 2. Clients first, so nothing hangs on an export that is about to vanish.
-#    Each client's key can run exactly one command (array-detach).
+#    Each client's key can run exactly one command (array-client).
 for c in $CLIENTS; do
     (
-        if timeout 120 ssh -i "$DETACH_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
-                -o StrictHostKeyChecking=accept-new "arraydetach@$c" "$reason" >/dev/null 2>&1; then
+        if client_call "$c" quarantine "$reason" >/dev/null 2>&1; then
             log "detached client $c"
         else
             log "could NOT detach client $c (unreachable?) -- its mounts are soft and time out"
@@ -104,4 +104,5 @@ else
     log "enclosure not found on USB (already gone?)"
 fi
 
+rm -f "$RUNDIR/transition"
 log "quarantine complete. To bring the array back: investigate, remove $FLAG, re-run roles/applications/cold_array/install.yml"

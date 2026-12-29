@@ -21,6 +21,20 @@ server {
     # Phone video backups can be several GB each.
     client_max_body_size 50000M;
 
+    # Websockets (live UI updates), streamed uploads and downloads.
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade           $http_upgrade;
+    proxy_set_header Connection        "upgrade";
+    proxy_request_buffering off;
+    proxy_buffering         off;
+    proxy_read_timeout      600s;
+    proxy_send_timeout      600s;
+    send_timeout            600s;
+
     # "Am I at home?" probe for lan-switch.js on the public name: this
     # address only answers from the home network. Empty 204, readable only
     # by the public origin, nothing else exposed.
@@ -33,23 +47,67 @@ server {
         return 204;
     }
 
+    # --- the cold-storage prompt (same as immich.levantine.io's, see
+    # roles/os_configs/nginx_reverse_proxy/templates/edge_routes.j2) ---------
+    location = /__cold/archive.js {
+        alias /etc/nginx/cold-archive.js;
+        default_type application/javascript;
+        add_header Cache-Control "no-cache";
+    }
+
+    location = /__cold/auth {
+        internal;
+        proxy_pass http://{{ immich_lan_upstream }}/api/users/me;
+        proxy_pass_request_body off;
+        proxy_set_header Host $host;
+        proxy_set_header Content-Length "";
+    }
+
+    location = /__cold/status {
+        auth_request /__cold/auth;
+        proxy_pass {{ immich_cold_api }}/status;
+    }
+
+    location = /__cold/wake {
+        auth_request /__cold/auth;
+        limit_except POST { deny all; }
+        proxy_pass {{ immich_cold_api }}/wake?reason=user;
+    }
+
+    location ~ ^/api/assets/[^/]+/(original|video/playback|thumbnail)$ {
+        proxy_pass http://{{ immich_lan_upstream }};
+        proxy_intercept_errors on;
+        error_page 404 500 = @cold_miss;
+    }
+
+    location @cold_miss {
+        rewrite ^ /miss break;
+        proxy_method GET;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Upstream-Status $upstream_status;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-UA $http_user_agent;
+        proxy_pass {{ immich_cold_api }};
+    }
+
+    # The API and static bundles: untouched (and still compressed by Immich).
+    location ~ ^/(api|_app)/ {
+        proxy_pass http://{{ immich_lan_upstream }};
+    }
+
+    # HTML pages: fetched uncompressed so the prompt script can be injected.
     location / {
         proxy_pass http://{{ immich_lan_upstream }};
+        # Setting any header here drops the server-level ones: repeat them.
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-
-        # Websockets (live UI updates).
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade    $http_upgrade;
-        proxy_set_header Connection "upgrade";
-
-        # Stream uploads and downloads rather than spooling them on service.
-        proxy_request_buffering off;
-        proxy_buffering         off;
-        proxy_read_timeout      600s;
-        proxy_send_timeout      600s;
-        send_timeout            600s;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_set_header Accept-Encoding   "";
+        sub_filter_once on;
+        sub_filter '</head>' '<script src="/__cold/archive.js" defer></script></head>';
     }
 }

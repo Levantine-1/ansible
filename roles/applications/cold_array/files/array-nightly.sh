@@ -6,7 +6,9 @@
 # export copy) and leave a done-marker; this waits for them (at most an
 # hour), then:
 #   mount parity -> snapraid sync -> (every 3rd day) partial scrub ->
-#   SMART check -> unmount parity -> spin every disk down.
+#   SMART check -> unmount parity -> park the array (array-park).
+# The array is brought online for the window by cold-array-window.timer
+# (03:50); if it isn't online by now, this wakes it.
 # Any sign of a failing disk (missing disk, SnapRAID read errors, SMART
 # health FAILED or growing reallocated/pending/uncorrectable counts) hands
 # over to array-quarantine, which stops everything and waits for a person.
@@ -20,6 +22,7 @@ CONF=/etc/snapraid.conf
 BAD='(^|[^0-9])[1-9][0-9]* (file|io|data) errors?|DANGER|Error (reading|writing)|Input/output error|unrecoverable error'
 
 [ -e "$FLAG" ] && { log "nightly: quarantined, skipped"; exit 0; }
+mountpoint -q "$POOL" || /usr/local/sbin/array-wake window
 mountpoint -q "$POOL" || { log "nightly: pool not mounted, skipped"; exit 0; }
 
 finish() {   # write the result metrics; $1 = 1 ok, 0 failed
@@ -76,14 +79,14 @@ for d in $DISKS; do
     reason=$(smart_check "$name" "$serial") || quarantine "$reason"
 done
 
-# 6. Done: parity off, every disk to sleep now rather than in 15 minutes.
+# 6. Done: parity off, then park (drives stopped, enclosure off USB) --
+#    unless someone woke the array for themselves meanwhile, in which case
+#    the wake watcher parks it once they're done.
 umount "$pmnt"
-for d in $DISKS; do
-    IFS=: read -r name serial role <<<"$d"
-    dev=$(dev_of "$serial"); standby "$dev"
-    # Tell the wake watcher this disk is asleep at its current I/O count.
-    kname=$(basename "$(readlink -f "$dev")")
-    awk -v k="$kname" '$3==k {print $4 + $8}' /proc/diskstats > "$STATE/asleep.$name"
-done
-log "nightly: done, disks stopped"
+date +%F > "$STATE/last_nightly_date"
 finish 1
+if [ "$(cat "$RUNDIR/wake_reason" 2>/dev/null)" = window ]; then
+    /usr/local/sbin/array-park "nightly window done"
+else
+    log "nightly: done; left online for a $(cat "$RUNDIR/wake_reason" 2>/dev/null) wake"
+fi

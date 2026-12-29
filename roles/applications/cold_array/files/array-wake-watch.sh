@@ -1,140 +1,139 @@
 #!/bin/bash
 # Managed by ansible (roles/applications/cold_array). Do not edit.
 #
-# Every 2 minutes (cold-array-wake-watch.timer): spin idle disks down, and
-# count every wake-up by cause.
+# Every 2 minutes (cold-array-wake-watch.timer): look after the array while
+# it's ONLINE, and park it when it's no longer needed.
 #
-# Why it works this way: the enclosure's USB bridge (JMicron JMS567) does not
-# implement ATA CHECK POWER MODE, so nothing can ASK a disk whether it is
-# asleep -- and any smartctl call, even `-n standby`, then reads SMART and
-# wakes it. SCSI START STOP UNIT is accepted but doesn't really stop the
-# disks either (verified 2026-12-28: a read right after took 0.7 s; after
-# `hdparm -y` it took 10.2 s, a real spin-up). So this script never asks the
-# disks anything. It watches their I/O counters in /proc/diskstats (which
-# never touch the disk), puts a disk to sleep itself with ATA STANDBY
-# IMMEDIATE (`hdparm -y`) after IDLE seconds without I/O, and treats any I/O
-# after that as the disk having spun up.
+# Why it works this way (measured 2026-12-28/29, ORICO 9558RU3):
+#   - The enclosure's firmware drops off USB ~11.5 min after the last command
+#     reaches the drives once they've been put to standby, and comes back ~47 s
+#     later under new device names with every drive spun up. So this no longer
+#     spins drives down while the enclosure is connected (that is what arms the
+#     reset). Resting state is PARKED instead (array-park: drives stopped,
+#     enclosure off USB), which it tolerates indefinitely.
+#   - While online, an ATA IDENTIFY to each drive every run keeps the firmware
+#     from resetting (36 min verified). The drives are spinning then anyway.
+#   - The USB bridge can't answer ATA CHECK POWER MODE, so nothing asks the
+#     drives anything else; activity is read from /proc/diskstats and nfsd.
 #
-# Wake causes:
-#   window       the nightly window (03:55-07:00): expected, once a day
-#   requested    the NFS server moved data meanwhile: an app asked for cold
-#                data (an old Immich original, the file browser) -- fine
-#   reattached   the disk was re-enumerated (re-plug, re-authorize, reboot):
-#                its I/O counter went back down. Not alerted on.
-#   maintenance  within 30 min of a cold_array/install.yml run, which reads
-#                the disks on purpose. Not alerted on.
-#   unexplained  none of the above: something on this host touched the disks.
-#                Logged with evidence and alerted on (ArrayWokeUnexplained).
+# While online:
+#   - activity (NFS data moved, or disk I/O) refreshes $RUNDIR/last_activity;
+#   - park after IDLE_USER s without activity (user/app/boot/maintenance
+#     wakes), or IDLE_WINDOW s for the nightly window once its sync is done;
+#   - the enclosure re-enumerating behind our back (USB devnum changed, a
+#     drive gone) is an "enclosure reset": park (cleans up the dead mounts),
+#     mark the filesystems for a check at the next wake, count it;
+#   - SMART is read while the drives are spinning (at most every 6 h).
 set -u
 . /etc/cold-array/config
-mkdir -p "$STATE"
+mkdir -p "$STATE" "$RUNDIR"
 now=$(date +%s)
+state=$(current_state)
 
-if [ -e "$FLAG" ]; then
-    # Quarantined: hands off (the enclosure is off the bus anyway).
-    write_metric_file cold_array_power.prom "array_watch_last_run_timestamp $now"
+wakes="# HELP array_wakes_total Times the array was brought online, by reason
+# TYPE array_wakes_total counter"
+for r in window user app maintenance boot; do
+    wakes="$wakes
+array_wakes_total{reason=\"$r\"} $(cat "$STATE/wakes_total.$r" 2>/dev/null || echo 0)"
+done
+common="array_watch_last_run_timestamp $now
+# HELP array_enclosure_resets_total Times the enclosure dropped off USB while online
+# TYPE array_enclosure_resets_total counter
+array_enclosure_resets_total $(cat "$STATE/resets_total" 2>/dev/null || echo 0)
+array_wakes_today $(cat "$STATE/wakes.$(date +%F)" 2>/dev/null || echo 0)
+$wakes"
+
+disks_metric() {   # $1 = value for every disk
+    local m="" d name serial role
+    for d in $DISKS; do
+        IFS=: read -r name serial role <<<"$d"
+        m="$m
+array_disk_active{disk=\"$name\",serial=\"$serial\"} $1"
+    done
+    printf '%s' "$m"
+}
+
+if [ "$state" != online ]; then
+    # Parked, quarantined or mid-transition: hands off.
+    [ "$state" = waking ] || set_state "$state"
+    write_metric_file cold_array_power.prom "# HELP array_disk_active 1 spinning (online), 0 stopped (parked/quarantined)
+# TYPE array_disk_active gauge$(disks_metric 0)
+$common"
     exit 0
 fi
 
-hhmm=$(( 10#$(date +%H%M) ))   # 10#: "0355" is not octal
-in_window=0
-{ [ "$hhmm" -ge 355 ] && [ "$hhmm" -lt 700 ]; } && in_window=1
-systemctl is-active --quiet cold-array-nightly.service && in_window=1
+# Online without a record of why (host rebooted with the array mounted, or a
+# manual mount): treat as a maintenance wake so it parks when idle.
+[ -e "$RUNDIR/wake_reason" ] || { echo boot > "$RUNDIR/wake_reason"; echo "$now" > "$RUNDIR/last_activity"; }
+[ "$(cat "$RUNDIR/state" 2>/dev/null)" = online ] || set_state online
+reason=$(cat "$RUNDIR/wake_reason")
 
-# NFS data movement since the last run (bytes read+written by nfsd).
+# 1. Enclosure reset behind our back?
+u=$(find_usb) || u=""
+devnum=$(cat "$u/devnum" 2>/dev/null || echo gone)
+missing=0
+for d in $DISKS; do IFS=: read -r n s r <<<"$d"; [ -e "$(dev_of "$s")" ] || missing=$((missing+1)); done
+if [ -e "$RUNDIR/devnum" ] && { [ "$devnum" != "$(cat "$RUNDIR/devnum")" ] || [ "$missing" -gt 0 ]; }; then
+    echo $(( $(cat "$STATE/resets_total" 2>/dev/null || echo 0) + 1 )) > "$STATE/resets_total"
+    touch "$STATE/needs-fsck"
+    log "ENCLOSURE RESET while online (devnum $(cat "$RUNDIR/devnum") -> $devnum, $missing drive(s) missing): parking; filesystems get checked at the next wake"
+    /usr/local/sbin/array-park "enclosure reset"
+    exit 0
+fi
+[ -e "$RUNDIR/devnum" ] || echo "$devnum" > "$RUNDIR/devnum"
+
+# 2. Keep the enclosure's firmware from resetting.
+for d in $DISKS; do
+    IFS=: read -r name serial role <<<"$d"
+    sg_sat_identify "$(dev_of "$serial")" >/dev/null 2>&1 || log "keep-alive IDENTIFY failed on $name ($serial)"
+done
+
+# 3. Activity: NFS data moved, or any disk I/O.
 nfs_now=$(awk '/^io /{print $2 + $3}' /proc/net/rpc/nfsd 2>/dev/null || echo 0)
 nfs_prev=$(cat "$STATE/nfs_io" 2>/dev/null || echo "$nfs_now")
 echo "$nfs_now" > "$STATE/nfs_io"
-nfs_moved=$(( nfs_now - nfs_prev ))
-
-# Per-process I/O totals, for blaming an unexplained wake.
-snap_now="$STATE/procio.now"; snap_prev="$STATE/procio.prev"
-[ -e "$snap_now" ] && mv -f "$snap_now" "$snap_prev"
-for p in /proc/[0-9]*; do
-    io=$(awk '/^read_bytes|^write_bytes/{s+=$2} END{print s+0}' "$p/io" 2>/dev/null) || continue
-    echo "${p#/proc/} $io $(tr -d ' \n' < "$p/comm" 2>/dev/null)"
-done > "$snap_now"
-
-metrics="# HELP array_disk_active 1 spinning, 0 asleep (put to sleep by this watcher), -1 absent
+active=0; [ "$nfs_now" != "$nfs_prev" ] && active=1
+metrics="# HELP array_disk_active 1 spinning (online), 0 stopped (parked/quarantined)
 # TYPE array_disk_active gauge
-# HELP array_spinups_total Disk wake-ups by cause (window|requested|unexplained)
-# TYPE array_spinups_total counter
 # HELP array_disk_idle_seconds Seconds since the disk last did any I/O
-# TYPE array_disk_idle_seconds gauge
-array_watch_last_run_timestamp $now"
-
+# TYPE array_disk_idle_seconds gauge"
 for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
-    dev=$(dev_of "$serial")
-    if [ ! -e "$dev" ]; then
-        metrics="$metrics
-array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
-        continue
-    fi
-    kname=$(basename "$(readlink -f "$dev")")
+    kname=$(basename "$(readlink -f "$(dev_of "$serial")")")
     io=$(awk -v k="$kname" '$3==k {print $4 + $8}' /proc/diskstats)
     io_prev=$(cat "$STATE/io.$name" 2>/dev/null || echo "$io")
     last_io=$(cat "$STATE/lastio.$name" 2>/dev/null || echo "$now")
-    [ "$io" != "$io_prev" ] && last_io=$now
+    if [ "$io" != "$io_prev" ]; then last_io=$now; active=1; fi
     echo "$io" > "$STATE/io.$name"; echo "$last_io" > "$STATE/lastio.$name"
 
-    if [ -e "$STATE/asleep.$name" ]; then
-        slept_at=$(cat "$STATE/asleep.$name")
-        if [ "$io" != "$slept_at" ]; then
-            # I/O since we put it to sleep: it spun up. A counter that went
-            # DOWN means the disk was re-enumerated (enclosure re-plugged or
-            # re-authorized, host rebooted): "reattached", not a wake-up to
-            # chase -- the kernel's partition scan is what touched it.
-            rm -f "$STATE/asleep.$name"
-            maint=$(stat -c %Y "$STATE/maintenance" 2>/dev/null || echo 0)
-            if [ "$io" -lt "$slept_at" ]; then cause=reattached
-            elif [ $(( now - maint )) -lt 1800 ]; then cause=maintenance
-            elif [ "$in_window" = 1 ]; then cause=window
-            elif [ "$nfs_moved" -gt 0 ]; then cause=requested
-            else cause=unexplained
-            fi
-            n=$(( $(cat "$STATE/spinups.$name.$cause" 2>/dev/null || echo 0) + 1 ))
-            echo "$n" > "$STATE/spinups.$name.$cause"
-            msg="WAKE $name ($serial) cause=$cause nfs_bytes=$nfs_moved"
-            if [ "$cause" = unexplained ]; then
-                top=$( [ -e "$snap_prev" ] && join <(sort "$snap_prev") <(sort "$snap_now") \
-                       | awk '{d=$4-$2; if (d>0) print d, $1, $NF}' | sort -rn | head -5 | tr '\n' ';')
-                files=$(fuser -vm "$POOL" "$(mnt_of "$name")" 2>&1 | tr -s ' \n' ' ' | cut -c1-400)
-                clients=$(ss -Htn state established '( sport = :2049 )' 2>/dev/null | awk '{print $4}' | sort -u | tr '\n' ' ')
-                msg="$msg top_io_procs=[$top] open=[$files] nfs_clients=[$clients]"
-            fi
-            log "$msg"
+    # 4. Health while spinning anyway: at most every 6 h per disk.
+    last_smart=$(sed -n 's/^array_smart_last_read_timestamp{[^}]*} //p' "$STATE/smart.$name.prom" 2>/dev/null)
+    if [ $(( now - ${last_smart:-0} )) -ge 21600 ]; then
+        if ! why=$(smart_check "$name" "$serial"); then
+            /usr/local/sbin/array-quarantine "$why"
+            exit 0
         fi
-    elif [ $(( now - last_io )) -ge "$IDLE" ]; then
-        # Idle long enough: spin it down and remember the I/O count it slept at.
-        if hdparm -y "$dev" >/dev/null 2>&1 || true; then
-            echo "$io" > "$STATE/asleep.$name"
-            log "spun down $name ($serial) after $(( now - last_io ))s idle"
-        fi
+        log "SMART read for $name ($serial) while online: ok"
     fi
-
-    # Health while it's awake anyway: a disk that did I/O in the last 5
-    # minutes is certainly spinning, so a SMART read can't wake it. At most
-    # every 6 hours per disk (the nightly window reads it too).
-    if [ ! -e "$STATE/asleep.$name" ] && [ $(( now - last_io )) -lt 300 ]; then
-        last_smart=$(sed -n 's/^array_smart_last_read_timestamp{[^}]*} //p' "$STATE/smart.$name.prom" 2>/dev/null)
-        if [ $(( now - ${last_smart:-0} )) -ge 21600 ]; then
-            if ! reason=$(smart_check "$name" "$serial"); then
-                /usr/local/sbin/array-quarantine "$reason"
-                exit 0
-            fi
-            log "SMART read for $name ($serial) while awake: ok"
-        fi
-    fi
-
-    state=1; [ -e "$STATE/asleep.$name" ] && state=0
     metrics="$metrics
-array_disk_active{disk=\"$name\",serial=\"$serial\"} $state
+array_disk_active{disk=\"$name\",serial=\"$serial\"} 1
 array_disk_idle_seconds{disk=\"$name\"} $(( now - last_io ))"
-    for cause in window requested reattached maintenance unexplained; do
-        metrics="$metrics
-array_spinups_total{disk=\"$name\",cause=\"$cause\"} $(cat "$STATE/spinups.$name.$cause" 2>/dev/null || echo 0)"
-    done
 done
+[ "$active" = 1 ] && echo "$now" > "$RUNDIR/last_activity"
+write_metric_file cold_array_power.prom "$metrics
+$common"
 
-write_metric_file cold_array_power.prom "$metrics"
+# 5. Park when no longer needed. Never during the nightly job itself.
+systemctl is-active --quiet cold-array-nightly.service && exit 0
+idle=$(( now - $(cat "$RUNDIR/last_activity" 2>/dev/null || echo "$now") ))
+if [ "$reason" = window ]; then
+    # The window ends with the nightly sync, which parks the array itself;
+    # this is the fallback if it didn't (skipped, failed).
+    done_today=$([ "$(cat "$STATE/last_nightly_date" 2>/dev/null)" = "$(date +%F)" ] && echo 1 || echo 0)
+    hhmm=$(( 10#$(date +%H%M) ))
+    if { [ "$done_today" = 1 ] || [ "$hhmm" -ge 730 ]; } && [ "$idle" -ge "$IDLE_WINDOW" ]; then
+        /usr/local/sbin/array-park "window over, idle ${idle}s"
+    fi
+elif [ "$idle" -ge "$IDLE_USER" ]; then
+    /usr/local/sbin/array-park "idle ${idle}s after a $reason wake"
+fi

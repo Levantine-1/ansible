@@ -22,6 +22,10 @@ edge_routes:
         # and uploads never leave the house (lan-switch.js, injected by the
         # downstream proxy; immich-lan answers /__lan/ping).
         lan_switch: immich-lan.levantine.io
+        # Old originals live on the cold array, which rests parked (off USB).
+        # Asking for one shows "power on the archive disks?" (cold-archive.js)
+        # and wakes it through the 3800XT's wake API (cold_array role).
+        cold_archive: http://192.168.1.253:8790
     # No upstream/server: a container on a docker host, already routed by the
     # VIRTUAL_HOST map -- this entry only adds the dedicated server block
     # (websockets and long timeouts for Home Assistant's live UI).

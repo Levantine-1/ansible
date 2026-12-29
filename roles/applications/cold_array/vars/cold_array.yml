@@ -23,6 +23,14 @@ cold_array_model: ST8000AS0002-1NA17Z
 cold_array_pool: /mnt/array                 # mergerfs over the data disks
 cold_array_flag: /etc/cold-array/QUARANTINED
 cold_array_client_flag: /etc/cold-array-quarantined
+# Parked (2026-12-29): the normal resting state. Drives in standby, enclosure
+# off USB (authorized=0), clients detached -- the only state the ORICO
+# 9558RU3 stays quiet in (its firmware resets the enclosure ~11.5 min after
+# the drives are put to sleep while it's on the bus). Woken for the nightly
+# window and on request (Immich's cold-storage prompt). Unlike quarantine:
+# routine, silent, and undone automatically.
+cold_array_parked_flag: /etc/cold-array/PARKED
+cold_array_client_parked: /etc/cold-array-parked
 
 # Areas under the pool, each its own NFS export. `clients` gets rw unless
 # listed in `ro_clients`.
@@ -66,4 +74,13 @@ cold_array_clients:
 # Explicit timezone: the 3800XT runs in Pacific time, the VMs in UTC.
 cold_array_client_job_time: "*-*-* 04:00:00 America/Los_Angeles"
 cold_array_sync_time: "*-*-* 04:45:00 America/Los_Angeles"
-cold_array_idle_seconds: 900                # array-wake-watch spins a disk down after 15 min idle
+cold_array_window_wake_time: "*-*-* 03:50:00 America/Los_Angeles"
+cold_array_idle_user_seconds: 1800          # park 30 min after the last cold read (user/app wake)
+cold_array_idle_window_seconds: 900         # park 15 min after the window's work goes quiet
+cold_array_wake_cap: 12                     # user/app wakes per day (abuse guard)
+
+# The wake API (array-wake-api.py): status / wake / cold-miss answers for the
+# two Immich proxies only -- vmwarebastion (immich.levantine.io) and service
+# (immich-lan.levantine.io).
+cold_array_api_port: 8790
+cold_array_api_clients: [192.168.1.10, 192.168.1.50]

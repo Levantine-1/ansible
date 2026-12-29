@@ -27,6 +27,58 @@
     proxy_send_timeout 600s;
     send_timeout 600s;
 {% endmacro %}
+{#
+  Immich's cold-storage prompt (edge_routes `cold_archive:` = the 3800XT's
+  wake API; roles/applications/cold_array/files/array-wake-api.py). The cold
+  array rests parked (off USB); an original stored there fails until it's
+  woken. Asset-file failures are handed to the API (@cold_miss), which says
+  "parked/waking" (503 + X-Cold-Archive) or passes the real error through;
+  cold-archive.js turns that into the "power on the archive disks?" prompt.
+  /__cold/status and /__cold/wake need a valid Immich login (auth_request).
+#}
+{% macro cold_archive_locations(r) %}
+  location = /__cold/archive.js {
+    alias /etc/nginx/cold-archive.js;
+    default_type application/javascript;
+    add_header Cache-Control "no-cache";
+  }
+
+  location = /__cold/auth {
+    internal;
+    proxy_pass http://{{ r.upstream }}/api/users/me;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+  }
+
+  location = /__cold/status {
+    auth_request /__cold/auth;
+    proxy_pass {{ r.cold_archive }}/status;
+  }
+
+  location = /__cold/wake {
+    auth_request /__cold/auth;
+    limit_except POST { deny all; }
+    proxy_pass {{ r.cold_archive }}/wake?reason=user;
+  }
+
+  location ~ ^/api/assets/[^/]+/(original|video/playback|thumbnail)$ {
+{{ proxy_common() }}
+    proxy_intercept_errors on;
+    error_page 404 500 = @cold_miss;
+  }
+
+  location @cold_miss {
+    rewrite ^ /miss break;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-Upstream-Status $upstream_status;
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header X-Original-UA $http_user_agent;
+    proxy_pass {{ r.cold_archive }};
+  }
+{% endmacro %}
 {% for host, r in (edge_routes | default({})) | dictsort %}
 server {
   listen 443 ssl;
@@ -48,6 +100,9 @@ server {
     add_header Cache-Control "no-cache";
   }
 
+{% if r.cold_archive is defined %}
+{{ cold_archive_locations(r) }}
+{% endif %}
   location ~ ^/(api|_app)/ {
 {{ proxy_common() }}  }
 
@@ -55,7 +110,7 @@ server {
 {{ proxy_common() }}
     proxy_set_header Accept-Encoding "";
     sub_filter_once on;
-    sub_filter '</head>' '<script src="/__lan/switch.js" data-lan="{{ r.lan_switch }}" defer></script></head>';
+    sub_filter '</head>' '<script src="/__lan/switch.js" data-lan="{{ r.lan_switch }}" defer></script>{% if r.cold_archive is defined %}<script src="/__cold/archive.js" defer></script>{% endif %}</head>';
   }
 {% else %}
 

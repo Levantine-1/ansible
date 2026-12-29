@@ -4,11 +4,15 @@
 MODEL="{{ cold_array_model }}"
 POOL="{{ cold_array_pool }}"
 FLAG="{{ cold_array_flag }}"
+PARKED="{{ cold_array_parked_flag }}"
+RUNDIR=/run/cold-array            # state (parked|waking|online), wake reason, devnum
+IDLE_USER={{ cold_array_idle_user_seconds }}
+IDLE_WINDOW={{ cold_array_idle_window_seconds }}
+WAKE_CAP={{ cold_array_wake_cap }}
 USB_ID="{{ cold_array_usb_id }}"
 TEXTDIR=/var/lib/node_exporter/textfile
 STATE=/var/lib/cold-array
 DETACH_KEY=/root/.ssh/array_detach
-IDLE={{ cold_array_idle_seconds }}     # spin a disk down after this long without I/O
 
 # name:serial:role
 DISKS="{% for d in cold_array_disks %}{{ d.name }}:{{ d.serial }}:{{ d.role }} {% endfor %}"
@@ -17,7 +21,7 @@ DISKS="{% for d in cold_array_disks %}{{ d.name }}:{{ d.serial }}:{{ d.role }} {
 # FUSE filesystem has no stable device number of its own for NFS)
 EXPORTS="{% for area, a in cold_array_areas.items() %}{% set fsid = 100 + loop.index %}{% for c in a.clients %}{{ area }}:{{ c }}:rw:{{ fsid }} {% endfor %}{% for c in a.ro_clients %}{{ area }}:{{ c }}:ro:{{ fsid }} {% endfor %}{% endfor %}"
 
-# address of every client to detach on quarantine
+# address of every client (array-client on each: quarantine|park|attach)
 CLIENTS="{% for name, c in cold_array_clients.items() %}{{ c.address }} {% endfor %}"
 
 dev_of() {          # serial -> whole-disk device path (by-id), may not exist
@@ -30,6 +34,38 @@ mnt_of() {          # name -> mount point
     echo "/mnt/$1"
 }
 log() { logger -t cold-array -- "$*"; echo "$*"; }
+find_usb() {        # sysfs path of the enclosure, authorized or not; fails if absent
+    local u
+    for u in /sys/bus/usb/devices/*; do
+        [ "$(cat "$u/idVendor" 2>/dev/null):$(cat "$u/idProduct" 2>/dev/null)" = "$USB_ID" ] && { echo "$u"; return 0; }
+    done
+    return 1
+}
+client_call() {     # address verb [args]: run array-client on a client (forced command)
+    timeout 120 ssh -i "$DETACH_KEY" -o BatchMode=yes -o ConnectTimeout=10 \
+        -o StrictHostKeyChecking=accept-new "arraydetach@$1" "${*:2}"
+}
+set_state() {       # parked|waking|online|quarantined -> $RUNDIR/state + metric
+    mkdir -p "$RUNDIR"
+    echo "$1" > "$RUNDIR/state"; date +%s > "$RUNDIR/since"
+    local s m=""
+    for s in parked waking online quarantined; do
+        m="${m}array_state_info{state=\"$s\"} $([ "$s" = "$1" ] && echo 1 || echo 0)
+"
+    done
+    write_metric_file cold_array_mode.prom "# HELP array_state_info Cold array state: parked (off USB, drives stopped), waking, online, quarantined
+# TYPE array_state_info gauge
+${m}# HELP array_parked 1 while the array is parked
+# TYPE array_parked gauge
+array_parked $([ "$1" = parked ] && echo 1 || echo 0)"
+}
+current_state() {   # what the array is really doing now
+    if [ -e "$FLAG" ]; then echo quarantined
+    elif [ -e "$RUNDIR/transition" ]; then echo waking
+    elif mountpoint -q "$POOL"; then echo online
+    else echo parked
+    fi
+}
 # Spin a disk down. ATA STANDBY IMMEDIATE is the only stop this enclosure's
 # bridge really honours (SCSI START STOP UNIT is accepted but ignored).
 # hdparm complains about the bridge's sense data even when it worked.

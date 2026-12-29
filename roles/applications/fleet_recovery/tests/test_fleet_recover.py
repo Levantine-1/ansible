@@ -93,7 +93,9 @@ class FakeFleet:
     def ssh(self, address, command, timeout=30):
         self.commands.append((address, command))
         if address == "10.69.69.40" and "cold-array" in command:
-            return True, ("quarantined\n" if self.ca_quarantined else "") + ("mounted\n" if self.ca_mounted else "")
+            return True, (("quarantined\n" if self.ca_quarantined else "")
+                          + ("parked\n" if getattr(self, "ca_parked", False) else "")
+                          + ("mounted\n" if self.ca_mounted else ""))
         if address in self.hv:
             h = self.hv[address]
             if not h["up"]:
@@ -522,6 +524,14 @@ class NewPhases(unittest.TestCase):
         r, _ = make(f, once=True, only="cold_array")
         self.assertEqual(r.phase_cold_array(), fr.PROBLEM)
         self.assertFalse([c for a, c in f.commands if "remote-fs" in c or "cold-array-mount" in c and "restart" in c])
+
+    def test_parked_cold_array_is_healthy_and_clients_untouched(self):
+        f = FakeFleet()
+        f.ca_parked, f.ca_mounted = True, False
+        f.ca_client_mounts["immich"] = 0
+        r, _ = make(f, once=True, only="cold_array")
+        self.assertEqual(r.phase_cold_array(), fr.OK)
+        self.assertFalse([c for a, c in f.commands if "remote-fs" in c])
 
     def test_client_that_lost_its_mounts_gets_one_restart(self):
         f = FakeFleet()
