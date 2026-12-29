@@ -25,11 +25,23 @@ Settings for all the pieces live in `roles/applications/cold_array/vars/cold_arr
 Clients mount these with **systemd automounts** (`TimeoutIdleSec=0`), so a client that boots before the 3800XT's exports simply mounts on first access.
 
 **Immich's tiers:**
-- **hot:** two SSD branches, where every upload lands;
+- **hot:** two SSD branches;
 - **warm:** `/mnt/warm`, the WD Black 1 TB HDD in the 3800XT (Proxmox storage `WD1TB`, the VM's `scsi3`);
 - **cold:** this array.
 
-`immich-tier-mover` (04:00 Pacific) moves the oldest originals hot → warm, and warm → cold, whenever a tier passes 80% full (down to 70%). Originals leave flash only once they're in S3.
+They're one mergerfs pool, in that order, all writable. New files go to the **first branch with 20 GB free** (`category.create=ff`, `moveonenospc=ff`). Uploads land on flash, and a bulk upload that fills flash **spills onto warm, then onto the array**, instead of failing.
+
+**Nightly at 04:00 Pacific, `immich-tier-mover` re-sorts everything newest first:**
+- flash holds the newest originals up to 70%;
+- warm the next newest up to 70%;
+- the array the rest.
+
+It acts only when a tier is over 80% or a spill broke the order. Originals are moved onto the array only once they're in S3.
+
+**S3:**
+- `immich-s3-archive` reads flash and warm every 15 minutes. A second run at 04:20 (`immich-s3-archive-cold`, inside the window) also reads the array, to catch up anything that spilled there.
+- Moving between tiers never re-uploads: S3 names are the library path.
+- Files still in `upload/` wait a day before archiving: Immich renames them into `library/<user>/<date>/`, and archiving both names would store them twice.
 
 The mounts are deliberately **not in `/etc/fstab`**. `cold-array-mount.service` mounts and exports them, and it skips itself while the array is quarantined.
 

@@ -10,9 +10,15 @@ backups/ (albums, faces, metadata: without it the originals can't be
 restored AS an Immich library), to s3://prod-levantine-immich-archive with
 storage class DEEP_ARCHIVE (~$0.001/GB/month).
 
-  * Reads the flash branches directly (/mnt/disk1, /mnt/disk2), never the
-    mergerfs pool, so it can never wake the cold array. New uploads always
-    land on flash, and the tier mover only moves files already listed here.
+  * Reads the flash and warm branches directly every run, never the mergerfs
+    pool, so it never wakes the cold array. Files can reach the array before
+    S3 only by spilling over during a huge upload; `--include-cold` (its own
+    timer, inside the array's nightly window) reads the array too and
+    catches those up.
+  * Files still in upload/ wait a day: with Immich's storage template on,
+    Immich moves each upload to library/<user>/<date>/... (a new path, so a
+    new S3 name) once its metadata is read, which can lag hours behind a
+    bulk import. Archiving it under both names would store it twice.
   * One object per file, no compression: photos and videos are already
     compressed, and single files restore individually.
   * Append-only: deleting a photo in Immich deletes nothing in S3.
@@ -39,6 +45,9 @@ import boto3
 from boto3.s3.transfer import TransferConfig
 
 FLASH = ["/mnt/disk1", "/mnt/disk2"]
+WARM = "/mnt/warm"
+COLD = "/mnt/photos-cold"
+QUARANTINE_FLAG = "/etc/cold-array-quarantined"
 AREAS = ("upload", "library")
 BUCKET = "prod-levantine-immich-archive"
 REGION = "us-west-2"
@@ -46,6 +55,7 @@ MANIFEST = "/var/lib/immich-archive/manifest.db"
 APPROLE_ENV = "/etc/immich-archive-approle.env"
 TEXTFILE = "/var/lib/node_exporter/textfile/immich_archive.prom"
 SETTLE_S = 120          # skip files changed in the last 2 min (still uploading)
+UPLOAD_SETTLE_S = 86400  # upload/ files wait a day (Immich moves them to library/)
 
 
 def log(msg):
@@ -86,10 +96,14 @@ def open_manifest():
     return db
 
 
-def local_files():
+def local_files(include_cold=False):
     """(key, path, size, mtime) for everything that should be in S3."""
     out = []
-    for b in FLASH:
+    branches = FLASH + ([WARM] if os.path.ismount(WARM) else [])
+    if include_cold and os.path.ismount(COLD) and not os.path.exists(QUARANTINE_FLAG):
+        branches.append(COLD)
+    seen = set()
+    for b in branches:
         for area in AREAS:
             for root, dirs, files in os.walk(os.path.join(b, area)):
                 for f in files:
@@ -100,7 +114,10 @@ def local_files():
                         st = os.stat(p)
                     except OSError:
                         continue
-                    out.append(("originals/" + os.path.relpath(p, b), p, st.st_size, st.st_mtime))
+                    key = "originals/" + os.path.relpath(p, b)
+                    if key not in seen:
+                        seen.add(key)
+                        out.append((key, p, st.st_size, st.st_mtime))
     dumps = []
     for b in FLASH:
         d = os.path.join(b, "backups")
@@ -140,6 +157,8 @@ def write_metrics(ok, backlog_files, backlog_bytes, uploaded, objects):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--include-cold", action="store_true",
+                    help="also read the cold array (only inside its nightly window)")
     a = ap.parse_args()
 
     lock = open("/run/immich-s3-archive.lock", "w")
@@ -160,7 +179,7 @@ def main():
             s3 = boto3.client("s3", region_name=REGION, aws_access_key_id=ak, aws_secret_access_key=sk)
         return s3
 
-    files = local_files()
+    files = local_files(a.include_cold)
     if not known and files and not a.dry_run:
         # Manifest missing (rebuilt VM?): learn what's already in the bucket.
         listed = {}
@@ -176,7 +195,8 @@ def main():
 
     now = time.time()
     todo = [(k, p, s, m) for k, p, s, m in files
-            if known.get(k, (None, None))[0] != s and now - m > SETTLE_S]
+            if known.get(k, (None, None))[0] != s
+            and now - m > (UPLOAD_SETTLE_S if k.startswith("originals/upload/") else SETTLE_S)]
     log(f"{len(files)} files, {len(todo)} to upload ({sum(t[2] for t in todo) / 1e6:.1f} MB)")
     uploaded, ok = 0, True
     cfg = TransferConfig(multipart_threshold=64 * 1024 * 1024, multipart_chunksize=64 * 1024 * 1024)

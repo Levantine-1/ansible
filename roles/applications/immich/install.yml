@@ -116,22 +116,24 @@
         deb: "/opt/mergerfs_{{ mergerfs_version }}.deb"
         state: present
 
-    # Flash branches are writable. The warm HDD and the cold array's NFS share
-    # (mounted by roles/applications/cold_array) follow, both NC (no-create):
-    # new uploads always land on flash and only immich-tier-mover moves old
-    # originals down. Order matters -- mergerfs finds a file on the first
-    # branch that has it: flash, then warm, then cold. While the array is
-    # quarantined the cold branch is an empty, immutable directory -- harmless.
-    - name: The photo pool's mergerfs line (flash, warm, cold; tiers no-create)
+    # Branch order is the tier order: flash, the warm HDD, then the cold
+    # array's NFS share (mounted by roles/applications/cold_array). All are
+    # writable and new files go to the FIRST branch with 20G free
+    # (category.create=ff): uploads land on flash and only spill onto warm,
+    # then the array, when the tiers above are full -- a bulk upload never
+    # fails for space. immich-tier-mover re-sorts everything nightly. While
+    # the array is quarantined its branch is an empty, immutable directory,
+    # so nothing can spill onto the VM's own disk.
+    - name: The photo pool's mergerfs line (flash, warm, cold; first with room)
       mount:
         path: "{{ immich_upload_location }}"
-        src: "{{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list + [immich_warm.path ~ '=NC', immich_cold_branch ~ '=NC']) | join(':') }}"
+        src: "{{ (immich_branches | map(attribute='path') | list + [immich_warm.path, immich_cold_branch]) | map('regex_replace', '$', '=RW') | join(':') }}"
         fstype: fuse.mergerfs
         # mfs: new files go to the branch with the most free space.
         # minfreespace: stop writing to a branch with under 20G left.
         # x-systemd.requires: never mount the pool over a missing branch.
         opts: >-
-          cache.files=partial,dropcacheonclose=true,category.create=mfs,minfreespace=20G,fsname=photos,nofail{% for b in immich_branches %},x-systemd.requires={{ b.path }}{% endfor %}
+          cache.files=partial,dropcacheonclose=true,category.create=ff,minfreespace=20G,moveonenospc=ff,fsname=photos,nofail{% for b in immich_branches %},x-systemd.requires={{ b.path }}{% endfor %}
         # present, not mounted: changing the line must never remount the
         # pool under a running Immich; the cold branch is added live below.
         state: present
@@ -272,11 +274,31 @@
     - name: Put the running pool's branches in tier order
       vars:
         wanted_branches: >-
-          {{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list
-              + [immich_warm.path ~ '=NC']
-              + ([] if immich_cold_flag.stat.exists else [immich_cold_branch ~ '=NC'])) | join(':') }}
+          {{ (immich_branches | map(attribute='path') | list + [immich_warm.path]
+              + ([] if immich_cold_flag.stat.exists else [immich_cold_branch]))
+             | map('regex_replace', '$', '=RW') | join(':') }}
       command: setfattr -n user.mergerfs.branches -v "{{ wanted_branches }}" {{ immich_upload_location }}/.mergerfs
       when: live_branches.stdout | trim != wanted_branches
+
+    - name: Read the running pool's create policy
+      command: getfattr -n user.mergerfs.category.create --only-values {{ immich_upload_location }}/.mergerfs
+      register: live_create
+      changed_when: false
+
+    - name: New files go to the first branch with room (live, no remount)
+      command: setfattr -n user.mergerfs.category.create -v ff {{ immich_upload_location }}/.mergerfs
+      when: live_create.stdout | trim != 'ff'
+
+    - name: Read the running pool's move-on-ENOSPC setting
+      command: getfattr -n user.mergerfs.moveonenospc --only-values {{ immich_upload_location }}/.mergerfs
+      register: live_mos
+      changed_when: false
+
+    # ff, not mergerfs's default pfrd (random, weighted by free space), which
+    # would mostly pick the 30 TB array and wake it.
+    - name: A write that runs out of space mid-file moves to the next tier with room (live)
+      command: setfattr -n user.mergerfs.moveonenospc -v ff {{ immich_upload_location }}/.mergerfs
+      when: live_mos.stdout | trim != 'ff'
 
     - name: Install the tier mover and the S3 archiver
       copy:
@@ -377,6 +399,27 @@
             OnUnitActiveSec=15min
             [Install]
             WantedBy=timers.target
+        # Once a night, inside the array's window, also read the cold array:
+        # catches up originals that spilled onto it during a huge upload.
+        - name: immich-s3-archive-cold.service
+          content: |
+            # Managed by ansible (roles/applications/immich). Do not edit.
+            [Unit]
+            Description=Immich S3 archive including the cold array (nightly window)
+            ConditionPathExists=!{{ cold_array_client_flag }}
+            After=network-online.target
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/immich-s3-archive --include-cold
+            Nice=10
+        - name: immich-s3-archive-cold.timer
+          content: |
+            [Unit]
+            Description=Immich S3 archive including the cold array
+            [Timer]
+            OnCalendar=*-*-* 04:20:00 America/Los_Angeles
+            [Install]
+            WantedBy=timers.target
       loop_control:
         label: "{{ item.name }}"
       register: archive_units
@@ -387,4 +430,4 @@
         enabled: yes
         state: started
         daemon_reload: "{{ archive_units.changed }}"
-      loop: [immich-tier-mover.timer, immich-s3-archive.timer]
+      loop: [immich-tier-mover.timer, immich-s3-archive.timer, immich-s3-archive-cold.timer]

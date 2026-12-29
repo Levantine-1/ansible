@@ -571,5 +571,5 @@
       when: c.mergerfs_remove is defined
 
     - name: Put the cold branch back into the running pool
-      command: "setfattr -n user.mergerfs.branches -v '+>{{ c.mergerfs_remove.branch }}=NC' {{ c.mergerfs_remove.pool }}/.mergerfs"
+      command: "setfattr -n user.mergerfs.branches -v '+>{{ c.mergerfs_remove.branch }}=RW' {{ c.mergerfs_remove.pool }}/.mergerfs"
       when: c.mergerfs_remove is defined and c.mergerfs_remove.branch not in live_branches.stdout
