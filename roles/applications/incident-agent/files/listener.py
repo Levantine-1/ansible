@@ -92,6 +92,17 @@ def resume(payload):
     if not ticket_id:
         return "resume request had no ticket_id -- ignored"
 
+    # Zammad's "owner has changed" condition ignores its value, so the Trigger
+    # fires on EVERY owner change, including the agent handing a ticket to the
+    # owner: each of those was investigated, and paid for, twice (found
+    # 2026-12-29). If the owner can't be read, don't resume: a person can
+    # reassign again, a paid loop can't be taken back.
+    try:
+        if not zammad.is_mine(ticket_id):
+            return f"resume: ticket {ticket_id} is not assigned to incident-agent -- ignored"
+    except (zammad.ZammadError, KeyError, TypeError, AttributeError) as e:
+        return f"resume: could not check who owns ticket {ticket_id} ({e}) -- ignored"
+
     incident_id = store.requeue_by_ticket_id(ticket_id)
     if incident_id is None:
         return f"resume: no incident on record for ticket {ticket_id} -- ignored"

@@ -1397,7 +1397,20 @@ _real_add_article_resume = zammad.add_article
 zammad.add_article = lambda ticket_id, subject, body, internal=True, author="script": (
     _article_calls.append((subject, author)) or {}
 )
+_real_is_mine = zammad.is_mine
 try:
+    # The Zammad Trigger fires on every owner change, including the agent
+    # handing the ticket to the owner. That must not start a second paid run.
+    zammad.is_mine = lambda t: False
+    check("listener.resume() ignores a ticket assigned to someone else", "ignored" in listener.resume({"ticket_id": 501}))
+
+    def _unreadable(t):
+        raise zammad.ZammadError("down")
+
+    zammad.is_mine = _unreadable
+    check("listener.resume() ignores a ticket whose owner can't be read", "ignored" in listener.resume({"ticket_id": 501}))
+    check("neither touched the ticket", not _remove_tag_calls and not _article_calls)
+    zammad.is_mine = lambda t: True
     status = listener.resume({"ticket_id": 501})
     check("listener.resume() reports success", "resumed incident" in status, status)
     check("listener.resume() clears both needs-human and physical-intervention tags",
@@ -1409,6 +1422,7 @@ try:
     check("listener.resume() with no ticket_id at all is a harmless no-op",
           "no ticket_id" in listener.resume({}))
 finally:
+    zammad.is_mine = _real_is_mine
     zammad.remove_tag = _real_remove_tag
     zammad.add_article = _real_add_article_resume
     store.finish(id_resume2, "test")
@@ -1973,6 +1987,12 @@ try:
     st = {"log": [{"call": f"dockerhost1: docker inspect app{i}", "ran": True} for i in range(3)], "actions": []}
     check("a good case passes", claude.justification_problems(case(), st, {"id": None, "host": "dockerhost1"}) == [],
           claude.justification_problems(case(), st, {"id": None, "host": "dockerhost1"}))
+    # Verbatim shape from the first live run (ticket 16348), wrongly refused then.
+    chained = ["dockerhost1: sudo docker inspect clipboard --format 'name={{.name}} memory={{.hostconfig.memory}}'; "
+               "sudo docker stats clipboard --no-stream --format 'mem={{.memusage}}'"]
+    check("part of a chained command, with '(on host)' added, counts as run",
+          claude._was_run("sudo docker stats clipboard --no-stream --format 'mem={{.MemUsage}}' (on dockerhost1)", chained))
+    check("a different command on the same thing does not", not claude._was_run("sudo docker logs clipboard --tail 50", chained))
     check("fix_failed without an attempted fix is refused",
           any("fix_failed" in p for p in claude.justification_problems(case(reason_code="fix_failed"), st, {"id": None, "host": "dockerhost1"})))
     check("fix_failed after a restart is accepted", claude.justification_problems(

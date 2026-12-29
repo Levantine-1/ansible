@@ -43,6 +43,11 @@ def get_ticket(ticket_id):
     return request("GET", f"/api/v1/tickets/{ticket_id}")
 
 
+def is_mine(ticket_id):
+    """Whether the ticket is assigned to this agent's own Zammad account."""
+    return get_ticket(ticket_id).get("owner_id") == request("GET", "/api/v1/users/me")["id"]
+
+
 def _signed(body, author):
     """Prepend an attribution banner to a note body.
 

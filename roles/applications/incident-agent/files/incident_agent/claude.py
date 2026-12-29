@@ -17,6 +17,7 @@ run out, triage.py parks the incidents and resumes them after a refill.
 """
 import json
 import os
+import re
 import time
 
 from . import config, containment, observability, remote, security, store, zammad
@@ -531,6 +532,22 @@ def _norm(text):
     return " ".join(str(text or "").lower().split())
 
 
+def _was_run(source, ran):
+    """Whether a quoted source is one of the calls that ran. Models quote one
+    part of a chained command, or add "(on dockerhost1)", so exact text is not
+    required: most of its words must appear in a single call."""
+    source = _norm(source)
+    words = set(re.sub(r"\((?:on|via|from)\b[^)]*\)", " ", source).split())
+    if len(source) < 4 or not words:
+        return False
+    for call in ran:
+        if source in call or (len(call) >= 8 and call.split(": ", 1)[-1] in source):
+            return True
+        if len(words) >= 3 and len(words & set(call.replace(";", " ").split())) >= 0.8 * len(words):
+            return True
+    return False
+
+
 # Commands that change something, for "did it try a fix?".
 _CHANGE_PATTERNS = DESTRUCTIVE_PATTERNS + (
     "systemctl start", "systemctl enable", "docker start", "docker compose up", "docker-compose up",
@@ -565,7 +582,7 @@ def justification_problems(args, state, incident):
     good, unknown = 0, []
     for item in evidence:
         source = _norm(item.get("source"))
-        if len(source) >= 4 and any(source in call or (len(call) >= 8 and call.split(": ", 1)[-1] in source) for call in ran):
+        if _was_run(source, ran):
             good += len(str(item.get("finding") or "").strip()) >= 15
         elif not source.startswith("bundle"):
             unknown.append(str(item.get("source"))[:120])
