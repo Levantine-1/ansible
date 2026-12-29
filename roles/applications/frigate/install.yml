@@ -21,6 +21,7 @@
 
   vars_files:
     - ../../../vault.yml
+    - ../cold_array/vars/cold_array.yml
 
   vars:
     # Pinned, never :latest. Frigate requires AVX, and there are reports of
@@ -355,3 +356,67 @@
     - name: Report the running version
       debug:
         msg: "Frigate {{ frigate_version.content }} is up, recording to {{ frigate_media_path }} ({{ frigate_media_source.stdout }})."
+
+    # --- nightly copy of exports to the cold array ---------------------------
+    # Exports (clips a person deliberately saved) are copied to the cold
+    # array's frigate-exports area once a day, in the array's window. Copy
+    # only: nothing is deleted on either side, and Frigate's own recording
+    # retention is unchanged. The share is mounted by roles/applications/cold_array.
+    - name: rsync for the export copy
+      apt:
+        name: rsync
+        state: present
+
+    - name: Export copy script
+      copy:
+        dest: /usr/local/bin/frigate-export-sync
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          # Managed by ansible (roles/applications/frigate). Do not edit.
+          # Copy new Frigate exports to the cold array, then leave the done-marker
+          # the array host waits for before its nightly SnapRAID sync.
+          set -u
+          dst=/mnt/array-frigate
+          [ -e {{ cold_array_client_flag }} ] && { echo "cold array quarantined: skipped"; exit 0; }
+          mountpoint -q "$dst" || { echo "$dst not mounted: skipped"; exit 1; }
+          rsync -rt --partial-dir=.rsync-partial --exclude='*.part' {{ frigate_media_path }}/exports/ "$dst/" || exit 1
+          date +%F > "$dst/.sync-done"
+          echo "exports copied: $(ls "$dst" | wc -l) files"
+
+    - name: Export copy units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: frigate-export-sync.service
+          content: |
+            # Managed by ansible (roles/applications/frigate). Do not edit.
+            [Unit]
+            Description=Copy Frigate exports to the cold array
+            ConditionPathExists=!{{ cold_array_client_flag }}
+            [Service]
+            Type=oneshot
+            Environment=TZ={{ cold_array_sync_time.split()[-1] }}
+            ExecStart=/usr/local/bin/frigate-export-sync
+            Nice=10
+            IOSchedulingClass=idle
+        - name: frigate-export-sync.timer
+          content: |
+            [Unit]
+            Description=Frigate export copy (in the cold array's nightly window)
+            [Timer]
+            OnCalendar={{ cold_array_client_job_time }}
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: export_units
+
+    - name: Enable the export copy timer
+      systemd:
+        name: frigate-export-sync.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ export_units.changed }}"
