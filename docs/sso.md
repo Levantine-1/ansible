@@ -1,0 +1,72 @@
+# Single sign-on (Authentik)
+
+One account per person, signed in with a passkey. Group membership decides which apps a person can open. The sign-in page is **https://auth.levantine.io**.
+
+## Where it runs
+
+| Piece | Where | Defined in |
+|---|---|---|
+| Authentik (server, worker, Postgres) | dockerhost2, `/opt/authentik`, lab address `:9000` | `roles/applications/authentik/install.yml` |
+| Home and lab entrance | `service`, vhost `auth.levantine.io` | `roles/applications/authentik/templates/auth.conf.j2` |
+| Entrance from outside | bastion, then vmwarebastion, then dockerhost2:9000 | `edge_routes` in `group_vars/Nginx` |
+| DNS | Route 53 points to the bastion. The home router (`router_local_names`) and OPNsense (the lab) point to `service`. | `terraform route53/hosted_zones/auth_and_email.tf` |
+| Groups, flows, emails | Blueprints, applied by the worker whenever a file changes | `roles/applications/authentik/files/blueprints/` |
+| Secrets | Vault `kv/authentik/app`: secret key, database password, `akadmin` password, API token | created on the first run |
+| Email | Amazon SES, sending as `no-reply@levantine.io` | the `ses_smtp` IAM user; its key is owned by Vault |
+| Backup | daily, encrypted, to `s3://prod-levantine-config-backups/authentik/` | `authentik-backup.timer` on `service` |
+
+People's accounts are data, not code. They live only in Authentik's database and its backup.
+
+## Groups
+
+| Group | Who | Gets |
+|---|---|---|
+| `admins` | the owner | everything, including Authentik's admin interface |
+| `household` | the family at home | cameras, photos, Home Assistant, files, clipboard |
+| `family` | extended family | photos, plus cameras if they're given `cam-*` groups |
+| `guests` | friends and short-term helpers | only what's granted per app |
+| `pending` | new sign-ups | nothing until approved |
+
+Apps are attached to groups as each one moves to SSO (phases 2 and 3).
+
+## Signing in
+
+- **Passkey first.** The browser offers the passkey as soon as the sign-in page opens: unlock the phone and you're in.
+- **Password fallback.** Email address plus password.
+- **Session length.** A sign-in lasts 90 days.
+- **Admin apps** (Vault, Proxmox, OPNsense, Semaphore and others) use the `levantine-admin-authorization` flow. It asks for the passkey again if one hasn't been used in the last 12 hours.
+
+## Adding a person
+
+1. **Create an invitation.** Admin interface, then Directory, Invitations, Create. Set the flow to `levantine-enrollment`, tick single use, and give it an expiry. Send them the link.
+2. **They sign up.** They enter their name, email and a password, then create a passkey on their phone. Their email address becomes their username. The account lands in `pending` with no access.
+3. **You approve.** You get a "[Levantine Home]" email. Add them to `household`, `family` or `guests`, and remove them from `pending`.
+
+**Lost passkey or new phone:** "Forgot password?" on the sign-in page sends an email link. They then set a new password and create a new passkey.
+
+## Break-glass
+
+- **`akadmin`** is Authentik's built-in admin. Its password is `bootstrap_password` in Vault `kv/authentik/app`; keep a copy in 1Password. Use it only if your own account is locked out.
+- **Each admin tool keeps a local admin login** (in 1Password) for when Authentik is down: Proxmox `root@pam`, OPNsense `root`, Vault userpass `admin`, and Grafana `admin`.
+- **Machine credentials never go through SSO:** `automation.pem`, the AppRoles, and the break-glass SSH key.
+
+## Monitoring
+
+- **Probe:** `https://auth.levantine.io/-/health/ready/` (blackbox, from `service`).
+- **Loki rules** (`security-sso`): `SsoLoginFailures` (10 or more failures from one IP in 10 minutes) and `SsoImpersonation`.
+- **Prometheus rule:** `SsoBackupStale` (no backup for 36 hours).
+- **Emails from Authentik itself:** a new sign-up, and changes to the `admins` group.
+
+## Restore
+
+1. **Download** `authentik/authentik.pgdump.vault` with admin credentials.
+2. **Decrypt** it: `ansible-vault decrypt --vault-password-file /etc/backup-passphrase --output dump`.
+3. **Stop the server and worker** on dockerhost2: `docker compose -f /opt/authentik/docker-compose.yml stop server worker`.
+4. **Restore** the dump: `docker exec -i authentik-postgresql-1 pg_restore -U authentik -d authentik --clean --if-exists < dump`.
+5. **Start them again**, then run `install.yml`.
+
+The secret key in Vault must be the same one the backup was made with.
+
+## SES key rotation
+
+Vault rotates the `ses_smtp` key every 30 days and deletes the old one. `authentik-ses-sync.timer` on `service` re-runs the docker-host play every day. That play derives the SMTP password from the current key (`files/ses_smtp_password.py`) and restarts only the worker, because only the worker sends email. The sign-in pages stay up.
