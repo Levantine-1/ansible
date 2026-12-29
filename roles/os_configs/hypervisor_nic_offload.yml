@@ -1,0 +1,60 @@
+---
+# Work around the Intel e1000e "Detected Hardware Unit Hang" on the Proxmox
+# hosts: switch off TCP/generic segmentation offload on every e1000e NIC at
+# boot.
+#
+# Why: on 2026-12-18 and again on 2026-12-20 (01:20-01:28 UTC) fx8200's nic2,
+# the uplink of vmbr1 (the lab LAN, 192.168.1.0/24), hung: the kernel logged
+# "e1000e ... nic2: Detected Hardware Unit Hang" every 4 seconds and every VM
+# on fx8200 (dockerhost2, the Percona cluster, proxysql, kube-c-00, frigate,
+# theia) dropped off the network while still running, so most public sites
+# returned 502. This is a long-standing e1000e driver/hardware bug triggered by
+# TSO. The standard fix is TSO/GSO off; the CPU cost at these speeds is
+# negligible.
+#
+# Recovery if it ever happens again anyway (on the hypervisor):
+#   sudo ethtool -K nic2 tso off gso off; sudo ip link set nic2 down; sleep 2; sudo ip link set nic2 up
+#
+# A systemd unit rather than a post-up line in /etc/network/interfaces, so this
+# never touches the hypervisor's network config.
+- name: Disable segmentation offload on e1000e NICs
+  hosts: ProxmoxHosts
+  become: yes
+
+  tasks:
+    - name: Deploy the offload workaround unit
+      copy:
+        dest: /etc/systemd/system/e1000e-offload-off.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Disable TSO/GSO on e1000e NICs (Hardware Unit Hang workaround)
+          After=network.target
+          Wants=network.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'for n in /sys/class/net/*; do n=$(basename $n); [ "$(basename $(readlink -f /sys/class/net/$n/device/driver 2>/dev/null) 2>/dev/null)" = e1000e ] && /usr/sbin/ethtool -K $n tso off gso off && echo "offload off: $n"; done; true'
+
+          [Install]
+          WantedBy=multi-user.target
+      register: offload_unit
+
+    - name: Enable and apply it now
+      systemd:
+        name: e1000e-offload-off.service
+        enabled: yes
+        state: "{{ 'restarted' if offload_unit.changed else 'started' }}"
+        daemon_reload: "{{ offload_unit.changed }}"
+
+    - name: Show which NICs it covered
+      command: journalctl -u e1000e-offload-off.service -n 5 --no-pager -o cat
+      register: offload_log
+      changed_when: false
+
+    - name: Report
+      debug:
+        var: offload_log.stdout_lines
