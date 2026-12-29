@@ -21,6 +21,8 @@
 #                data (an old Immich original, the file browser) -- fine
 #   reattached   the disk was re-enumerated (re-plug, re-authorize, reboot):
 #                its I/O counter went back down. Not alerted on.
+#   maintenance  within 30 min of a cold_array/install.yml run, which reads
+#                the disks on purpose. Not alerted on.
 #   unexplained  none of the above: something on this host touched the disks.
 #                Logged with evidence and alerted on (ArrayWokeUnexplained).
 set -u
@@ -84,7 +86,9 @@ array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
             # re-authorized, host rebooted): "reattached", not a wake-up to
             # chase -- the kernel's partition scan is what touched it.
             rm -f "$STATE/asleep.$name"
+            maint=$(stat -c %Y "$STATE/maintenance" 2>/dev/null || echo 0)
             if [ "$io" -lt "$slept_at" ]; then cause=reattached
+            elif [ $(( now - maint )) -lt 1800 ]; then cause=maintenance
             elif [ "$in_window" = 1 ]; then cause=window
             elif [ "$nfs_moved" -gt 0 ]; then cause=requested
             else cause=unexplained
@@ -113,7 +117,7 @@ array_disk_active{disk=\"$name\",serial=\"$serial\"} -1"
     metrics="$metrics
 array_disk_active{disk=\"$name\",serial=\"$serial\"} $state
 array_disk_idle_seconds{disk=\"$name\"} $(( now - last_io ))"
-    for cause in window requested reattached unexplained; do
+    for cause in window requested reattached maintenance unexplained; do
         metrics="$metrics
 array_spinups_total{disk=\"$name\",cause=\"$cause\"} $(cat "$STATE/spinups.$name.$cause" 2>/dev/null || echo 0)"
     done

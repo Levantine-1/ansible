@@ -47,6 +47,20 @@
           delete that file, then re-run this playbook.
       when: quarantine_flag.stat.exists
 
+    # This run will read the disks (labels, mounts): tell the wake watcher, so
+    # the wake-ups it causes count as "maintenance" rather than "unexplained".
+    - name: State directory
+      file:
+        path: /var/lib/cold-array
+        state: directory
+        mode: "0755"
+
+    - name: Mark a maintenance window for the wake watcher
+      file:
+        path: /var/lib/cold-array/maintenance
+        state: touch
+      changed_when: false
+
     # A previous quarantine took the enclosure off the bus; the flag is gone
     # now (above), so a person has decided to bring it back.
     - name: Re-authorize the enclosure if a quarantine deauthorized it
@@ -187,7 +201,7 @@
       changed_when: immut.stdout | trim != ''
 
     # --- scripts, config, units ---------------------------------------------------
-    - name: Config directory and state
+    - name: Config directory and state (state dir also made above for the marker)
       file:
         path: "{{ item }}"
         state: directory
