@@ -560,3 +560,80 @@ groups:
             Prometheus can't scrape {{ $labels.instance }} over WireGuard. Check
             `systemctl status crowdsec crowdsec-firewall-bouncer` on the bastion,
             and that wg0 is up. Sites keep serving; only the filtering is off.
+
+  # ---------------------------------------------------------------------
+  # Cold array (roles/applications/cold_array) and Immich's S3 archive.
+  # Metrics come from node_exporter textfiles on the 3800XT and the immich VM.
+  - name: cold-array
+    rules:
+      - alert: ArrayQuarantined
+        expr: array_quarantined == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cold array QUARANTINED on the 3800XT -- waiting for you"
+          description: >-
+            A disk showed signs of failing ({{ with query "array_quarantine_info" }}{{ (index . 0).Labels.reason }}{{ end }}).
+            The five drives are one batch, so the whole array was taken out of
+            service: clients detached, everything unmounted, disks stopped and
+            the enclosure taken off USB. Immich keeps working from flash (its
+            originals are also in S3 Deep Archive). DO NOT restart, remount or
+            rebind anything array-related -- a person investigates, then
+            removes /etc/cold-array/QUARANTINED and re-runs
+            roles/applications/cold_array/install.yml. See docs/cold-array.md.
+
+      - alert: ArrayWokeUnexplained
+        expr: increase(array_spinups_total{cause="unexplained"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array disk {{ $labels.disk }} woke up for no known reason"
+          description: >-
+            Outside the nightly window and with no NFS request, something on
+            the 3800XT touched the array. The journal line `WAKE {{ $labels.disk }}
+            ... cause=unexplained` (tag cold-array) lists the top I/O processes
+            and open files at the time. Find what did it and stop it -- every
+            spin-up wears these irreplaceable drives.
+
+      - alert: ArraySpinupsHigh
+        expr: sum by (disk) (increase(array_spinups_total[24h])) > 6
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array disk {{ $labels.disk }} spun up {{ $value | humanize }} times in 24h"
+          description: >-
+            The target is about once a day plus the odd cold read. Check the
+            cold-array journal for WAKE lines and their causes.
+
+      - alert: ArraySyncStale
+        expr: (time() - array_last_sync_timestamp > 36 * 3600) and on() array_quarantined == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array: no successful SnapRAID sync for over 36 hours"
+          description: >-
+            Files written since the last sync aren't protected by parity yet.
+            Check `journalctl -u cold-array-nightly -t cold-array-snapraid` on
+            the 3800XT.
+
+      - alert: ArrayWatcherStale
+        expr: time() - array_watch_last_run_timestamp > 15 * 60
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array wake watcher hasn't run for 15+ minutes"
+          description: >-
+            Without it the array's disks are never spun down and wake-ups go
+            uncounted. Check cold-array-wake-watch.timer on the 3800XT.
+
+      - alert: ImmichArchiveStale
+        expr: (time() - immich_archive_last_success_timestamp > 6 * 3600) or immich_archive_backlog_bytes > 1e9
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich's S3 Deep Archive copy is behind"
+          description: >-
+            immich-s3-archive on the immich VM hasn't caught up in 6 hours (or
+            over 1 GB is waiting). New photos exist only on flash until it
+            does. Check `journalctl -u immich-s3-archive` there (Vault sealed?
+            the immich_archive key? network?).

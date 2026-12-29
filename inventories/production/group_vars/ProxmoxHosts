@@ -6,3 +6,10 @@
 # (found 2026-11-11 deploying roles/os_configs/hypervisor_wol.yml). Same fix
 # as BastionHosts' inline ansible_ssh_private_key_file.
 ansible_ssh_private_key_file: /home/automation/.ssh/automation.pem
+
+# The hypervisors resolve DNS through public resolvers (1.1.1.1), which don't
+# know *.internal.levantine.io, so promtail's default Loki URL never resolved
+# here and their journals never reached Loki (found 2026-12-28 while wiring
+# the cold array's alerts). Push to service's home-LAN address instead, which
+# both hosts reach directly.
+promtail_loki_url: http://10.69.69.50:3100/loki/api/v1/push

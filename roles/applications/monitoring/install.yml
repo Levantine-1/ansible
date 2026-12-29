@@ -100,6 +100,15 @@
         mode: "0644"
       register: loki_rules
 
+    - name: Deploy Loki storage alert rules (cold array USB health)
+      copy:
+        src: files/loki_storage_rules.yml
+        dest: /opt/monitoring/loki-rules/storage.yml
+        owner: automation
+        group: automation
+        mode: "0644"
+      register: loki_storage_rules
+
     - name: Deploy alertmanager.yml (templated to point at zammad-relay)
       template:
         src: templates/alertmanager.yml.j2
@@ -160,7 +169,7 @@
       # nothing restarted Loki at all, so a loki-config.yml change only took
       # effect at the next host reboot.
       command: docker restart loki
-      when: loki_rules.changed or (static_configs.results | selectattr('item', 'eq', 'loki-config.yml') | selectattr('changed') | list | length > 0)
+      when: loki_rules.changed or loki_storage_rules.changed or (static_configs.results | selectattr('item', 'eq', 'loki-config.yml') | selectattr('changed') | list | length > 0)
 
     - name: Restart Alertmanager if its config changed
       command: docker restart alertmanager

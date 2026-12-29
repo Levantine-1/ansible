@@ -1,0 +1,22 @@
+# Managed by ansible (roles/applications/monitoring). Do not edit.
+# Loki ruler rules for the cold array (roles/applications/cold_array). Not
+# security: no category=security label, so no fast-path escalation.
+groups:
+  - name: cold-array-logs
+    rules:
+      # The enclosure's JMicron JMS567 bridge over UAS: a known weak spot. A
+      # reset alone is the enclosure, not a disk (disk I/O errors quarantine
+      # the array by themselves, see array-ioerror-watch). Repeated resets
+      # mean a cable, port or bridge problem worth fixing before it becomes one.
+      - alert: ArrayUsbResets
+        expr: >-
+          sum(count_over_time({job="journal", instance=~"10.69.69.40.*"} |~ "uas_eh_abort_handler|reset SuperSpeed (Gen 1 )?USB device" [15m])) > 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "USB resets on the cold array's enclosure (3800XT)"
+          description: >-
+            The kernel reset the enclosure's USB link {{ $value }} times in 15
+            minutes. Check the cable and port; `journalctl -k | grep -i uas` on
+            the 3800XT.
