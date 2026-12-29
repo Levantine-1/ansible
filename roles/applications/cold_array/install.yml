@@ -531,20 +531,28 @@
         daemon_reload: yes
       when: mount_units.changed or automount_units.changed
 
+    - name: Automount unit names
+      command: "systemd-escape -p --suffix=automount {{ item.path }}"
+      register: automount_names
+      changed_when: false
+      loop: "{{ c.mounts }}"
+      loop_control:
+        label: "{{ item.path }}"
+
     # One-time switch from plain mounts: systemd won't put an automount on a
-    # path that's already mounted, so drop the plain mount first.
+    # path that's already mounted, so drop the plain mount first. Unit names
+    # contain backslashes (\x2d), hence the single quotes.
     - name: Switch each mount to its automount
       shell: |
-        a={{ item.stdout | regex_replace('\\.mount$', '.automount') }}
-        systemctl is-active --quiet "$a" && exit 0
-        systemctl disable --quiet {{ item.stdout }} 2>/dev/null || true
-        systemctl stop {{ item.stdout }}
-        systemctl enable --now "$a" && echo switched
+        systemctl is-active --quiet '{{ item.1.stdout }}' && exit 0
+        systemctl disable --quiet '{{ item.0.stdout }}' 2>/dev/null || true
+        systemctl stop '{{ item.0.stdout }}'
+        systemctl enable --now '{{ item.1.stdout }}' && echo switched
       register: switched
       changed_when: "'switched' in switched.stdout"
-      loop: "{{ unit_names.results }}"
+      loop: "{{ unit_names.results | zip(automount_names.results) | list }}"
       loop_control:
-        label: "{{ item.item.path }}"
+        label: "{{ item.0.item.path }}"
 
     - name: Touch each mount so it's mounted now
       command: "ls {{ item.path }}"
