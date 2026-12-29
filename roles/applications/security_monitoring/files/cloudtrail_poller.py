@@ -38,7 +38,9 @@ Usage:
                                          # about 7 days old
   cloudtrail_poller.py --self-test       # push one synthetic "leaked key"
                                          # event (test=true) to exercise the
-                                         # whole alert path
+                                         # whole alert path, free: the agent
+                                         # stops before Claude. Add
+                                         # --with-claude to include it (paid)
   cloudtrail_poller.py --dry-run         # print, push nothing
 """
 import argparse
@@ -291,7 +293,7 @@ def heartbeat(msg, dry_run):
 
 # ---------------------------------------------------------------- main ----
 
-def self_test(dry_run):
+def self_test(dry_run, with_claude=False):
     t = now_utc()
     rec = {
         "event_id": f"selftest-{int(t.timestamp())}",
@@ -308,6 +310,8 @@ def self_test(dry_run):
         "error_code": "",
         "test": True,
     }
+    if with_claude:
+        rec["with_claude"] = True
     push({(("job", "cloudtrail"), ("account", "main"), ("region", HOME_REGION)): [(t, json.dumps(rec))]}, dry_run)
     log("pushed a synthetic test event: AwsKeyUsedFromUnknownIpTest should fire within ~2 minutes")
 
@@ -377,10 +381,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--backfill-hours", type=int, default=0)
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--with-claude", action="store_true", help="with --self-test: run the paid tier too")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
     if args.self_test:
-        self_test(args.dry_run)
+        self_test(args.dry_run, args.with_claude)
         return 0
     return run(args)
 

@@ -49,6 +49,42 @@ def is_test(incident):
     return str(labels(incident).get("test", "")).lower() == "true"
 
 
+def wants_claude(incident):
+    """A test alert raised with --with-claude: run the paid tiers for real."""
+    return str(labels(incident).get("with_claude", "")).lower() == "true"
+
+
+# Who did it. Two alerts with the same values here are one event.
+ACTOR_LABELS = ("account", "principal", "access_key_id", "source_ip", "ip", "source", "user", "who")
+
+
+def _actor(incident):
+    lab = labels(incident)
+    return tuple(str(lab.get(k, "")) for k in ACTOR_LABELS)
+
+
+def _place(incident):
+    lab = labels(incident)
+    return lab.get("host") or lab.get("instance") or ""
+
+
+def shared_run(incident, candidates):
+    """The already-investigated incident this one belongs to, or None.
+
+    Same alert, same actor. A new IP or user always gets its own run, and so
+    does a known actor turning up on another host AFTER the earlier
+    investigation began: that is the attack spreading, which it couldn't see.
+    """
+    if not any(_actor(incident)):
+        return None
+    for peer in candidates:
+        if _actor(peer) != _actor(incident) or is_test(peer) != is_test(incident):
+            continue
+        if _place(peer) == _place(incident) or (incident.get("received_at") or 0) <= (peer.get("claimed_at") or 0):
+            return peer
+    return None
+
+
 def _q(value):
     """Quote a label value for a LogQL line filter."""
     return json.dumps(str(value))

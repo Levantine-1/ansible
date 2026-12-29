@@ -84,6 +84,18 @@ rules:
     target: livecam
     verify: {type: http, url: "https://livecam-lan.levantine.io/login"}
 
+  # Clipboard was the only real, restartable outage among December 2026's
+  # Claude runs (tickets 16323, 16325). No persistent state in the container.
+  - alert: ProbeFailed
+    host: dockerhost1
+    service: clipboard
+    action: restart_container
+    target: clipboard
+    verify: {type: probe_target}
+
+  # Not here on purpose: Home Assistant (it drives the AC in the baby's room)
+  # and the file browser (it serves the cold array).
+
   - alert: ProbeFailed
     host: dockerhost2
     # No `service:` -- matches any of the jwilder-fronted demo apps on
@@ -93,6 +105,16 @@ rules:
     action: restart_container
     target: "{service}"
     verify: {type: probe_target}
+
+  # --- Immich -----------------------------------------------------------
+  # Only the web container: its database and machine learning are separate.
+  # The VM runs background jobs on start, so give it longer to answer.
+  - alert: ProbeFailed
+    host: immich
+    service: immich
+    action: restart_container
+    target: immich_server
+    verify: {type: probe_target, max_wait_seconds: 240}
 
   # --- theia ------------------------------------------------------------
   # target was `theia` until 2026-09-03 -- there is no systemd unit by that

@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS api_usage (
     output_tokens       INTEGER DEFAULT 0,
     cache_write_tokens  INTEGER DEFAULT 0,
     cache_read_tokens   INTEGER DEFAULT 0,
-    cost_usd            REAL DEFAULT 0
+    cost_usd            REAL DEFAULT 0,
+    model               TEXT DEFAULT '',
+    reason_code         TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON api_usage(ts);
 
@@ -88,6 +90,13 @@ CREATE INDEX IF NOT EXISTS idx_usage_ts ON api_usage(ts);
 CREATE TABLE IF NOT EXISTS toggles (
     name     TEXT PRIMARY KEY,
     enabled  INTEGER NOT NULL
+);
+
+-- One-off facts the worker must remember across restarts: the open "refill
+-- credits" ticket, and which months already got a spend notice.
+CREATE TABLE IF NOT EXISTS flags (
+    name   TEXT PRIMARY KEY,
+    value  TEXT
 );
 """
 
@@ -119,6 +128,22 @@ def init():
         # re-runnable against both a fresh and an already-migrated database.
         try:
             conn.execute("ALTER TABLE incidents ADD COLUMN retry_count INTEGER DEFAULT 0")
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+        try:
+            conn.execute("ALTER TABLE api_usage ADD COLUMN model TEXT DEFAULT ''")
+            conn.execute("ALTER TABLE api_usage ADD COLUMN reason_code TEXT DEFAULT ''")
+            # Rows from before the ladder were all claude-sonnet-5, costed at
+            # 1.5x its real price. Runs once: only when the column is new.
+            for row in conn.execute("SELECT * FROM api_usage").fetchall():
+                cost = config.estimate_cost({
+                    "input_tokens": row["input_tokens"], "output_tokens": row["output_tokens"],
+                    "cache_creation_input_tokens": row["cache_write_tokens"],
+                    "cache_read_input_tokens": row["cache_read_tokens"],
+                }, "claude-sonnet-5")
+                conn.execute("UPDATE api_usage SET model='claude-sonnet-5', cost_usd=? WHERE id=?", (cost, row["id"]))
             conn.commit()
         except sqlite3.OperationalError as e:
             if "duplicate column" not in str(e).lower():
@@ -532,12 +557,116 @@ def recent_incidents_for_host(host, window_seconds, exclude_incident_id):
         conn.close()
 
 
-def record_usage(kind, incident_id, usage, cost):
+def get_flag(name):
+    conn = connect()
+    try:
+        row = conn.execute("SELECT value FROM flags WHERE name=?", (name,)).fetchone()
+        return row["value"] if row else None
+    finally:
+        conn.close()
+
+
+def set_flag(name, value):
+    """Set a flag, or clear it with value=None."""
+    conn = connect()
+    try:
+        if value is None:
+            conn.execute("DELETE FROM flags WHERE name=?", (name,))
+        else:
+            conn.execute("INSERT INTO flags (name, value) VALUES (?, ?) "
+                         "ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, str(value)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def blocked_ticket_ids():
+    """Tickets whose latest incident is parked because the Anthropic account
+    refused us (empty credits, dead key), oldest first."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """SELECT ticket_id FROM incidents i WHERE state='done' AND outcome='escalation_blocked'
+               AND ticket_id IS NOT NULL
+               AND id=(SELECT MAX(id) FROM incidents WHERE ticket_id=i.ticket_id) ORDER BY id"""
+        ).fetchall()
+        return [r["ticket_id"] for r in rows]
+    finally:
+        conn.close()
+
+
+def actions_for_incident(incident_id):
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT * FROM actions WHERE incident_id=? ORDER BY ts", (incident_id,)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+# Outcomes where nothing was really wrong, or another ticket carried the work.
+_NOT_AN_OCCURRENCE = ("self_resolved", "transient", "storm_child", "host_cluster_child", "self_excluded",
+                      "security_test", "security_grouped", "test_stopped", "superseded")
+
+
+def earlier_occurrences(alertname, instance, seconds, exclude_incident_id):
+    """Earlier real incidents of this same alert on this same instance, newest first."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"""SELECT * FROM incidents WHERE alertname=? AND COALESCE(instance,'')=? AND received_at >= ?
+                AND id != COALESCE(?, -1) AND state='done'
+                AND COALESCE(outcome,'') NOT IN ({",".join("?" * len(_NOT_AN_OCCURRENCE))})
+                ORDER BY received_at DESC""",
+            (alertname, instance or "", time.time() - seconds, exclude_incident_id, *_NOT_AN_OCCURRENCE),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def escalated_security_since(alertname, seconds, exclude_incident_id):
+    """Security incidents of this alert that Claude investigated recently, newest first."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """SELECT * FROM incidents WHERE alertname=? AND outcome='security_escalated' AND state='done'
+               AND received_at >= ? AND id != ? ORDER BY received_at DESC""",
+            (alertname, time.time() - seconds, exclude_incident_id),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def escalation_report(since):
+    """Paid runs since a timestamp by alert, model and reason, costliest first.
+    The query that shows which alert to fix next."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """SELECT COALESCE(i.alertname, '(manual)') alertname, u.model, u.reason_code,
+                      COUNT(DISTINCT u.incident_id) incidents, SUM(u.cost_usd) cost
+               FROM api_usage u LEFT JOIN incidents i ON i.id=u.incident_id
+               WHERE u.ts >= ? GROUP BY 1, 2, 3 ORDER BY cost DESC""", (since,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def month_start():
+    now = time.localtime()
+    return time.mktime((now.tm_year, now.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+
+
+def record_usage(kind, incident_id, usage, cost, model="", reason_code=""):
     conn = connect()
     try:
         conn.execute(
             """INSERT INTO api_usage (ts, kind, incident_id, input_tokens, output_tokens,
-               cache_write_tokens, cache_read_tokens, cost_usd) VALUES (?,?,?,?,?,?,?,?)""",
+               cache_write_tokens, cache_read_tokens, cost_usd, model, reason_code)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (
                 time.time(),
                 kind,
@@ -547,6 +676,8 @@ def record_usage(kind, incident_id, usage, cost):
                 usage.get("cache_creation_input_tokens", 0),
                 usage.get("cache_read_input_tokens", 0),
                 cost,
+                model,
+                reason_code,
             ),
         )
         conn.commit()
@@ -561,11 +692,10 @@ def month_spend():
     resets -- a rolling 30-day window here would drift out of step with the
     hard cap and could refuse to work while real budget remained.
     """
-    now = time.localtime()
-    start = time.mktime((now.tm_year, now.tm_mon, 1, 0, 0, 0, 0, 0, -1))
     conn = connect()
     try:
-        row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) s FROM api_usage WHERE ts >= ?", (start,)).fetchone()
+        row = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) s FROM api_usage WHERE ts >= ?",
+                           (month_start(),)).fetchone()
         return row["s"]
     finally:
         conn.close()

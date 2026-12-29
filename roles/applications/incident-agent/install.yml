@@ -2,8 +2,8 @@
 # Automated incident triage: responds to the Zammad tickets that
 # roles/applications/monitoring's zammad_relay.py creates from Alertmanager
 # alerts. Three tiers -- deterministic rules that decide and act, a small local
-# model (Ollama) that explains and classifies, and Claude Sonnet for genuine
-# escalations.
+# model (Ollama) that explains and classifies, then Claude Haiku, then Claude
+# Sonnet, each step up needing a justification posted on the ticket.
 #
 # Runs on its own VM rather than on `service` because CPU inference is a
 # sustained multi-core burn and `service` was right-sized against measured
@@ -22,7 +22,8 @@
 
   vars:
     incident_agent_ollama_model: phi4-mini
-    incident_agent_claude_model: claude-sonnet-5
+    incident_agent_haiku_model: claude-haiku-5-5
+    incident_agent_claude_model: claude-sonnet-5-6
     incident_agent_budget_usd: 20
     # The controller (`service`) is hand-bootstrapped and holds the fleet's
     # automation key; there is no other distribution mechanism for it in this
@@ -199,7 +200,7 @@
       pip:
         name:
           - PyYAML
-          - anthropic
+          - anthropic>=1.0
         state: present
         virtualenv: "{{ incident_agent_home }}/venv"
       register: pip_install
@@ -241,6 +242,7 @@
       loop:
         - fleet.yml
         - restart_allowlist.yml
+        - human_only.yml
         - diagnostics.yml
         - AGENT_CONTEXT.md
       register: agent_config

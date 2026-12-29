@@ -21,7 +21,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from incident_agent import claude, collect, config, llm, observability, remote, security, store, zammad  # noqa: E402
+from incident_agent import claude, collect, config, containment, llm, observability, remote, security, store, zammad  # noqa: E402
 
 # Only one worker may ever be actively claiming incidents at a time
 # (2026-08-24, per explicit request). store.claim_next()'s own UPDATE...WHERE
@@ -485,7 +485,7 @@ def _try_llm_action(incident, bundle, steps, extra_context=None, rule_for_verify
     return True, analysis, action_note_text
 
 
-def _escalation_rationale(incident, reason, analysis):
+def _escalation_rationale(incident, reason, analysis, reason_code="cause_unclear", start="haiku"):
     """Explain, on the ticket, why this incident is being handed to Claude.
 
     Deliberately reports only inputs already computed by the caller -- this
@@ -493,7 +493,18 @@ def _escalation_rationale(incident, reason, analysis):
     modes to justify itself.
     """
     host = incident.get("host")
-    lines = [f"Trigger: {reason.strip()}", ""]
+    model = config.TIERS[start]["model"]
+    lines = [f"Reason: {reason_code} ({claude.REASON_CODES[reason_code]})",
+             f"Next tier: {model}", f"Trigger: {reason.strip()}", ""]
+
+    actions = store.actions_for_incident(incident["id"]) if incident.get("id") else []
+    lines.append("Tried so far:" if actions else "Tried so far: nothing; no automated action was permitted or available.")
+    lines += [f"  - {a['action']} {a['target'] or a['host'] or ''} -> {a['result']}: {(a['detail'] or '').strip()[:200]}"
+              for a in actions]
+    lines += ["", "What the next tier can do that this one can't: read logs, metrics and the host itself, follow "
+              "the evidence, and act within the host policy"
+              + (". Repeats start at Sonnet, to find the root cause rather than repeat the fix."
+                 if reason_code == "repeat_incident" else "."), ""]
 
     if host:
         pol = config.host_policy(host)
@@ -533,17 +544,134 @@ def _escalation_rationale(incident, reason, analysis):
             "Escalation proceeds rather than silently dropping the incident."
         )
 
-    lines += ["", "Escalation is the default when no automated remediation is permitted or "
-              "available; it is not a judgement that this is severe."]
+    lines += ["", "The free tiers can't write a justification of their own, so this one is built by the "
+              "script from recorded facts. It is not a judgement that this is severe."]
     return "\n".join(lines)
 
 
-def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None):
-    """Hand off to Sonnet and record whatever comes back.
+def _stop_test(incident):
+    """End a test alert (test=true) before the paid tiers. True if it was one."""
+    if not security.is_test(incident) or security.wants_claude(incident):
+        return False
+    ticket_id = incident.get("ticket_id")
+    body = ("This was a test alert (test=true). Everything up to the paid tiers ran, and it stops here so that "
+            "testing costs nothing. To include Claude, raise it with --with-claude.")
+    _tag(ticket_id, "test")
+    if ticket_id:
+        try:
+            zammad.close_ticket(ticket_id, "Test passed -- stopped before Claude", body, internal=False,
+                                author="script: test alert check")
+        except zammad.ZammadError as e:
+            log(f"could not close test ticket {ticket_id}: {e}")
+    store.finish(incident["id"], "test_stopped", "test alert, stopped before the paid tiers")
+    log(f"incident {incident['id']}: test alert, stopped before the paid tiers")
+    return True
+
+
+def _repeat_context(incident):
+    """(is_repeat, text) for an alert that keeps coming back. The text carries
+    the earlier findings and fixes, so nobody re-derives them."""
+    earlier = store.earlier_occurrences(
+        incident.get("alertname"), incident.get("instance"), config.REPEAT_DAYS * 86400, incident.get("id"))
+    if not earlier:
+        return False, ""
+    lines = [f"\n--- This same alert fired {len(earlier)} time(s) before in {config.REPEAT_DAYS} days ---"]
+    for row in earlier[:5]:
+        when = time.strftime("%a %d %b %H:%M", time.localtime(row["received_at"] or 0))
+        lines.append(f"- {when}, ticket #{row['ticket_number']} -> {row['outcome']}")
+        if row.get("detail"):
+            lines.append(f"  {row['detail'].strip()[:1200]}")
+    return len(earlier) + 1 >= config.REPEAT_COUNT, "\n".join(lines) + "\n"
+
+
+def _park(incident, result):
+    """The Anthropic account refused us. Hold this incident, and raise one
+    ticket for the owner however many incidents pile up behind it."""
+    ticket_id, billing = incident.get("ticket_id"), result.get("kind") == "billing"
+    what = "The Anthropic credits have run out" if billing else "The Anthropic API key was refused"
+    _note(ticket_id, f"Waiting: {what[0].lower() + what[1:]}",
+          f"{what}, so Claude could not investigate this. It is parked and starts again by itself once the "
+          f"account works (checked every {config.CONNECTIVITY_RECOVERY_CHECK_SECONDS // 60} minutes).\n\n"
+          f"```\n{(result.get('detail') or '')[:1500]}\n```", author="script: escalation gate (account)")
+    _tag(ticket_id, "waiting-for-claude")
+    # Stored before anything that can fail: this row is what gets resumed.
+    store.finish(incident["id"], "escalation_blocked", result.get("detail", ""))
+    if store.get_flag("account_ticket"):
+        return
+    todo = ("Add credits at https://platform.claude.com (Settings, Billing). If there are credits left, a spend "
+            "limit there has been reached: raise it." if billing else
+            "Create a key in the Anthropic Console, store it in Vault at kv/anthropic/incident-agent (api_key), "
+            "then run roles/applications/incident-agent/install.yml.")
+    try:
+        ticket = zammad.create_ticket(
+            "Refill credits: the incident agent can't use Claude" if billing
+            else "The incident agent's Anthropic API key was refused",
+            f"{what}. Incidents that need Claude are parked; rules, restarts and the local model still work.\n\n"
+            f"**What to do:** {todo}\n\nParked incidents then resume by themselves and this ticket closes.")
+    except zammad.ZammadError as e:
+        log(f"could not raise the account ticket: {e}")
+        return
+    if ticket and ticket.get("id"):
+        store.set_flag("account_ticket", ticket["id"])
+        _assign_to_human(ticket["id"])
+
+
+def _resume_blocked_tickets():
+    """Restart incidents parked by _park() once the account works again."""
+    parked, notice = store.blocked_ticket_ids(), store.get_flag("account_ticket")
+    if not (parked or notice) or not config.ANTHROPIC_API_KEY or not config.claude_enabled():
+        return
+    if claude.probe_account() is not None:
+        return
+    for ticket_id in parked:
+        try:
+            still_open = zammad.is_open(zammad.get_ticket(ticket_id))
+        except zammad.ZammadError:
+            still_open = True
+        incident_id = store.requeue_by_ticket_id(ticket_id)
+        for tag in ("waiting-for-claude", "needs-human"):
+            try:
+                zammad.remove_tag(ticket_id, tag)
+            except zammad.ZammadError as e:
+                log(f"could not remove '{tag}' from ticket {ticket_id}: {e}")
+        if not still_open:
+            store.finish(incident_id, "superseded", "ticket was closed while waiting for the account")
+            continue
+        log(f"account works again -- resuming ticket {ticket_id} (incident {incident_id})")
+        _note(ticket_id, "Claude is available again -- resuming",
+              "The Anthropic account works again, so this is re-queued for a fresh look.",
+              author="script: account recovery")
+    if notice:
+        try:
+            zammad.close_ticket(int(notice), "Working again", f"The account works again. Resumed {len(parked)} "
+                                "parked incident(s).", internal=False, author="script: account recovery")
+        except zammad.ZammadError as e:
+            log(f"could not close account ticket {notice}: {e}")
+        store.set_flag("account_ticket", None)
+
+
+def _spend_notice():
+    """One ticket a month when spend passes the budget figure. Nothing stops."""
+    spent, flag = store.month_spend(), time.strftime("spend_notice:%Y-%m")
+    if spent < config.BUDGET_MONTHLY_USD or store.get_flag(flag):
+        return
+    rows = "\n".join(f"- ${r['cost']:.2f}  {r['alertname']}  ({r['model']}, {r['reason_code'] or 'before 2026-12-29'}, "
+                     f"{r['incidents']} incident(s))" for r in store.escalation_report(store.month_start())[:15])
+    try:
+        zammad.create_ticket(
+            f"Claude spend passed ${config.BUDGET_MONTHLY_USD:.0f} this month",
+            f"Estimated ${spent:.2f} so far. Nothing has stopped; this is the only notice this month.\n\n"
+            f"Where it went:\n{rows}\n\nThe top line is the alert to fix or tune next.")
+        store.set_flag(flag, "sent")
+    except zammad.ZammadError as e:
+        log(f"could not raise the spend notice: {e}")
+
+
+def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None, reason_code="cause_unclear"):
+    """Hand off to the paid ladder and record whatever comes back.
 
     As of 2026-08-24, per explicit request, EVERY escalation passes through
-    here first for the local model's classification -- with real veto power,
-    not just commentary. `analysis`, if the caller already obtained one this
+    here first for the local model's classification. `analysis`, if the caller already obtained one this
     same incident (the no-rule/rule-failed/verify-failed fallbacks,
     storm-parent's scope check), is reused rather than asking again for no
     new information. Callers with none of those in scope -- critical/
@@ -551,18 +679,16 @@ def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None):
     zero-consultation paths -- get a fresh call here, unconditionally, so
     every escalation path is covered uniformly rather than special-cased.
 
-    Veto: if the model classifies this as transient with real confidence AND
-    a fresh Alertmanager recheck independently confirms the alert has
-    actually cleared, the escalation is skipped entirely and the incident
-    resolves as transient instead -- the same dual-signal bar (model opinion
-    + deterministic confirmation) the no-rule branch's own transient-recheck
-    already requires, generalized here rather than trusting the model's
-    classification alone (confirmed unreliable alone, more than once this
-    session, for other judgment calls). A `None` analysis (model unavailable
-    or disabled) has nothing to veto with -- escalation proceeds, same
-    fail-open direction used everywhere else this session for that case.
+    The last gate is deterministic: if Alertmanager says the alert has cleared,
+    nothing is escalated. A `None` analysis (model unavailable or disabled)
+    doesn't stop anything.
     """
     ticket_id = incident.get("ticket_id")
+
+    if _stop_test(incident):
+        return
+    # A test alert run with --with-claude may never have been in Alertmanager.
+    check_firing = not security.is_test(incident)
 
     if analysis is None:
         analysis = llm.analyse(bundle_text, action_note=(
@@ -573,17 +699,28 @@ def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None):
     if analysis:
         _post_llm_finding(ticket_id, "Local model: escalation review", None, analysis)
 
-        if (
-            analysis["classification"] == "transient"
-            and analysis["confidence"] in ("medium", "high")
-            and observability.alert_is_firing(
-                incident.get("fingerprint"), incident.get("alertname"), incident.get("instance")
-            ) is False
-        ):
-            _tag(ticket_id, "auto-transient")
-            store.finish(incident["id"], "transient", analysis["summary"][:2000])
-            log(f"incident {incident['id']}: local model vetoed escalation -- transient, Alertmanager confirms cleared")
-            return
+    # Fresh check right before spending anything: the diagnostics and the local
+    # model take minutes, and an alert that cleared meanwhile needs no paid
+    # answer whatever the model made of it. If it comes back, that's a new
+    # incident, and the third in REPEAT_DAYS goes to Sonnet for the cause.
+    # None (Alertmanager unreachable) is not "cleared".
+    if check_firing and observability.alert_is_firing(
+        incident.get("fingerprint"), incident.get("alertname"), incident.get("instance")
+    ) is False:
+        summary = (analysis or {}).get("summary") or "cleared before escalation"
+        _note(ticket_id, "Cleared before escalation",
+              "Alertmanager no longer reports this alert firing, so it was not escalated.",
+              author="script: fresh check before a paid tier")
+        _tag(ticket_id, "auto-transient")
+        store.finish(incident["id"], "transient", summary[:2000])
+        log(f"incident {incident['id']}: cleared before escalation, no paid call")
+        return
+
+    repeat, repeat_text = _repeat_context(incident)
+    bundle_text += repeat_text
+    start = "haiku"
+    if repeat:
+        start, reason_code = "sonnet", "repeat_incident"
 
     log(f"escalating incident {incident['id']}: {reason}")
     _tag(ticket_id, "auto-escalated")
@@ -597,27 +734,30 @@ def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None):
     # reader was left to infer the decision from the one artifact that wasn't
     # the decision.
     _note(ticket_id, "Escalating to Claude -- why",
-          _escalation_rationale(incident, reason, analysis),
+          _escalation_rationale(incident, reason, analysis, reason_code, start),
           author="script: escalation decision")
 
-    result = claude.escalate(incident, bundle_text, reason)
+    result = claude.escalate(incident, bundle_text, reason, start=start, reason_code=reason_code,
+                             check_firing=check_firing)
+    if result["status"] == "blocked":
+        _park(incident, result)
+        return
 
     body = claude.format_result(result)
     if extra_note:
         body = f"{extra_note}\n\n{body}"
 
     # Claude only gets credit for content it actually wrote -- "completed"
-    # means it ran and produced this body; anything else (no API key, budget
-    # exhausted, disabled via the dashboard toggle, an error) is a script
+    # means it ran and produced this body; anything else (no API key,
+    # disabled via the dashboard toggle, an error) is a script
     # message reporting that it didn't, labeled with the specific reason
     # rather than the bare word "script" so it's clear at a glance why.
     _skip_labels = {
         "disabled": "script: escalation gate (disabled via dashboard)",
         "unavailable": "script: escalation gate (Claude tier unavailable)",
-        "budget_exhausted": "script: escalation gate (monthly budget exhausted)",
         "error": "script: escalation gate (error)",
     }
-    author = config.ANTHROPIC_MODEL if result["status"] == "completed" else _skip_labels.get(
+    author = result.get("model", config.ANTHROPIC_MODEL) if result["status"] == "completed" else _skip_labels.get(
         result["status"], "script: escalation gate"
     )
 
@@ -674,10 +814,12 @@ def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None):
     else:
         _note(ticket_id, "AI investigation (Claude)", body, internal=False, author=author)
         _tag(ticket_id, "needs-human")
+        _assign_to_human(ticket_id)
         store.finish(incident["id"], "escalated_unresolved", result.get("rca", "")[:2000], escalated=True)
 
 
-def _escalate_or_retry(incident, bundle, steps, reason, extra_note=None, analysis=None):
+def _escalate_or_retry(incident, bundle, steps, reason, extra_note=None, analysis=None,
+                       reason_code="cause_unclear"):
     """The routine-vs-disaster gate (2026-08-24), used wherever an
     unconditional _escalate() call used to sit for the critical-host,
     no-rule, and rule-failed paths.
@@ -726,7 +868,7 @@ def _escalate_or_retry(incident, bundle, steps, reason, extra_note=None, analysi
     ticket_id = incident.get("ticket_id")
 
     if not _hypervisor_unreachable(steps):
-        _escalate(incident, bundle, reason, extra_note=extra_note, analysis=analysis)
+        _escalate(incident, bundle, reason, extra_note=extra_note, analysis=analysis, reason_code=reason_code)
         return
 
     retry_cfg = config.unreachable_retry_config()
@@ -771,49 +913,124 @@ def _escalate_or_retry(incident, bundle, steps, reason, extra_note=None, analysi
     log(f"incident {incident['id']}: hypervisor for {host} still unreachable after {retry_cfg['max_retries']} retries, flagging for human, not escalating")
 
 
+SECURITY_SHARE_SECONDS = 3600
+
+
 def _handle_security(incident):
-    """Security fast path (2026-12-19): evidence, then straight to Claude.
+    """Security fast path (2026-12-19): evidence, then straight to Sonnet.
 
     Skips everything in handle() that assumes "cleared means fixed": the
-    grace-period self-resolve, storm and host clustering, and the local
-    model's transient veto. A log-window security alert clears 10-20 minutes
+    grace-period self-resolve, storm and host clustering, the local model and
+    the still-firing check. A log-window security alert clears 10-20 minutes
     after the event whether or not anything was done about it (see
-    incident_agent/security.py). The escalation gets the `contain` tool.
+    incident_agent/security.py). It also skips Haiku: our own activity no
+    longer raises these alerts, so what is left is by definition not ours, and
+    wrongly dismissing a real leak costs far more than the run.
 
     The ticket is never closed here, even if Claude reports it resolved: a
-    person reviews every security incident.
+    person reviews every security incident. Tests are the exception.
     """
     ticket_id = incident.get("ticket_id")
     _tag(ticket_id, "security")
-    if security.is_test(incident):
+    is_test = security.is_test(incident)
+    if is_test:
         _tag(ticket_id, "security-test")
+
+    peer = security.shared_run(
+        incident, store.escalated_security_since(incident.get("alertname"), SECURITY_SHARE_SECONDS, incident["id"]))
+    if peer:
+        if incident.get("ticket_number") and peer.get("ticket_id"):
+            try:
+                zammad.link_tickets(incident["ticket_number"], peer["ticket_id"])
+            except zammad.ZammadError as e:
+                log(f"security link failed: {e}")
+        _note(ticket_id, "Same event as an investigated ticket",
+              f"Same alert and same actor as ticket #{peer.get('ticket_number')}, which was investigated within the "
+              f"last hour. Read that ticket for the findings; this one was not investigated separately.",
+              internal=False, author="script: security grouping")
+        _tag(ticket_id, "needs-human")
+        _assign_to_human(ticket_id)
+        store.finish(incident["id"], "security_grouped", f"same event as ticket #{peer.get('ticket_number')}",
+                     parent_ticket_id=peer.get("ticket_id"))
+        log(f"security incident {incident['id']} grouped with {peer['id']}")
+        return
 
     bundle = security.evidence_bundle(incident)
     _note(ticket_id, f"Security evidence -- {incident.get('alertname')}", bundle,
           author="script: security evidence collector")
 
+    if is_test and not security.wants_claude(incident):
+        # Prove containment still works end to end; for a test it only dry-runs.
+        lab = security.labels(incident)
+        outcome = containment.run({
+            "action": "deactivate_aws_key", "account": lab.get("account") or "main",
+            "access_key_id": lab.get("access_key_id") or "AKIASELFTEST00000000",
+            "reason": "test alert: exercising the containment path"}, incident)
+        if not outcome.startswith("DRY RUN"):
+            # A broken containment path is what the test exists to find.
+            _note(ticket_id, "Test FAILED: containment did not dry-run", outcome, internal=False,
+                  author="script: test alert check")
+            _tag(ticket_id, "needs-human")
+            store.finish(incident["id"], "test_failed", outcome[:2000])
+            return
+        _stop_test(incident)
+        return
+
     reason = (
-        f"Security alert {incident.get('alertname')}. Security incidents skip the cheap tiers: "
-        f"the event may already be outside the rule's window, so 'cleared' says nothing about "
-        f"whether it was dealt with."
+        f"Security alert {incident.get('alertname')}. Our own activity no longer raises these, so this "
+        f"needs a judgement on whether it is an attack. The event may already be outside the rule's "
+        f"window, so 'cleared' says nothing about whether it was dealt with."
     )
     log(f"security incident {incident['id']} ({incident.get('alertname')}): escalating directly")
     _tag(ticket_id, "auto-escalated")
-    result = claude.escalate(incident, bundle, reason)
+    _note(ticket_id, "Escalating to Claude Sonnet -- why",
+          f"Reason: security_judgement ({claude.REASON_CODES['security_judgement']})\n"
+          f"Next tier: {config.ANTHROPIC_MODEL}\nTrigger: {reason}\n\n"
+          f"Tried so far: nothing. No free tier may judge or contain a security event.\n\n"
+          f"What the next tier can do that this one can't: weigh the evidence above, follow it across CloudTrail, "
+          f"SSH, Vault and edge logs, and contain a real compromise. Security events skip Haiku, because wrongly "
+          f"dismissing a real one costs far more than the run.", author="script: escalation decision")
+    result = claude.escalate(incident, bundle, reason, start="sonnet", reason_code="security_judgement",
+                             check_firing=False)
+    if result["status"] == "blocked":
+        _tag(ticket_id, "needs-human")
+        _assign_to_human(ticket_id)
+        _park(incident, result)
+        return
     body = claude.format_result(result)
-    author = config.ANTHROPIC_MODEL if result["status"] == "completed" else "script: escalation gate"
+    completed = result["status"] == "completed"
+    author = result.get("model", config.ANTHROPIC_MODEL) if completed else "script: escalation gate"
     _note(ticket_id, "AI investigation (Claude) -- security", body, internal=False, author=author)
     _tag(ticket_id, "needs-human")
     if ZAMMAD_ASSIGN_SECURITY:
         _assign_to_human(ticket_id)
-    outcome = "security_escalated" if result["status"] == "completed" else "escalation_unavailable"
-    store.finish(incident["id"], outcome, (result.get("rca") or result.get("detail") or "")[:2000],
-                 escalated=result["status"] == "completed")
+    store.finish(incident["id"], "security_escalated" if completed else "escalation_unavailable",
+                 (result.get("rca") or result.get("detail") or "")[:2000], escalated=completed)
 
 
 # Security tickets go to the human-admin account after investigation, so
 # they show up as "mine" in Zammad. Harmless no-op when that account isn't set.
 ZAMMAD_ASSIGN_SECURITY = True
+
+
+def _hand_to_owner(incident, pol, rule):
+    """human_only.yml: collect the evidence, pass on the instructions, stop."""
+    ticket_id, alertname = incident.get("ticket_id"), incident.get("alertname")
+    steps = collect.collect(alertname, incident.get("host"), incident.get("service"), incident.get("instance"))
+    notes = ([f"Host note: {pol['note']}"] if pol.get("note") else []) + collect.history_notes(incident)
+    _note(ticket_id, f"Automated diagnostics -- {alertname}", collect.format_bundle(incident, steps, notes),
+          author="script: diagnostic collector")
+    alert_says = security.annotations(incident).get("description") or incident.get("summary") or ""
+    _note(ticket_id, "This one needs you",
+          f"{rule.get('reason', '').strip()}\n\n**What to do:** {rule.get('next', '').strip()}\n\n"
+          f"**The alert says:** {alert_says.strip()}\n\n"
+          f"Nothing was restarted and no model was asked. The ticket closes by itself when the alert clears.",
+          internal=False, author="script: human_only.yml")
+    for tag in ("needs-human", "physical-intervention"):
+        _tag(ticket_id, tag)
+    _assign_to_human(ticket_id)
+    store.finish(incident["id"], "human_only", rule.get("reason", ""))
+    log(f"incident {incident['id']}: {alertname} is reserved for the owner, handed over")
 
 
 def handle(incident):
@@ -845,7 +1062,9 @@ def handle(incident):
         return
 
     # --- Grace period expiry: is this still a problem at all? ----------
-    firing = observability.alert_is_firing(incident.get("fingerprint"), alertname, incident.get("instance"))
+    # A synthetic --with-claude incident was never in Alertmanager.
+    firing = True if security.wants_claude(incident) and security.is_test(incident) else \
+        observability.alert_is_firing(incident.get("fingerprint"), alertname, incident.get("instance"))
     if firing is False:
         _note(
             ticket_id,
@@ -864,6 +1083,12 @@ def handle(incident):
         # Unreachable Alertmanager must not be read as "resolved" -- that would
         # make an outage affecting `service` silently discard every incident.
         log(f"incident {incident['id']}: Alertmanager unreachable, proceeding on the assumption the alert stands")
+
+    # --- Alerts reserved for a person ----------------------------------
+    rule = config.human_only_rule(alertname)
+    if rule:
+        _hand_to_owner(incident, pol, rule)
+        return
 
     # --- Storm detection ----------------------------------------------
     storm_cfg = config.storm_config()
@@ -1031,7 +1256,7 @@ def handle(incident):
             f"Restarting the app cannot fix this, so no automated action was taken. Check that "
             f"the renewed certificate reached the host serving it -- roles/os_configs/"
             f"deploySSLCerts.yml, run weekly by levantine-ssl-renew.timer on service."
-        ))
+        ), reason_code="needs_config_change")
         return
 
     if not rule:
@@ -1112,7 +1337,7 @@ def handle(incident):
             f"Flap guard tripped: {alertname} on {host} has already been auto-actioned {recent} times "
             f"in the last {guard.get('window_seconds', 3600) // 60} minutes. Restarting is clearly not "
             f"fixing the underlying problem -- find the real cause rather than bouncing it again."
-        ))
+        ), reason_code="fix_failed")
         return
 
     # --- Act -------------------------------------------------------------
@@ -1201,6 +1426,7 @@ def handle(incident):
             ),
             extra_note=action_failure_note,
             analysis=analysis,
+            reason_code="fix_failed",
         )
         return
 
@@ -1245,6 +1471,7 @@ def handle(incident):
             ),
             extra_note=action_note,
             analysis=analysis,
+            reason_code="fix_failed",
         )
         return
 
@@ -1380,6 +1607,8 @@ def main():
             if now - last_connectivity_check >= config.CONNECTIVITY_RECOVERY_CHECK_SECONDS:
                 last_connectivity_check = now
                 _retry_connectivity_parked_tickets()
+                _resume_blocked_tickets()
+                _spend_notice()
 
             incident = store.claim_next(config.MAX_CONCURRENT_TRIAGE)
             if incident is None:

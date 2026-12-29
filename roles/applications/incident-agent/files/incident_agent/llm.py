@@ -189,6 +189,19 @@ def _extract_json(text):
     return None
 
 
+def without_other_hosts(bundle_text):
+    """The bundle minus other hosts' past incidents. phi4-mini can't keep "this
+    happened elsewhere" apart from "this is happening here": on ticket 16345 it
+    blamed another container's outage. The paid tiers still get that block.
+
+    collect.history_notes() puts it last, so it ends where the steps begin."""
+    start = bundle_text.find("  No same-host precedent for ")
+    if start == -1:
+        return bundle_text
+    end = bundle_text.find("\n--- [", start)
+    return bundle_text[:start] + (bundle_text[end + 1:] if end != -1 else "")
+
+
 def analyse(bundle_text, action_note=""):
     """Summarise and classify a diagnostic bundle.
 
@@ -201,6 +214,7 @@ def analyse(bundle_text, action_note=""):
     """
     if not config.local_llm_enabled():
         return None
+    bundle_text = without_other_hosts(bundle_text)
 
     user = (
         f"{action_note}\n\n" if action_note else ""

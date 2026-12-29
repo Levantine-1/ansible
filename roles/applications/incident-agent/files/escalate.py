@@ -9,11 +9,14 @@ deserves a proper investigation after all.
 Usage:
     escalate.py --ticket 42 [--reason "..."]
     escalate.py --incident 7  [--reason "..."]
+    escalate.py --ticket 42 --tier sonnet # skip Haiku
     escalate.py --ticket 42 --dry-run     # show what would be sent, call nothing
+    escalate.py --report [days]           # paid runs by alert, tier and reason; default this month
 """
 import argparse
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,12 +43,24 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--ticket", type=int, help="Zammad ticket id")
     group.add_argument("--incident", type=int, help="Local incident id")
+    group.add_argument("--report", type=int, nargs="?", const=0, metavar="DAYS",
+                       help="Show paid runs by alert, tier and reason, then exit")
+    parser.add_argument("--tier", choices=list(config.TIERS), default="haiku", help="Where to start (default haiku)")
     parser.add_argument("--reason", default="Manually escalated by an operator.")
     parser.add_argument("--dry-run", action="store_true", help="Collect and print, but make no API call")
     parser.add_argument("--no-recollect", action="store_true", help="Skip fresh diagnostics; use the alert context only")
     args = parser.parse_args()
 
     store.init()
+    if args.report is not None:
+        since = time.time() - args.report * 86400 if args.report else store.month_start()
+        rows = store.escalation_report(since)
+        print(f"{'cost':>8}  {'runs':>4}  {'model':<20} {'reason':<22} alert")
+        for row in rows:
+            print(f"${row['cost']:>7.2f}  {row['incidents']:>4}  {row['model']:<20} "
+                  f"{row['reason_code'] or '-':<22} {row['alertname']}")
+        print(f"${sum(r['cost'] for r in rows):>7.2f}  total since {time.strftime('%Y-%m-%d', time.localtime(since))} (estimate)")
+        return 0
     incident = load_incident(args)
     if not incident:
         # Allow escalating a ticket the agent never saw (e.g. one raised before
@@ -85,12 +100,12 @@ def main():
     if args.dry_run:
         print("\n===== BUNDLE THAT WOULD BE SENT =====\n")
         print(bundle)
-        remaining, spent = claude.budget_remaining()
-        print(f"\nEstimated spend this month: ${spent:.2f}; remaining before soft ceiling: ${remaining:.2f}")
-        print(f"Model: {config.ANTHROPIC_MODEL}; key configured: {bool(config.ANTHROPIC_API_KEY)}")
+        print(f"\nEstimated spend this month: ${store.month_spend():.2f}")
+        print(f"Model: {config.TIERS[args.tier]['model']}; key configured: {bool(config.ANTHROPIC_API_KEY)}")
         return 0
 
-    result = claude.escalate(incident, bundle, args.reason)
+    # An operator asked for it, so it runs even if the alert has cleared.
+    result = claude.escalate(incident, bundle, args.reason, start=args.tier, check_firing=False)
     body = claude.format_result(result)
     print(body)
 
@@ -106,10 +121,10 @@ def main():
     _skip_labels = {
         "disabled": "script: escalation gate (disabled via dashboard)",
         "unavailable": "script: escalation gate (Claude tier unavailable)",
-        "budget_exhausted": "script: escalation gate (monthly budget exhausted)",
         "error": "script: escalation gate (error)",
+        "blocked": "script: escalation gate (account)",
     }
-    author = config.ANTHROPIC_MODEL if result.get("status") == "completed" else _skip_labels.get(
+    author = result.get("model", config.ANTHROPIC_MODEL) if result.get("status") == "completed" else _skip_labels.get(
         result.get("status"), "script: escalation gate"
     )
     ticket_id = incident.get("ticket_id")
@@ -126,7 +141,7 @@ def main():
         except zammad.ZammadError as e:
             print(f"(could not update ticket: {e})", file=sys.stderr)
 
-    if incident.get("id"):
+    if incident.get("id") and result.get("status") == "completed":
         store.finish(
             incident["id"],
             "escalated_resolved" if result.get("resolved") else "escalated_unresolved",

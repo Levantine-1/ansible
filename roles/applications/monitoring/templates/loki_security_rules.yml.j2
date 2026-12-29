@@ -48,7 +48,7 @@ groups:
         # (Loki -> Alertmanager -> Zammad -> incident agent) can be tested
         # without a real leak. The agent must not take real action on it.
         expr: |
-          sum by (account, principal, access_key_id, source_ip) (
+          sum by (account, principal, access_key_id, source_ip, with_claude) (
             count_over_time({job="cloudtrail"} | json | user_type="IAMUser" | ip_known="false" | test="true" [20m])
           ) > 0
         labels:

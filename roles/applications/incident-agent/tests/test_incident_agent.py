@@ -36,6 +36,10 @@ import listener  # noqa: E402
 
 PASS, FAIL = [], []
 
+# Nothing here may ask the real Alertmanager: escalation acts on the answer.
+# Sections that care set their own.
+observability.alert_is_firing = lambda *a, **k: True
+
 
 def check(name, condition, detail=""):
     (PASS if condition else FAIL).append(name)
@@ -366,11 +370,16 @@ for sid in _storm_ids:
 
 
 print("\n== budget accounting ==")
-usage = {"input_tokens": 1_000_000, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
-check("input token pricing", abs(config.estimate_cost(usage) - config.PRICE_INPUT_PER_MTOK) < 1e-9)
-usage = {"input_tokens": 0, "output_tokens": 1_000_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
-check("output token pricing", abs(config.estimate_cost(usage) - config.PRICE_OUTPUT_PER_MTOK) < 1e-9)
-check("cached reads are cheaper than fresh input", config.PRICE_CACHE_READ_PER_MTOK < config.PRICE_INPUT_PER_MTOK)
+def _u(i=0, o=0, w=0, rd=0):
+    return {"input_tokens": i, "output_tokens": o, "cache_creation_input_tokens": w, "cache_read_input_tokens": rd}
+
+
+check("Sonnet pricing", abs(config.estimate_cost(_u(50_000, 10_000, 20_000, 30_000), "claude-sonnet-5-6")
+                            - (0.1 + 0.1 + 0.05 + 0.003)) < 1e-9)
+check("Haiku pricing", abs(config.estimate_cost(_u(50_000, 10_000), "claude-haiku-5-5") - 0.010) < 1e-9)
+check("Haiku past 100K prompt tokens (cache included) costs the higher rate",
+      abs(config.estimate_cost(_u(10_000, 0, 0, 95_000), "claude-haiku-5-5") - (0.005 + 0.00475)) < 1e-9)
+check("an unknown model is not priced as free", config.estimate_cost(_u(1000), "claude-next") > 0)
 
 before = store.month_spend()
 store.record_usage("escalation", id3, {"input_tokens": 500_000, "output_tokens": 0}, 1.5)
@@ -563,7 +572,7 @@ check("an empty steps list does not count as unreachable", not triage._hyperviso
 # there is nothing left for the model to correctly get wrong.
 _escalate_calls = []
 _real_claude_escalate = claude.escalate
-claude.escalate = lambda incident, bundle, reason: (
+claude.escalate = lambda incident, bundle, reason, **kw: (
     _escalate_calls.append(reason) or {"status": "completed", "resolved": False, "rca": "test", "state": {}}
 )
 _scope_calls = []
@@ -620,7 +629,7 @@ exhausted_incident = dict(exhausted_incident)
 exhausted_incident["retry_count"] = config.unreachable_retry_config()["max_retries"]
 _escalate_calls.clear()
 _scope_calls.clear()
-claude.escalate = lambda incident, bundle, reason: _escalate_calls.append(reason) or {"status": "completed", "resolved": False, "rca": "test", "state": {}}
+claude.escalate = lambda incident, bundle, reason, **kw: _escalate_calls.append(reason) or {"status": "completed", "resolved": False, "rca": "test", "state": {}}
 # Re-armed (not left unmocked) so a regression that started calling the model
 # here would be caught rather than silently making a real network call.
 llm.analyse = lambda bundle, action_note="": (
@@ -692,7 +701,7 @@ try:
     llm.analyse = lambda bundle, action_note="": None
     _article_calls.clear()
     _real_claude_escalate2 = claude.escalate
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "unavailable", "detail": "no API key configured",
     }
     try:
@@ -704,20 +713,9 @@ try:
     finally:
         claude.escalate = _real_claude_escalate2
 
-    # Different skip reasons get different labels.
-    _article_calls.clear()
-    claude.escalate = lambda incident, bundle, reason: {"status": "budget_exhausted", "detail": "over budget"}
-    try:
-        triage._escalate(fake_incident_banner, "bundle", reason="test")
-        check("escalation skipped for budget: banner names that specifically",
-              _article_calls == [("article", "script: escalation decision"),
-                                 ("article", "script: escalation gate (monthly budget exhausted)")], str(_article_calls))
-    finally:
-        claude.escalate = _real_claude_escalate2
-
     # Completed and resolved -> close_ticket gets author=the actual Claude model name.
     _article_calls.clear()
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "completed", "resolved": True, "rca": "fixed it", "state": {},
     }
     try:
@@ -731,7 +729,7 @@ try:
     # Completed but unresolved -> _note gets the same real model name too
     # (Claude wrote this content, it just didn't fix anything).
     _article_calls.clear()
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "completed", "resolved": False, "rca": "could not fix it", "state": {},
     }
     try:
@@ -758,7 +756,7 @@ try:
     _real_tag_fn = triage._tag
     triage._tag = lambda ticket_id, tag: _tag_calls.append((ticket_id, tag))
     _article_calls.clear()
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "completed", "resolved": True, "rca": "benign, alert rule needs fixing",
         "blocked_on_config_change": True, "state": {},
     }
@@ -784,7 +782,7 @@ try:
     zammad.assign_ticket = lambda ticket_id, owner_id: None
     config.ZAMMAD_HUMAN_ADMIN_USER_ID = 7
     _article_calls.clear()
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "completed", "resolved": True, "blocked_on_config_change": True,
         "rca": "x", "state": {},
     }
@@ -806,7 +804,7 @@ try:
     _bodies = []
     zammad.add_article = lambda tid, subject, body, internal=True, author="script": (
         _bodies.append((subject, body, author)))
-    claude.escalate = lambda incident, bundle, reason: {
+    claude.escalate = lambda incident, bundle, reason, **kw: {
         "status": "completed", "resolved": False, "rca": "x", "state": {},
     }
     try:
@@ -1192,7 +1190,7 @@ try:
     # confirms cleared -> vetoed, no Claude call at all.
     _review_article_calls.clear()
     _claude_call_count = []
-    claude.escalate = lambda incident, bundle, reason: (_claude_call_count.append(1) or {"status": "completed", "resolved": False, "rca": "x", "state": {}})
+    claude.escalate = lambda incident, bundle, reason, **kw: (_claude_call_count.append(1) or {"status": "completed", "resolved": False, "rca": "x", "state": {}})
     observability.alert_is_firing = lambda fingerprint, alertname, instance: False
     llm.analyse = lambda bundle, action_note="": {
         "classification": "transient", "confidence": "high", "summary": "cleared on its own", "evidence": [],
@@ -1762,7 +1760,7 @@ check("a step that fails is reported as PARTLY FAILED", "PARTLY FAILED" in r, r)
 print("\n== security incidents: triage fast path ==")
 _calls = {}
 _real_escalate, _real_bundle, _real_firing = claude.escalate, security.evidence_bundle, observability.alert_is_firing
-claude.escalate = lambda inc, bundle, reason: _calls.setdefault("escalate", (inc, bundle, reason)) and {
+claude.escalate = lambda inc, bundle, reason, **kw: _calls.setdefault("escalate", (inc, bundle, reason)) and {
     "status": "completed", "resolved": False, "rca": "contained", "prevention": "", "cost": 0.1, "state": {}}
 security.evidence_bundle = lambda inc: "EVIDENCE"
 # The normal path would read "not firing" as self-resolved and stop there.
@@ -1790,6 +1788,379 @@ finally:
     claude.escalate, security.evidence_bundle, observability.alert_is_firing = _real_escalate, _real_bundle, _real_firing
     for n, f in _real.items():
         setattr(zammad, n, f)
+
+
+
+# ======================================================================= ladder
+print("\n== the paid ladder: Haiku, then Sonnet (2026-12-29) ==")
+import json  # noqa: E402
+from types import SimpleNamespace as NS  # noqa: E402
+
+import anthropic  # noqa: E402
+import httpx2  # noqa: E402 -- what the SDK is built on since 1.0
+
+_saved = {(m, n): getattr(m, n) for m, n in [
+    (zammad, "add_article"), (zammad, "add_tag"), (zammad, "remove_tag"), (zammad, "close_ticket"),
+    (zammad, "create_ticket"), (zammad, "assign_ticket"), (zammad, "get_ticket"), (zammad, "link_tickets"),
+    (observability, "alert_is_firing"), (observability, "external_connectivity_ok"), (remote, "ssh"),
+    (remote, "host_address"), (remote, "restart_container"), (llm, "analyse"), (claude, "_client"),
+    (claude, "CLEAR_WAIT_SECONDS"), (claude, "CLEAR_POLL_SECONDS"), (config, "ANTHROPIC_API_KEY"),
+    (config, "ZAMMAD_HUMAN_ADMIN_USER_ID"), (security, "evidence_bundle"), (collect, "collect")]}
+notes, tags, closed, created, assigned = [], [], [], [], []
+zammad.add_article = lambda t, subject, body, internal=True, author="script": notes.append((t, subject, body, author))
+zammad.add_tag = lambda t, tag: tags.append((t, tag))
+zammad.remove_tag = lambda t, tag: tags.append((t, "-" + tag))
+zammad.close_ticket = lambda t, subject, body, internal=False, author="script": closed.append((t, subject, body, author))
+zammad.create_ticket = lambda title, body, internal=False: created.append((title, body)) or {"id": 5000 + len(created)}
+zammad.assign_ticket = lambda t, owner: assigned.append(t)
+zammad.get_ticket = lambda t: {"id": t, "state_id": 2}
+zammad.link_tickets = lambda *a, **k: None
+observability.alert_is_firing = lambda *a, **k: True
+remote.ssh = lambda addr, cmd, timeout=20: (True, "output of " + cmd)
+remote.host_address = lambda h: "127.0.0.1"
+remote.restart_container = lambda h, t: (True, "restarted")
+llm.analyse = lambda bundle, action_note="": None
+security.evidence_bundle = lambda inc: "EVIDENCE"
+collect.collect = lambda *a, **k: []
+claude.CLEAR_WAIT_SECONDS = claude.CLEAR_POLL_SECONDS = 0
+config.ANTHROPIC_API_KEY, config.ZAMMAD_HUMAN_ADMIN_USER_ID = "test", 7
+
+
+def api_error(cls, status, body):
+    req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    return cls("boom", response=httpx2.Response(status, request=req), body=body)
+
+
+BILLING = api_error(anthropic.APIStatusError, 402, {"type": "error", "error": {"type": "billing_error"}})
+_n = [0]
+
+
+def use(name, **args):
+    _n[0] += 1
+    return NS(type="tool_use", id=f"t{_n[0]}", name=name, input=args)
+
+
+def say(text):
+    return NS(type="text", text=text)
+
+
+def reply(*blocks, stop=None, **usage):
+    stop = stop or ("tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn")
+    return NS(content=list(blocks), stop_reason=stop, model=None, usage=NS(**{**_u(1000, 100), **usage}))
+
+
+class FakeAPI:
+    """Replays scripted replies per model and records every request."""
+
+    def __init__(self, haiku=(), sonnet=()):
+        self.script = {config.ANTHROPIC_HAIKU_MODEL: list(haiku), config.ANTHROPIC_MODEL: list(sonnet)}
+        self.calls = []
+        self.messages = NS(create=self._create)
+        self.beta = NS(messages=NS(create=self._create))
+
+    def _create(self, **kw):
+        if kw["max_tokens"] == claude.PROBE_MAX_TOKENS:
+            self.calls.append(("probe", None))
+        else:
+            self.calls.append((kw["model"], json.loads(json.dumps(kw, default=lambda o: getattr(o, "__dict__", str(o))))))
+        queue = self.script[kw["model"]]
+        item = queue[0] if len(queue) == 1 else queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def models(self):
+        return [m for m, _ in self.calls]
+
+
+HAIKU, SONNET = config.ANTHROPIC_HAIKU_MODEL, config.ANTHROPIC_MODEL
+checks = [reply(use("run_command", host="dockerhost1", command=f"docker inspect app{i}")) for i in range(3)]
+
+
+def case(**over):
+    return {"reason_code": "cause_unclear", "evidence": [
+        {"source": "docker inspect app1", "finding": "exit code 137 with no OOM record"}],
+        "fix_considered": "A restart was ruled out: the container exits again within a second.",
+        "next_tier_can": "Correlate the exit code with the build history of the image.",
+        "findings": "The app container exits with 137 one second after every start.", **over}
+
+
+_seq = [0]
+
+
+def incident(alert="LadderAlert", host="dockerhost1", labels=None, ago=0, instance=None, claimed=None):
+    _seq[0] += 1
+    n = 7000 + _seq[0]
+    lab = {"alertname": alert, **(labels or {})}
+    conn = store.connect()
+    cur = conn.execute(
+        "INSERT INTO incidents (fingerprint, ticket_id, ticket_number, alertname, instance, host, severity, summary, "
+        "alert_json, received_at, not_before, state, claimed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (f"fp{n}", n, str(n), alert, instance or f"inst-{n}", host, "warning", "s", json.dumps({"labels": lab}),
+         time.time() - ago, 0, "running", claimed or time.time() - ago))
+    conn.commit()
+    row = dict(conn.execute("SELECT * FROM incidents WHERE id=?", (cur.lastrowid,)).fetchone())
+    conn.close()
+    return row
+
+
+def outcome_of(inc):
+    conn = store.connect()
+    row = conn.execute("SELECT * FROM incidents WHERE id=?", (inc["id"],)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def go(api, inc, fn=None):
+    for lst in (notes, tags, closed, created, assigned):
+        lst.clear()
+    claude._client = lambda: api
+    (fn or (lambda i: triage._escalate(i, "BUNDLE", reason="test reason")))(inc)
+    return outcome_of(inc)
+
+
+try:
+    # Haiku fixes it on its own.
+    _firing = iter([True, False])
+    observability.alert_is_firing = lambda *a, **k: next(_firing, False)
+    api = FakeAPI(haiku=checks + [reply(use("finish", resolved=True, rca="restarted it"))])
+    inc = incident()
+    row = go(api, inc)
+    check("Haiku fixes it: Sonnet never called, ticket closed as Haiku",
+          row["outcome"] == "escalated_resolved" and SONNET not in api.models() and closed and closed[0][3] == HAIKU, (row["outcome"], closed))
+    observability.alert_is_firing = lambda *a, **k: True
+
+    req = api.calls[-1][1]
+    check("the conversation is cached, not only the system prompt",
+          req["cache_control"] == {"type": "ephemeral"} and req["system"][0]["cache_control"] == {"type": "ephemeral"})
+    check("history is append-only", all(
+        api.calls[i][1]["messages"] == api.calls[i + 1][1]["messages"][:len(api.calls[i][1]["messages"])] for i in range(3)))
+    check("the system prompt is identical on every call", len({json.dumps(c["system"]) for _, c in api.calls}) == 1)
+    check("Haiku has escalate, but neither contain nor blocked_on_config_change",
+          "escalate" in [t["name"] for t in req["tools"]] and "contain" not in [t["name"] for t in req["tools"]]
+          and "blocked_on_config_change" not in json.dumps(req["tools"]))
+
+    # Haiku hands on with a case the log supports.
+    api = FakeAPI(haiku=checks + [reply(use("escalate", **case()))],
+                  sonnet=checks + [reply(use("finish", resolved=False, rca="needs a rebuild", prevention="pin the image"))])
+    inc = incident()
+    row = go(api, inc)
+    why = [n for n in notes if "-- why" in n[1]]
+    check("Haiku -> Sonnet, one justification note per step", len(why) == 2 and "cause_unclear" in why[1][2]
+          and "exit code 137" in why[1][2] and "build history" in why[1][2], why)
+    first = api.calls[[m for m, _ in api.calls].index(SONNET)][1]
+    text = json.dumps(first["messages"])
+    check("Sonnet gets Haiku's findings and commands, not its transcript",
+          "137 one second" in text and "docker inspect app2" in text and "output of docker" not in text and len(first["messages"]) == 1)
+    check("Sonnet's call carries the server-side fallback, Haiku's doesn't",
+          first.get("fallbacks") == "default" and "fallbacks" not in api.calls[0][1])
+    check("unresolved after Sonnet: assigned to the owner", row["outcome"] == "escalated_unresolved" and assigned == [inc["ticket_id"]])
+    conn = store.connect()
+    used = {(r["model"], r["reason_code"]) for r in conn.execute("SELECT * FROM api_usage WHERE incident_id=?", (inc["id"],))}
+    conn.close()
+    check("usage records model and reason code", used == {(HAIKU, "cause_unclear"), (SONNET, "cause_unclear")}, used)
+    check("the report groups by alert and tier",
+          any(r["alertname"] == "LadderAlert" and r["model"] == SONNET for r in store.escalation_report(0)))
+
+    # Weak justifications.
+    bad = case(evidence=[{"source": "journalctl -u ghost", "finding": "it says everything is broken"}])
+    api = FakeAPI(haiku=checks + [reply(use("escalate", **bad)), reply(use("escalate", **bad))],
+                  sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident())
+    back = json.dumps(api.calls[4][1]["messages"][-1])
+    check("evidence that was never run is sent back to Haiku", "NOT ACCEPTED" in back and "journalctl -u ghost" in back, back)
+    check("weak twice: goes to Sonnet with that noted", SONNET in api.models() and any("still weak after two tries" in n[2] for n in notes))
+    st = {"log": [{"call": f"dockerhost1: docker inspect app{i}", "ran": True} for i in range(3)], "actions": []}
+    check("a good case passes", claude.justification_problems(case(), st, {"id": None, "host": "dockerhost1"}) == [],
+          claude.justification_problems(case(), st, {"id": None, "host": "dockerhost1"}))
+    check("fix_failed without an attempted fix is refused",
+          any("fix_failed" in p for p in claude.justification_problems(case(reason_code="fix_failed"), st, {"id": None, "host": "dockerhost1"})))
+    check("fix_failed after a restart is accepted", claude.justification_problems(
+        case(reason_code="fix_failed"), {**st, "actions": [("dockerhost1", "container", "app", False)]}, {"id": None, "host": "dockerhost1"}) == [])
+    check("skipping a permitted fix without saying why is refused",
+          claude.justification_problems(case(fix_considered="no"), st, {"id": None, "host": "dockerhost1"}) != [])
+    check("on a protected host no fix is demanded",
+          claude.justification_problems(case(fix_considered="no"), st, {"id": None, "host": "vault"}) == [])
+    check("codes only the script may use are refused",
+          claude.justification_problems(case(reason_code="limit_reached"), st, {"id": None, "host": "vault"}) != [])
+    check("junk input doesn't crash the check", claude.justification_problems({"evidence": "x"}, st, {"id": None}) != [])
+
+    # Haiku can't hand to a person, nor claim a fix the alert contradicts.
+    api = FakeAPI(haiku=checks + [reply(use("finish", resolved=False, rca="give it to the human")),
+                                  reply(use("finish", resolved=True, rca="fixed!")), reply(use("finish", resolved=True, rca="fixed!!"))],
+                  sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident())
+    check("Haiku can't assign to a person", "cannot hand an incident to a person" in json.dumps(api.calls[4][1]["messages"][-1]))
+    check("a claimed fix is refused while the alert still fires", "still firing" in json.dumps(api.calls[5][1]["messages"][-1]))
+    check("claimed twice: Sonnet, as fix_failed", SONNET in api.models() and any("fix_failed" in n[2] for n in notes))
+
+    # The alert clears while Haiku works.
+    _firing = iter([True, False])
+    observability.alert_is_firing = lambda *a, **k: next(_firing, False)
+    api = FakeAPI(haiku=checks + [reply(use("escalate", **case()))], sonnet=[BILLING])
+    row = go(api, incident())
+    check("cleared during Haiku's run: Sonnet not called", SONNET not in api.models() and row["outcome"] == "escalated_resolved")
+    observability.alert_is_firing = lambda *a, **k: False
+    api = FakeAPI()
+    check("cleared before the first paid call: nothing spent", go(api, incident())["outcome"] == "transient" and not api.calls)
+    observability.alert_is_firing = lambda *a, **k: None
+    api = FakeAPI(haiku=checks + [reply(use("finish", resolved=True, rca="ok"))])
+    check("Alertmanager unreachable is not 'cleared'", go(api, incident()) and api.calls)
+    observability.alert_is_firing = lambda *a, **k: True
+
+    # Limits.
+    big = {"output_tokens": 900_000}  # $0.45 of Haiku
+    api = FakeAPI(haiku=[reply(use("run_command", host="dockerhost1", command="df -h"), **big),
+                         reply(say("The disk is full."), use("run_command", host="dockerhost1", command="du -sh /"), **big)],
+                  sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident())
+    check("near the limit Haiku is told to wrap up", "Wrap up now" in json.dumps(api.calls[1][1]["messages"][-1]))
+    check("at the limit Sonnet takes over, with Haiku's last words",
+          SONNET in api.models() and any("limit_reached" in n[2] and "The disk is full." in n[2] for n in notes))
+    api = FakeAPI(sonnet=[reply(say("I suspect the disk."), use("run_command", host="dockerhost1", command="df -h"), output_tokens=290_000),
+                          reply(use("run_command", host="dockerhost1", command="df -i"), output_tokens=290_000)])
+    claude._client = lambda: api
+    res = claude.escalate(incident(), "B", "r", start="sonnet")
+    check("Sonnet at its limit still reports what it found", res["status"] == "completed" and not res["resolved"]
+          and "I suspect the disk." in res["rca"] and "df -i" in res["rca"], res)
+
+    # Stop reasons.
+    api = FakeAPI(haiku=[reply(use("run_command", host="dockerhost1", command="half a comm"), stop="max_tokens")] + checks
+                  + [reply(use("escalate", **case()))], sonnet=[reply(stop="refusal")])
+    ran = []
+    remote.ssh = lambda addr, cmd, timeout=20: ran.append(cmd) or (True, "ok")
+    row = go(api, incident())
+    check("a cut-off reply is dropped and its tool call never runs", "half a comm" not in ran and len(ran) == 3, ran)
+    check("Sonnet refusing still lands on the owner with a reason",
+          row["outcome"] == "escalated_unresolved" and "declined" in row["detail"], row["detail"])
+    api = FakeAPI(haiku=[reply(stop="refusal")], sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident())
+    check("Haiku refusing goes to Sonnet as tier_unavailable", any("tier_unavailable" in n[2] for n in notes) and SONNET in api.models())
+    api = FakeAPI(haiku=[reply(say("All done, I think."))], sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident())
+    check("prose without a tool call is nudged, then moved on", api.models().count(HAIKU) == 3 and SONNET in api.models())
+    api = FakeAPI(sonnet=[reply(use("finish", resolved=False, rca="dunno")), checks[0], checks[1], checks[2],
+                          reply(use("finish", resolved=False, rca="really"))])
+    claude._client = lambda: api
+    res = claude.escalate(incident(), "B", "r", start="sonnet")
+    check("Sonnet can't hand over without a serious attempt", res["rca"] == "really" and len(api.calls) == 5)
+
+    # Repeats.
+    for _ in range(2):
+        store.finish(incident("Flappy", instance="same", ago=86400)["id"], "escalated_resolved", "restarted it, root cause unknown")
+    api = FakeAPI(sonnet=checks + [reply(use("finish", resolved=False, rca="x", blocked_on_config_change=True))])
+    row = go(api, incident("Flappy", instance="same"))
+    text = json.dumps(api.calls[0][1]["messages"])
+    check("third time in 14 days: straight to Sonnet, for the root cause", HAIKU not in api.models()
+          and "KEEPS COMING BACK" in text and "root cause unknown" in text and "repeat_incident" in notes[0][2])
+    check("Sonnet's config-change verdict is kept", row["outcome"] == "escalated_config_change_needed")
+    api = FakeAPI(haiku=checks + [reply(use("escalate", **case()))], sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    go(api, incident("Flappy", instance="another"))
+    check("another instance of that alert is not a repeat", api.models()[0] == HAIKU)
+
+    # Empty credits, then a refill.
+    api = FakeAPI(haiku=[BILLING])
+    a1, a2 = incident(), incident()
+    row = go(api, a1)
+    check("empty credits: parked, with one refill ticket", row["outcome"] == "escalation_blocked" and len(created) == 1
+          and "Refill credits" in created[0][0] and SONNET not in api.models(), (row["outcome"], created))
+    go(api, a2)
+    check("a second parked incident raises no second ticket", created == [])
+    triage._resume_blocked_tickets()
+    check("still empty: stays parked", outcome_of(a1)["state"] == "done")
+    claude._client = lambda: FakeAPI(haiku=[reply(say("pong"))])
+    closed.clear()
+    triage._resume_blocked_tickets()
+    check("after a refill both resume and the notice closes", outcome_of(a1)["state"] == outcome_of(a2)["state"] == "queued"
+          and len(closed) == 1 and store.get_flag("account_ticket") is None, closed)
+    for i in (a1, a2):
+        store.finish(i["id"], "test")
+    api = FakeAPI(haiku=[api_error(anthropic.AuthenticationError, 401, {"error": {"type": "authentication_error"}})])
+    row = go(api, incident())
+    check("a dead key gets the same treatment", row["outcome"] == "escalation_blocked" and "key was refused" in created[0][0])
+    store.finish(row["id"], "test")
+    store.set_flag("account_ticket", None)
+    bad400 = api_error(anthropic.BadRequestError, 400, {"error": {"type": "invalid_request_error"}})
+    api = FakeAPI(haiku=[bad400, reply(say("pong"))], sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    check("a 400 that is only this request moves on to Sonnet", go(api, incident())["outcome"] == "escalated_unresolved" and not created)
+    api = FakeAPI(haiku=[bad400])
+    row = go(api, incident())
+    check("a 400 on every request is the account", row["outcome"] == "escalation_blocked")
+    store.finish(row["id"], "test")
+    store.set_flag("account_ticket", None)
+
+    # Spend notice.
+    created.clear()
+    store.record_usage("escalation", None, _u(), config.BUDGET_MONTHLY_USD, model=SONNET)
+    triage._spend_notice(); triage._spend_notice()
+    check("passing the budget raises one notice", len(created) == 1 and "Nothing has stopped" in created[0][1])
+    api = FakeAPI(haiku=checks + [reply(use("finish", resolved=True, rca="ok"))])
+    observability.alert_is_firing = lambda *a, **k: None
+    go(api, incident())
+    check("and Claude keeps working past it", len(api.calls) == 4)
+    observability.alert_is_firing = lambda *a, **k: True
+
+    # Security.
+    SEC = {"category": "security", "account": "main", "principal": "terraform_admin", "source_ip": "198.51.100.9"}
+    api = FakeAPI(sonnet=checks + [reply(use("finish", resolved=True, rca="contained"))])
+    s1 = incident("AwsKeyUsedFromUnknownIp", None, SEC, ago=600, claimed=time.time() - 500)
+    row = go(api, s1, triage.handle)
+    check("security goes straight to Sonnet with a justification, and stays open", HAIKU not in api.models() and not closed
+          and row["outcome"] == "security_escalated" and any("security_judgement" in n[2] for n in notes), row["outcome"])
+    api = FakeAPI(sonnet=checks + [reply(use("finish", resolved=False, rca="x"))])
+    row = go(api, incident("AwsKeyUsedFromUnknownIp", None, SEC), triage.handle)
+    check("same alert and actor within the hour shares the run", row["outcome"] == "security_grouped" and not api.calls)
+    row = go(api, incident("AwsKeyUsedFromUnknownIp", None, {**SEC, "source_ip": "198.51.100.10"}), triage.handle)
+    check("a new IP gets its own run", row["outcome"] == "security_escalated")
+    SSH = {"category": "security", "user": "x", "source": "198.51.100.9"}
+    peer = {**incident("SshLoginUnexpectedSource", "a", {**SSH, "host": "a"}, ago=600), "claimed_at": time.time() - 300}
+    check("the same source on another host before the run began is shared", security.shared_run(
+        incident("SshLoginUnexpectedSource", "b", {**SSH, "host": "b"}, ago=500), [peer]) is peer)
+    check("the same source on another host afterwards is not: it is spreading", security.shared_run(
+        incident("SshLoginUnexpectedSource", "b", {**SSH, "host": "b"}), [peer]) is None)
+    api = FakeAPI()
+    row = go(api, incident("AwsKeyUsedFromUnknownIpTest", None, {**SEC, "test": "true", "source_ip": "203.0.113.7"}), triage.handle)
+    check("a security test dry-runs containment and stops before Claude", row["outcome"] == "test_stopped" and not api.calls
+          and any("[DRY RUN]" in n[1] for n in notes) and closed, (row["outcome"], [n[1] for n in notes]))
+    api = FakeAPI(sonnet=[reply(use("finish", resolved=False, rca="test ok"))])
+    row = go(api, incident("AwsKeyUsedFromUnknownIpTest", None, {**SEC, "test": "true", "with_claude": "true"}), triage.handle)
+    check("--with-claude runs it for real", row["outcome"] == "security_escalated" and api.models() == [SONNET])
+
+    # Reserved for the owner.
+    for alert in ("ArrayQuarantined", "CameraOffline", "FanStopped"):
+        api = FakeAPI()
+        row = go(api, incident(alert, "3800xt"), triage.handle)
+        check(f"{alert}: assigned to the owner, no paid call", row["outcome"] == "human_only" and not api.calls and len(assigned) == 1)
+    check("SMART, disk, timelapse and temperature alerts keep the full ladder", not any(config.human_only_rule(a) for a in (
+        "SMARTReallocatedSectorsPresent", "DiskSpaceLow", "TimelapseDiskFilling", "HighChipTemperature", "SecurityLogMissing")))
+
+    # Free restart rules, and what must never be one.
+    rule = config.match_restart_rule("ProbeFailed", "dockerhost1", "clipboard")
+    check("clipboard has a restart rule", rule and rule["target"] == "clipboard", rule)
+    rule = config.match_restart_rule("ProbeFailed", "immich", "immich")
+    check("immich has a restart rule", rule and rule["target"] == "immich_server", rule)
+    check("Home Assistant has none", config.match_restart_rule("ProbeFailed", "dockerhost1", "homeassistant") is None)
+
+    # What the small model sees.
+    b = ("History:\n  No same-host precedent for ProbeFailed. Elsewhere:\n  - Mon ProbeFailed on theia -> x: rca\n\n## Heading\nmore\n"
+         "\n--- [1] logs (loki, ok, 1s) ---\nreal output")
+    check("other hosts' history is hidden from the small model",
+          "theia" not in llm.without_other_hosts(b) and "Heading" not in llm.without_other_hosts(b) and "real output" in llm.without_other_hosts(b))
+finally:
+    for (m, n), v in _saved.items():
+        setattr(m, n, v)
+
+# An existing database gains the columns, and its old rows their true price.
+import sqlite3  # noqa: E402
+_old_db, store._DB_PATH = store._DB_PATH, os.path.join(tempfile.mkdtemp(), "old.db")
+conn = sqlite3.connect(store._DB_PATH)
+conn.execute("CREATE TABLE api_usage (id INTEGER PRIMARY KEY, ts REAL, kind TEXT, incident_id INTEGER, input_tokens INTEGER, "
+             "output_tokens INTEGER, cache_write_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL)")
+conn.execute("INSERT INTO api_usage VALUES (1, ?, 'escalation', 1, 50000, 0, 0, 0, 0.15)", (time.time(),))
+conn.commit(); conn.close()
+store.init(); store.init()
+check("old usage rows are re-priced once", abs(store.month_spend() - 0.10) < 1e-9, store.month_spend())
+store._DB_PATH = _old_db
 
 
 print(f"\n{'=' * 60}")

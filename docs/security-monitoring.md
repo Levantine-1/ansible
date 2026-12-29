@@ -49,7 +49,7 @@ Rules live in `roles/applications/monitoring/templates/loki_security_rules.yml.j
 |---|---|
 | AwsKeyUsedFromUnknownIp | A long-lived AWS key was used from somewhere that isn't us. **The 12-17 leak, exactly.** |
 | AwsBedrockCall | Anything called Bedrock. Nothing of ours does. |
-| AwsKeyUsedInUnusedRegion | A key used outside us-west-2. |
+| AwsKeyUsedInUnusedRegion | A key **changed** something outside us-west-2. Reads there are ours (the poller and inventory sweep every region) and are ignored. |
 | AwsConsoleOrRootFromUnknownIp | Root or console sign-in from an unknown IP. |
 | AwsIamChangeByUnexpectedPrincipal | IAM changed by something other than Terraform or Vault. |
 | AwsAccessDeniedProbe | A key collecting AccessDenied errors: someone testing what a stolen key can do. |
@@ -66,10 +66,23 @@ under `security_*`. **If your PC's IP (10.69.69.117) or the house IP
 changes, update them there** and rerun `monitoring/install.yml` (and
 `crowdsec/install.yml` for the house IP).
 
-Test the whole path at any time, for the cost of one short Claude call. On
+Test the whole path at any time, for free: it stops just before Claude and
+closes its own ticket. Add `--with-claude` to include one short paid run. On
 `service`:
 
     sudo bash -c 'set -a; . /etc/security-monitoring/poller.env; set +a; python3 /opt/security-monitoring/cloudtrail_poller.py --self-test'
+
+## What reaches Claude
+
+Security alerts go straight to Claude Sonnet, with no cheaper tier first
+(`docs/incident-agent.md`). The rules are written so that our own activity
+raises nothing, so an alert means "not provably us". The same alert from the
+same actor within an hour shares one investigation; a new IP or user always
+gets its own.
+
+IAM Access Analyzer findings for roles that are meant to be shared are archived
+by rule in `terraform/security/main.tf`. The rules match the role **and** who it
+trusts, so new trust on those same roles still alerts.
 
 ## What the incident agent may do on its own
 

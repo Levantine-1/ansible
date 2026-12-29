@@ -1,0 +1,24 @@
+# Alerts no tier may work on: they need hands, or the owner reserved them.
+#
+# A match gets the usual diagnostics plus the text below, is assigned to the
+# owner and stops there: no restart, no local model, no paid model. Keep this
+# list short. Everything else (disk, SMART, temperature, timelapse, egress...)
+# goes through the full ladder, because it may well be fixable remotely.
+#
+# `alert` is a glob. The ticket closes by itself when the alert clears.
+rules:
+  - alert: "Array*"
+    reason: >-
+      The cold array is reserved for the owner: its drives can't be replaced, so nothing automated
+      may restart, remount or rebind any part of it.
+    next: >-
+      Follow the steps in the alert and docs/cold-array.md. Immich keeps working from flash in the
+      meantime, and its originals are also in S3 Deep Archive.
+
+  - alert: CameraOffline
+    reason: A camera that stopped answering is unplugged, out of WiFi range or broken.
+    next: Check its power and WiFi. If it was removed on purpose, take it out of the monitoring config.
+
+  - alert: FanStopped
+    reason: A stopped fan is a hardware fault.
+    next: Check that fan and its connector. If it was removed on purpose, change the alert rule.

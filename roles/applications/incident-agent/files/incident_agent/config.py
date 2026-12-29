@@ -4,6 +4,7 @@ Everything that answers "may the agent do X to host Y" lives here, so that
 question has exactly one implementation. The LLM tiers never make these
 decisions -- they are handed the answer.
 """
+import fnmatch
 import os
 import yaml
 
@@ -34,30 +35,42 @@ OLLAMA_MODEL = os.environ.get("IA_OLLAMA_MODEL", "phi4-mini")
 OLLAMA_TIMEOUT = int(os.environ.get("IA_OLLAMA_TIMEOUT", "180"))
 
 ANTHROPIC_API_KEY = os.environ.get("IA_ANTHROPIC_API_KEY", "")
-ANTHROPIC_MODEL = os.environ.get("IA_ANTHROPIC_MODEL", "claude-sonnet-5")
-# Bounds the cost of a single escalation. An agent that cannot solve it in this
-# many tool calls is not going to solve it in eighty -- at that point the
-# correct output is a clear writeup of what it found for a human.
-ANTHROPIC_MAX_TURNS = int(os.environ.get("IA_ANTHROPIC_MAX_TURNS", "24"))
-# Hard stop for one incident regardless of turns, so a single pathological
-# investigation cannot consume the month.
-ANTHROPIC_MAX_INCIDENT_USD = float(os.environ.get("IA_ANTHROPIC_MAX_INCIDENT_USD", "1.50"))
+# Paid tiers, cheapest first (2026-12-29): Haiku investigates and fixes; only
+# what it can justify handing on reaches Sonnet; only Sonnet hands to a person.
+# Security events go straight to Sonnet.
+ANTHROPIC_HAIKU_MODEL = os.environ.get("IA_ANTHROPIC_HAIKU_MODEL", "claude-haiku-5-5")
+ANTHROPIC_MODEL = os.environ.get("IA_ANTHROPIC_MODEL", "claude-sonnet-5-6")
+ANTHROPIC_EFFORT = os.environ.get("IA_ANTHROPIC_EFFORT", "high")
+# Per-incident runaway guards, not a savings measure: the owner wants a serious
+# attempt before anything reaches them. Near a limit the model is told to wrap
+# up, so its findings are never lost.
+ANTHROPIC_MAX_TURNS = int(os.environ.get("IA_ANTHROPIC_MAX_TURNS", "40"))
+TIERS = {
+    "haiku": {"model": ANTHROPIC_HAIKU_MODEL,
+              "max_usd": float(os.environ.get("IA_HAIKU_MAX_INCIDENT_USD", "0.50"))},
+    "sonnet": {"model": ANTHROPIC_MODEL,
+               "max_usd": float(os.environ.get("IA_ANTHROPIC_MAX_INCIDENT_USD", "3.00"))},
+}
 
-# Local cost estimate only -- used to decide when to stop spending, and to show
-# a number when reviewing spend. The authoritative cap is the spend limit
-# configured on the Anthropic Console workspace, which enforces itself
-# server-side regardless of whether this estimate is accurate. Overridable
-# because published per-token prices change and a stale constant compiled into
-# the agent would silently skew the soft ceiling.
-PRICE_INPUT_PER_MTOK = float(os.environ.get("IA_PRICE_INPUT_PER_MTOK", "3.00"))
-PRICE_OUTPUT_PER_MTOK = float(os.environ.get("IA_PRICE_OUTPUT_PER_MTOK", "15.00"))
-PRICE_CACHE_WRITE_PER_MTOK = float(os.environ.get("IA_PRICE_CACHE_WRITE_PER_MTOK", "3.75"))
-PRICE_CACHE_READ_PER_MTOK = float(os.environ.get("IA_PRICE_CACHE_READ_PER_MTOK", "0.30"))
+# USD per million tokens: (input, output, cache write, cache read). An estimate
+# for reporting and the per-incident guards; the Anthropic Console is the truth.
+PRICES = {
+    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
+    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 0.10),
+    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
+    "claude-sonnet-5": (2.00, 10.00, 2.50, 0.20),
+}
+# Haiku 5.5 bills the whole request at a higher rate past this prompt size.
+LONG_PROMPT_TOKENS = 100_000
+LONG_PROMPT_PRICES = {"claude-haiku-5-5": (0.50, 2.50, 0.625, 0.05)}
 
+# Passing this in a calendar month raises one notice ticket. Nothing stops.
 BUDGET_MONTHLY_USD = float(os.environ.get("IA_BUDGET_MONTHLY_USD", "20"))
-# Stop escalating below the hard cap so hitting the ceiling is a decision the
-# agent makes and reports, rather than an API error it discovers mid-incident.
-BUDGET_SOFT_FRACTION = float(os.environ.get("IA_BUDGET_SOFT_FRACTION", "0.85"))
+
+# From this many occurrences of one alert in REPEAT_DAYS, the paid run starts at
+# Sonnet with the job of finding the root cause instead of repeating the fix.
+REPEAT_COUNT = int(os.environ.get("IA_REPEAT_COUNT", "3"))
+REPEAT_DAYS = int(os.environ.get("IA_REPEAT_DAYS", "14"))
 
 SSH_KEY = os.environ.get("IA_SSH_KEY", "/etc/incident-agent/automation.pem")
 SSH_USER = os.environ.get("IA_SSH_USER", "automation")
@@ -93,6 +106,14 @@ def fleet():
 
 def policy():
     return _load("restart_allowlist.yml")
+
+
+def human_only_rule(alertname):
+    """The human_only.yml entry covering this alert, or None."""
+    for rule in (_load("human_only.yml") or {}).get("rules") or []:
+        if fnmatch.fnmatchcase(alertname or "", rule.get("alert", "")):
+            return rule
+    return None
 
 
 def diagnostics():
@@ -251,13 +272,17 @@ def local_llm_enabled():
     return store.get_toggles().get("local_llm_enabled", True)
 
 
-def estimate_cost(usage):
-    """USD estimate for one API response's token usage."""
+def estimate_cost(usage, model=None):
+    """USD estimate for one API response's token usage. An unknown model is
+    priced like Sonnet rather than as free."""
     if not usage:
         return 0.0
-    return (
-        usage.get("input_tokens", 0) / 1e6 * PRICE_INPUT_PER_MTOK
-        + usage.get("output_tokens", 0) / 1e6 * PRICE_OUTPUT_PER_MTOK
-        + usage.get("cache_creation_input_tokens", 0) / 1e6 * PRICE_CACHE_WRITE_PER_MTOK
-        + usage.get("cache_read_input_tokens", 0) / 1e6 * PRICE_CACHE_READ_PER_MTOK
-    )
+    model = model or ANTHROPIC_MODEL
+    fresh = usage.get("input_tokens", 0) or 0
+    write = usage.get("cache_creation_input_tokens", 0) or 0
+    read = usage.get("cache_read_input_tokens", 0) or 0
+    rates = PRICES.get(model, PRICES["claude-sonnet-5-6"])
+    if fresh + write + read > LONG_PROMPT_TOKENS:
+        rates = LONG_PROMPT_PRICES.get(model, rates)
+    p_in, p_out, p_write, p_read = rates
+    return (fresh * p_in + (usage.get("output_tokens", 0) or 0) * p_out + write * p_write + read * p_read) / 1e6
