@@ -7,8 +7,13 @@
 # consistent host group here that matches group_vars/all's monitored_hosts
 # exactly, which is what roles/applications/monitoring/templates/
 # prometheus.yml.j2 already scrapes.
+# The AWS bastion is included (since 2026-12-29) for its network counters --
+# ens5 transmit is the real billed egress -- but bound to its WireGuard
+# address only (node_exporter_listen), so nothing listens on the public
+# interface whatever the security group says. Prometheus scrapes it over the
+# tunnel (prometheus.yml.j2, job node_exporter_bastion).
 - name: Deploy node_exporter (host metrics agent)
-  hosts: BastionHosts:!bastion.prod.levantine.io:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
+  hosts: BastionHosts:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
   become: yes
 
   vars:
@@ -79,12 +84,13 @@
         content: |
           [Unit]
           Description=Prometheus Node Exporter
-          After=network.target
+          After=network.target{{ ' wg-quick@wg0.service' if node_exporter_listen is defined else '' }}
 
           [Service]
           User=node_exporter
-          ExecStart=/usr/local/bin/node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile
-          Restart=on-failure
+          ExecStart=/usr/local/bin/node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile{{ ' --web.listen-address=' ~ node_exporter_listen if node_exporter_listen is defined else '' }}
+          Restart={{ 'always' if node_exporter_listen is defined else 'on-failure' }}
+          RestartSec=10
 
           [Install]
           WantedBy=multi-user.target

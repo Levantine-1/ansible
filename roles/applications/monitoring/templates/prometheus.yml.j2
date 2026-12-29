@@ -82,6 +82,18 @@ scrape_configs:
       - targets: ["10.0.0.1:60601"]
         labels:
           host: bastion
+  # node_exporter on the bastion, bound to wg0 only (monitoring_agents.yml).
+  # Its ens5 transmit counter is the billed AWS egress; egress-tracker.py on
+  # service turns it into a month-to-date figure.
+  - job_name: node_exporter_bastion
+    static_configs:
+      - targets: ["10.0.0.1:9100"]
+        labels:
+          job: node_exporter
+          host: bastion
+    relabel_configs:
+      - target_label: instance
+        replacement: bastion
 
   - job_name: blackbox_http
     metrics_path: /probe
