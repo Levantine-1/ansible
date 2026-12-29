@@ -10,7 +10,7 @@ groups:
       # mean a cable, port or bridge problem worth fixing before it becomes one.
       - alert: ArrayUsbResets
         expr: >-
-          sum(count_over_time({job="journal", instance=~"10.69.69.40.*"} |~ "uas_eh_abort_handler|reset SuperSpeed (Gen 1 )?USB device" [15m])) > 2
+          sum(count_over_time({job="journal", host="10.69.69.40"} |~ "uas_eh_abort_handler|reset SuperSpeed (Gen 1 )?USB device" [15m])) > 2
         for: 1m
         labels:
           severity: warning
