@@ -5,7 +5,12 @@
 # brings it back ~47 s later with every drive spun up), while the drives
 # themselves stay in standby?
 #
-#   array-sleep-test [inq|tur] [minutes]      (default: inq 50)
+#   array-sleep-test [inq|tur|ident] [minutes]      (default: inq 50)
+#
+# ident sends ATA IDENTIFY DEVICE (SAT pass-through), which reaches the drive
+# but which a drive in standby answers from its electronics. Each keep-alive
+# is timed: ~10 s means it spun the drive up. At the end a timed O_DIRECT read
+# of one random sector per drive tells asleep (~10 s) from spinning (fast).
 #
 # Runs only from quarantine: sets the flag aside, re-authorizes the enclosure,
 # never mounts or exports anything (clients keep their own flags), and always
@@ -30,7 +35,18 @@ say() { echo "$(date -Is) $*" | tee -a "$LOGF"; logger -t cold-array-sleep-test 
 [ -e "$FLAG" ] || { echo "only runs while quarantined (no $FLAG)"; exit 1; }
 usbdev=$(find_usb) || { echo "enclosure not found on USB"; exit 1; }
 
+probe_spin() {   # timed uncached read of one random sector: ~10 s = was asleep
+    for d in $DISKS; do
+        IFS=: read -r n s r <<<"$d"; dev=$(readlink -f "$(dev_of "$s")"); [ -b "$dev" ] || continue
+        sec=$(( (RANDOM * 32768 + RANDOM) % 15000000000 ))
+        t0=$(date +%s.%N)
+        dd if="$dev" of=/dev/null bs=4096 count=1 skip=$((sec / 8)) iflag=direct status=none 2>/dev/null
+        say "spin probe $n: $(echo "$(date +%s.%N) - $t0" | bc | cut -c1-5)s"
+    done
+}
+
 finish() {
+    [ "$result" = PASS ] && probe_spin
     say "finishing: reading counters once more, then drives to standby and the enclosure off USB"
     counters after
     for d in $DISKS; do IFS=: read -r n s r <<<"$d"; dev=$(dev_of "$s"); [ -e "$dev" ] && standby "$dev"; done
@@ -81,6 +97,9 @@ while [ "$(date +%s)" -lt "$end" ]; do
         case "$MODE" in
             inq) sg_inq "$dev" >/dev/null 2>&1; rc=$? ;;
             tur) sg_turs "$dev" >/dev/null 2>&1; rc=$? ;;
+            ident)
+                t0=$(date +%s.%N); sg_sat_identify "$dev" >/dev/null 2>&1; rc=$?
+                say "  ident $n: rc=$rc $(echo "$(date +%s.%N) - $t0" | bc | cut -c1-5)s" ;;
         esac
         [ "$rc" -eq 0 ] || say "keep-alive $MODE on $n ($dev) rc=$rc"
     done
