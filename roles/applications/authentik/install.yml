@@ -37,6 +37,7 @@
     authentik_version: "2026.11.1"
     authentik_postgres_version: "16-alpine"
     authentik_docker_host: dockerhost2
+    authentik_hostname: auth.levantine.io
     authentik_dir: /opt/authentik
     authentik_port: 9000
     authentik_uid: 1000          # the image's `authentik` user
