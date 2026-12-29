@@ -50,6 +50,20 @@ smart_check() {   # name serial
     dev=$(dev_of "$serial")
     [ -e "$dev" ] || { echo "disk $name ($serial) missing at SMART check"; return 1; }
     s=$(smartctl -H -A -d sat "$dev" 2>&1)
+    # The bridge can't return the drive's own health verdict, so smartctl's
+    # "PASSED" is derived from the attribute table. A drive that refuses the
+    # SMART data read (disk1, Z840S4C8, does: "aborted command", in its
+    # current bay, on two hosts) has no table -- its health is unknown, not good. Report
+    # that honestly and don't take a baseline from empty values.
+    if ! printf '%s\n' "$s" | grep -qE '^ *[0-9]+ [A-Za-z_]'; then
+        printf 'array_smart_readable{disk="%s"} 0\narray_smart_last_read_timestamp{disk="%s"} %s\n' \
+            "$name" "$name" "$(date +%s)" > "$STATE/smart.$name.prom"
+        write_metric_file cold_array_smart.prom "# HELP array_smart_attribute Raw SMART values
+# TYPE array_smart_attribute gauge
+$(cat "$STATE"/smart.*.prom 2>/dev/null)"
+        log "SMART attributes unreadable on $name ($serial): health unknown"
+        return 0
+    fi
     printf '%s' "$s" | grep -q "overall-health self-assessment test result: PASSED" \
         || bad="disk $name ($serial) SMART health not PASSED: $(printf '%s' "$s" | grep -i 'result' | head -1)"
     # raw value = 10th column, first number (temperature's raw carries "(Min/Max ...)")
@@ -69,7 +83,8 @@ smart_check() {   # name serial
         esac
     done
     [ -e "$STATE/smart.base.$name" ] || echo " $now " > "$STATE/smart.base.$name"
-    m="${m}array_smart_last_read_timestamp{disk=\"$name\"} $(date +%s)
+    m="${m}array_smart_readable{disk=\"$name\"} 1
+array_smart_last_read_timestamp{disk=\"$name\"} $(date +%s)
 array_smart_healthy{disk=\"$name\"} $([ -z "$bad" ] && echo 1 || echo 0)"
     printf '%s\n' "$m" > "$STATE/smart.$name.prom"
     write_metric_file cold_array_smart.prom "# HELP array_smart_attribute Raw SMART values (5 realloc, 187 uncorrect, 197 pending, 198 offline-unc, 194 temp, 9 hours, 4 start/stop, 193 load cycles)

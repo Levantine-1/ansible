@@ -639,6 +639,20 @@ groups:
             Read while the disk was awake. The enclosure's fan or airflow may be
             blocked; these SMR drives are rated to 60 C but heat shortens their life.
 
+      - alert: ArraySmartUnreadable
+        expr: array_smart_readable == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold array disk {{ $labels.disk }}: SMART data can't be read, health unknown"
+          description: >-
+            The drive aborts the SMART data read through the enclosure's bridge,
+            so its reallocated/pending counts and temperature are unknown (kernel
+            I/O errors still quarantine the array). Try that drive in another
+            bay: if the problem moves with the drive, the drive's SMART is
+            failing; if it stays with the bay, it's the enclosure.
+
       - alert: ArraySmartStale
         expr: (time() - array_smart_last_read_timestamp > 36 * 3600) and on() array_quarantined == 0
         labels:
