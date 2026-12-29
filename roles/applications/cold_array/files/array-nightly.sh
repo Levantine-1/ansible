@@ -85,7 +85,8 @@ done
 umount "$pmnt"
 date +%F > "$STATE/last_nightly_date"
 finish 1
-if [ "$(cat "$RUNDIR/wake_reason" 2>/dev/null)" = window ]; then
+if [ "$(cat "$RUNDIR/wake_reason" 2>/dev/null)" = window ] || \
+   [ $(( $(date +%s) - $(cat "$RUNDIR/last_activity" 2>/dev/null || echo 0) )) -ge "$IDLE_USER" ]; then
     /usr/local/sbin/array-park "nightly window done"
 else
     log "nightly: done; left online for a $(cat "$RUNDIR/wake_reason" 2>/dev/null) wake"

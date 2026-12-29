@@ -123,14 +123,17 @@ done
 write_metric_file cold_array_power.prom "$metrics
 $common"
 
-# 5. Park when no longer needed. Never during the nightly job itself.
+# 5. Park when no longer needed. Never during the nightly job, and never
+#    inside the window (03:50-07:00) before tonight's sync has run -- the
+#    clients' jobs and the sync would only wake it again.
 systemctl is-active --quiet cold-array-nightly.service && exit 0
+hhmm=$(( 10#$(date +%H%M) ))
+done_today=$([ "$(cat "$STATE/last_nightly_date" 2>/dev/null)" = "$(date +%F)" ] && echo 1 || echo 0)
+[ "$hhmm" -ge 350 ] && [ "$hhmm" -lt 700 ] && [ "$done_today" = 0 ] && exit 0
 idle=$(( now - $(cat "$RUNDIR/last_activity" 2>/dev/null || echo "$now") ))
 if [ "$reason" = window ]; then
     # The window ends with the nightly sync, which parks the array itself;
     # this is the fallback if it didn't (skipped, failed).
-    done_today=$([ "$(cat "$STATE/last_nightly_date" 2>/dev/null)" = "$(date +%F)" ] && echo 1 || echo 0)
-    hhmm=$(( 10#$(date +%H%M) ))
     if { [ "$done_today" = 1 ] || [ "$hhmm" -ge 730 ]; } && [ "$idle" -ge "$IDLE_WINDOW" ]; then
         /usr/local/sbin/array-park "window over, idle ${idle}s"
     fi
