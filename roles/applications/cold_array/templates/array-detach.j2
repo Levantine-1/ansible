@@ -23,6 +23,7 @@ systemctl stop {{ u }} 2>/dev/null
 docker stop {{ ct }} >/dev/null 2>&1 && logger -t cold-array "stopped container {{ ct }}"
 {% endfor %}
 {% for m in c.mounts %}
+systemctl stop "$(systemd-escape -p --suffix=automount {{ m.path }})" 2>/dev/null
 systemctl stop "$(systemd-escape -p --suffix=mount {{ m.path }})" 2>/dev/null
 mountpoint -q {{ m.path }} && { umount -f -l {{ m.path }} || true; }
 {% endfor %}

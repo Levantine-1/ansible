@@ -499,22 +499,59 @@
           Where={{ item.item.path }}
           Type=nfs4
           Options={{ 'ro' if item.item.ro else 'rw' }},soft,timeo=150,retrans=3,noatime,_netdev,vers=4.2
-          [Install]
-          WantedBy=remote-fs.target
       loop: "{{ unit_names.results }}"
       loop_control:
         label: "{{ item.item.path }}"
       register: mount_units
 
-    - name: Mount
-      systemd:
-        name: "{{ item.stdout }}"
-        enabled: yes
-        state: started
-        daemon_reload: "{{ mount_units.changed }}"
+    # Automounts, so boot order doesn't matter: a client that comes up before
+    # the 3800XT's exports simply mounts on first access instead of failing
+    # once and staying unmounted. TimeoutIdleSec=0: never unmount when idle.
+    - name: Automount units (skipped while this client is quarantined)
+      copy:
+        dest: "/etc/systemd/system/{{ item.stdout | regex_replace('\\.mount$', '.automount') }}"
+        mode: "0644"
+        content: |
+          # Managed by ansible (roles/applications/cold_array). Do not edit.
+          [Unit]
+          Description=Cold array: {{ item.item.area }} (automount)
+          ConditionPathExists=!{{ cold_array_client_flag }}
+          [Automount]
+          Where={{ item.item.path }}
+          TimeoutIdleSec=0
+          [Install]
+          WantedBy=remote-fs.target
       loop: "{{ unit_names.results }}"
       loop_control:
         label: "{{ item.item.path }}"
+      register: automount_units
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: mount_units.changed or automount_units.changed
+
+    # One-time switch from plain mounts: systemd won't put an automount on a
+    # path that's already mounted, so drop the plain mount first.
+    - name: Switch each mount to its automount
+      shell: |
+        a={{ item.stdout | regex_replace('\\.mount$', '.automount') }}
+        systemctl is-active --quiet "$a" && exit 0
+        systemctl disable --quiet {{ item.stdout }} 2>/dev/null || true
+        systemctl stop {{ item.stdout }}
+        systemctl enable --now "$a" && echo switched
+      register: switched
+      changed_when: "'switched' in switched.stdout"
+      loop: "{{ unit_names.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Touch each mount so it's mounted now
+      command: "ls {{ item.path }}"
+      changed_when: false
+      loop: "{{ c.mounts }}"
+      loop_control:
+        label: "{{ item.path }}"
 
     # The inverse of array-detach's first step: put the cold branch back into
     # the running mergerfs pool (no-create), so a restore through this
