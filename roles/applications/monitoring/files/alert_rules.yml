@@ -571,7 +571,9 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Cold array QUARANTINED on the 3800XT -- waiting for you"
+          summary: >-
+            Cold array QUARANTINED on the 3800XT -- waiting for you. Reason:
+            {{ with query "array_quarantine_info" }}{{ (index . 0).Labels.reason }}{{ else }}see /etc/cold-array/QUARANTINED{{ end }}
           description: >-
             A disk showed signs of failing ({{ with query "array_quarantine_info" }}{{ (index . 0).Labels.reason }}{{ end }}).
             The five drives are one batch, so the whole array was taken out of
