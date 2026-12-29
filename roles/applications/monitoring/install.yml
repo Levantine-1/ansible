@@ -80,6 +80,7 @@
         - host-detail.json
         - logs.json
         - security.json
+        - storage.json
       register: dashboard_files
 
     - name: Create the Loki rules directory
