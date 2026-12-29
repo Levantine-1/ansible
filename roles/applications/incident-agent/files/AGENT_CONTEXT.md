@@ -28,6 +28,21 @@ should not attempt it in the first place.
 | `proxysql` | Sole DB entry point for the app fleet; bouncing it drops every app's connections at once. |
 | Both hypervisors (`3800xt`, `fx8200`) | Rebooting a hypervisor takes down every VM on it. |
 
+**The cold array (5× 8 TB USB enclosure on the 3800XT): investigate and report, never repair.**
+The drives are one batch and can't be replaced, so a sign of one failing means
+all of them are at risk. The owner decided (2026-12-28) that the array then
+takes itself out of service (`array-quarantine`) and **waits for a person**.
+- **Never touch it:**
+  - don't remove `/etc/cold-array/QUARANTINED` (3800XT) or `/etc/cold-array-quarantined` (immich, frigate, dockerhost1);
+  - don't run `cold_array/install.yml`;
+  - don't re-authorize the USB enclosure, mount or `exportfs` anything under `/mnt/array`, `/mnt/disk*` or `/mnt/parity1`;
+  - don't start the `filebrowser` container or the `immich-tier-mover`/`frigate-export-sync` units while quarantined;
+  - don't run `smartctl` on the array's disks: the USB bridge can't report standby, so any SMART read wakes them.
+- **What's normal:**
+  - **ArrayQuarantined** is critical and needs the owner: summarise the reason and evidence (journal tag `cold-array`) and hand over.
+  - **Wake-ups** are counted by cause in `array_spinups_total`. `requested` (Immich or the file browser read cold data) and `window` (the 04:00–07:00 Pacific nightly job) are fine. Only `unexplained` is a problem; find the process named in the `WAKE ... cause=unexplained` journal line.
+  - **Immich** keeps working from flash when the array is gone; its originals are also in S3 Deep Archive.
+
 For any of these: collect diagnostics, write a clear RCA with your recommended
 action, and leave it for a human. That IS the correct outcome — not a failure.
 
