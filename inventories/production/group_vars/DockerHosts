@@ -142,6 +142,12 @@ supported_containers:
   clipboard:
     docker_host: dockerhost1
 
+  # LAN file browser over the cold array (files.levantine.io), deployed by
+  # roles/applications/filebrowser/install.yml. Same rule as clipboard: no
+  # env_vars/VIRTUAL_HOST, so the public edge can never route to it.
+  filebrowser:
+    docker_host: dockerhost1
+
 # Extra docker networks nginx-proxy must be on, with a fixed address, where
 # they exist on a host. Re-attached by configure-jwilder-nginx-proxy-
 # container.yml whenever it (re)creates nginx-proxy. ha_proxy is Home

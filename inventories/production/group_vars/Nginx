@@ -33,6 +33,7 @@ edge_routes:
 # most for it; the other three are there for the same reason.
 lan_only_hosts:
     - clipboard.levantine.io
+    - files.levantine.io
     - pics-lan.levantine.io
     - ha-lan.levantine.io
     - livecam-lan.levantine.io

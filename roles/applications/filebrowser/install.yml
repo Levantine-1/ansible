@@ -1,0 +1,201 @@
+---
+# LAN file browser: https://files.levantine.io, home network only, one admin
+# login. Drag-and-drop upload and download, with image/video/text/PDF
+# previews built in (filebrowser/filebrowser). It browses the cold array:
+#   /srv/files            the cold array's files/ area (read-write): a local,
+#                         redundant copy of whatever people want to keep here
+#   /srv/frigate-exports  Frigate's exported clips (read-only)
+# Both are NFS shares mounted by roles/applications/cold_array, which also
+# stops this container if the array is quarantined. Using it wakes the array
+# (once, ~15 s spin-up) -- that's expected and logged as "requested".
+#
+# Pieces, the same pattern as the clipboard:
+#   * dockerhost1: the container, port bound to the lab address only, no
+#     VIRTUAL_HOST (so nginx-proxy and the public edge never route to it);
+#   * service: a relay vhost allowing only the home LAN;
+#   * the bastion refuses the name (lan_only_hosts in group_vars/Nginx).
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/filebrowser/install.yml
+
+- name: File browser (docker host)
+  hosts: DockerHosts
+  become: yes
+  vars_files:
+    - ../cold_array/vars/cold_array.yml
+  vars:
+    fb_image: filebrowser/filebrowser:v2.63.23
+    fb_dir: /opt/filebrowser
+    fb_port: 9099
+    fb_uid: 1000
+    fb_vault_secret: kv/data/filebrowser/admin
+
+  tasks:
+    - name: Skip docker hosts that don't run the file browser
+      meta: end_host
+      when: inventory_hostname_short != supported_containers['filebrowser'].docker_host
+
+    - name: Config and database directories
+      file:
+        path: "{{ fb_dir }}/{{ item }}"
+        state: directory
+        owner: "{{ fb_uid }}"
+        group: "{{ fb_uid }}"
+        mode: "0750"
+      loop: [database, config]
+
+    # --- admin password: generated once, stored in Vault before it's used ---
+    - name: Read the admin login from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ fb_vault_secret }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: fb_secret
+      no_log: true
+
+    - name: Create it on first install
+      when: fb_secret.status == 404
+      block:
+        - name: Generate a password
+          set_fact:
+            fb_password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=24) }}"
+          no_log: true
+        - name: Store it in Vault
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/{{ fb_vault_secret }}"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            body_format: json
+            body:
+              data: {username: admin, password: "{{ fb_password }}"}
+          no_log: true
+
+    - name: Use the stored password
+      set_fact:
+        fb_password: "{{ fb_secret.json.data.data.password }}"
+      when: fb_secret.status == 200
+      no_log: true
+
+    - name: Pull the image
+      community.docker.docker_image:
+        name: "{{ fb_image }}"
+        source: pull
+
+    # --- database: settings and the admin user, before the server starts -----
+    - name: Is there a database yet?
+      stat:
+        path: "{{ fb_dir }}/database/filebrowser.db"
+      register: fb_db
+
+    - name: Stop the server while the database is changed
+      community.docker.docker_container:
+        name: filebrowser
+        state: stopped
+      failed_when: false
+
+    - name: Initialise the database (first install)
+      command: >-
+        docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} config init --database /database/filebrowser.db
+      when: not fb_db.stat.exists
+
+    # No sign-up, no command execution, nothing fetched from the internet.
+    - name: Settings
+      command: >-
+        docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} config set --database /database/filebrowser.db
+        --signup=false --branding.name "Home files" --branding.disableExternal
+        --disableThumbnails --disableExec --perm.execute=false
+        --root /srv --address 0.0.0.0 --port 8080
+      changed_when: false
+
+    - name: Create or update the admin user
+      shell: >-
+        docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} users add admin "$FB_PW" --perm.admin
+        --database /database/filebrowser.db
+        || docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} users update admin --password "$FB_PW" --perm.admin
+        --database /database/filebrowser.db
+      environment:
+        FB_PW: "{{ fb_password }}"
+      changed_when: false
+      no_log: true
+
+    # --- the server -------------------------------------------------------------
+    # --disableThumbnails: listing a folder must not read every photo in it
+    # (that would spin the array for minutes); previews still open on click.
+    # The image's init.sh adds --config=/config/settings.json itself.
+    - name: Run the file browser
+      community.docker.docker_container:
+        name: filebrowser
+        image: "{{ fb_image }}"
+        state: started
+        restart_policy: unless-stopped
+        user: "{{ fb_uid }}:{{ fb_uid }}"
+        command: >-
+          --database /database/filebrowser.db --root /srv --address 0.0.0.0 --port 8080
+          --disableThumbnails --disableExec
+        memory: 256m
+        cpus: 1
+        published_ports:
+          - "{{ ansible_default_ipv4.address }}:{{ fb_port }}:8080"
+        volumes:
+          - "{{ fb_dir }}/database:/database"
+          - "{{ fb_dir }}/config:/config"
+          - /mnt/array-files:/srv/files
+          - /mnt/array-frigate-ro:/srv/frigate-exports:ro
+
+    - name: Wait for it to answer
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:{{ fb_port }}/health"
+      register: fb_up
+      until: fb_up.status == 200
+      retries: 20
+      delay: 3
+
+
+- name: File browser LAN relay (service)
+  hosts: service
+  become: yes
+  vars:
+    fb_hostname: files.levantine.io
+    fb_lan_address: 10.69.69.50
+    fb_upstream: "{{ hostvars[groups['DockerHosts'][0]]['supported_containers']['filebrowser'].docker_host }}.internal.levantine.io:9099"
+
+  tasks:
+    - name: Verify the wildcard certificate is present
+      stat:
+        path: /etc/nginx/certs/levantine.io/fullchain.pem
+      register: fb_cert
+      failed_when: not fb_cert.stat.exists
+
+    - name: Deploy the relay vhost
+      template:
+        src: templates/files-lan.conf.j2
+        dest: /etc/nginx/conf.d/files.conf
+        mode: "0644"
+      register: fb_conf
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: fb_conf.changed
+
+    - name: Check the vhost answers on the home-LAN address
+      command: >-
+        curl -sS --max-time 15 --resolve {{ fb_hostname }}:443:{{ fb_lan_address }}
+        -o /dev/null -w '%{http_code} %{ssl_verify_result}' https://{{ fb_hostname }}/healthz
+      register: fb_probe
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: fb_probe.stdout == "200 0"

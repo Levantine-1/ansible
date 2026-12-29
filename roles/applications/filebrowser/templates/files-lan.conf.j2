@@ -1,0 +1,55 @@
+# Managed by ansible (roles/applications/filebrowser/install.yml). Do not edit.
+#
+# The file browser's LAN entrance, on `service`: a relay only, the same
+# pattern as clipboard-lan / livecam-lan. The app runs on dockerhost1 and
+# browses the cold array; nothing is stored here.
+#
+# Home network only:
+#   * allows only 10.69.69.0/24, minus OPNsense's NAT address (lab hosts
+#     arrive as 10.69.69.102 and have no business here). The listen lines
+#     stay unbound like every other vhost here (an address-specific listen
+#     would steal the other LAN vhosts).
+#   * the bastion refuses this name (lan_only_hosts in group_vars/Nginx) and
+#     the container has no VIRTUAL_HOST.
+
+server {
+    listen 80;
+    server_name {{ fb_hostname }};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name {{ fb_hostname }};
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    deny  10.69.69.102;
+    allow 10.69.69.0/24;
+    allow 127.0.0.1;
+    deny  all;
+
+    # Uploads arrive in chunks (tus), but allow big single requests too.
+    client_max_body_size 5g;
+
+    # Uptime probe (blackbox exporter, in a docker network on this host).
+    location = /healthz {
+        allow all;
+        proxy_pass http://{{ fb_upstream }}/health;
+    }
+
+    location / {
+        proxy_pass http://{{ fb_upstream }};
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_http_version      1.1;
+        proxy_request_buffering off;
+        proxy_buffering         off;
+        proxy_read_timeout      3600s;
+        proxy_send_timeout      3600s;
+        send_timeout            3600s;
+    }
+}
