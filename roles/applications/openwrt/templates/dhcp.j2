@@ -14,8 +14,14 @@ config dnsmasq 'main'
 	option leasefile '/tmp/dhcp.leases'
 	option localservice '1'
 	option noresolv '1'
+	list rebind_domain '{{ router_private_dns_domain }}'
 {% for s in router_dns_servers %}
 	list server '{{ s }}'
+{% endfor %}
+	# No such name: tells Firefox not to switch to its own DNS by itself.
+	list server '/use-application-dns.net/'
+{% for name, ip in router_local_names.items() %}
+	list address '/{{ name }}/{{ ip }}'
 {% endfor %}
 
 # The TV's filtering resolver (firewall: redirect 'tv_dns').
@@ -26,10 +32,11 @@ config dnsmasq 'tv'
 	option localuse '0'
 	option localservice '1'
 	option leasefile '/tmp/dhcp.leases.tv'
+	list rebind_domain '{{ router_private_dns_domain }}'
 {% for s in router_dns_servers %}
 	list server '{{ s }}'
 {% endfor %}
-{% for name, ip in router_tv.local_names.items() %}
+{% for name, ip in (router_local_names | combine(router_tv.local_names)).items() %}
 	list address '/{{ name }}/{{ ip }}'
 {% endfor %}
 {% for d in router_tv.blocked_domains %}
@@ -45,13 +52,16 @@ config dhcp 'lan'
 	option dhcpv4 'server'
 	option dhcpv6 'disabled'
 	option ra 'disabled'
-	list dhcp_option '6,{{ router_dns_servers | join(',') }}'
+	list dhcp_option '6,{{ router_dhcp_dns | join(',') }}'
 	list dhcp_option '252,"\n"'
 
 config dhcp 'wan'
 	option instance 'main'
 	option interface 'wan'
 	option ignore '1'
+
+config tag 'public_dns'
+	list dhcp_option '6,{{ router_dns_servers | join(',') }}'
 {% for l in router_static_leases %}
 
 config host
@@ -59,4 +69,7 @@ config host
 	option name '{{ l.name }}'
 	option mac '{{ l.mac }}'
 	option ip '{{ l.ip }}'
+{% if l.public_dns | default(false) %}
+	option tag 'public_dns'
+{% endif %}
 {% endfor %}
