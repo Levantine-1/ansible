@@ -10,6 +10,15 @@ location = /__route/status {
     return 200 "{{ homelab_route }}\n";
 }
 
+# The same answer as JSON, plus the address the visitor came from (on
+# vmwarebastion that is the real one, see 00-security.conf). Go by "route", not
+# by whether the IP is private: other people's networks use private ones too.
+location = /__route/info {
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    return 200 '{"route":"{{ homelab_route }}","ip":"$remote_addr"}\n';
+}
+
 location = /__route/banner.js {
     alias /etc/nginx/route-banner.js;
     default_type application/javascript;
