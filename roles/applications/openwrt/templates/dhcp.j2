@@ -1,0 +1,62 @@
+# Managed by ansible (roles/applications/openwrt). Edits here or in LuCI are overwritten.
+
+config dnsmasq 'main'
+	option domainneeded '1'
+	option boguspriv '1'
+	option localise_queries '1'
+	option rebind_protection '1'
+	option rebind_localhost '1'
+	option local '/lan/'
+	option domain 'lan'
+	option expandhosts '1'
+	option authoritative '1'
+	option cachesize '1500'
+	option leasefile '/tmp/dhcp.leases'
+	option localservice '1'
+	option noresolv '1'
+{% for s in router_dns_servers %}
+	list server '{{ s }}'
+{% endfor %}
+
+# The TV's filtering resolver (firewall: redirect 'tv_dns').
+config dnsmasq 'tv'
+	option port '{{ router_tv.dns_port }}'
+	option noresolv '1'
+	option nohosts '1'
+	option localuse '0'
+	option localservice '1'
+	option leasefile '/tmp/dhcp.leases.tv'
+{% for s in router_dns_servers %}
+	list server '{{ s }}'
+{% endfor %}
+{% for name, ip in router_tv.local_names.items() %}
+	list address '/{{ name }}/{{ ip }}'
+{% endfor %}
+{% for d in router_tv.blocked_domains %}
+	list address '/{{ d }}/0.0.0.0'
+{% endfor %}
+
+config dhcp 'lan'
+	option instance 'main'
+	option interface 'lan'
+	option start '{{ router_dhcp_start }}'
+	option limit '{{ router_dhcp_limit }}'
+	option leasetime '{{ router_dhcp_leasetime }}'
+	option dhcpv4 'server'
+	option dhcpv6 'disabled'
+	option ra 'disabled'
+	list dhcp_option '6,{{ router_dns_servers | join(',') }}'
+	list dhcp_option '252,"\n"'
+
+config dhcp 'wan'
+	option instance 'main'
+	option interface 'wan'
+	option ignore '1'
+{% for l in router_static_leases %}
+
+config host
+	option instance 'main'
+	option name '{{ l.name }}'
+	option mac '{{ l.mac }}'
+	option ip '{{ l.ip }}'
+{% endfor %}

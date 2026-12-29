@@ -525,19 +525,21 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    `sudo kubectl delete pod -l app=datagateway` on `kube-c-00`.
 
 5. **Check home-LAN addresses held.** The home LAN (`10.69.69.0/24`) is
-   served by the **DD-WRT router at `10.69.69.1`** (not OPNsense — that
-   subnet is OPNsense's WAN side). Its dynamic pool is `.100`–`.149`;
+   served by the **OpenWrt router at `10.69.69.1`** (not OPNsense — that
+   subnet is OPNsense's WAN side), managed by `roles/applications/openwrt`. Its dynamic pool is `.100`–`.149`;
    everything the fleet depends on sits below it:
 
    | Address | What | How it's pinned |
    |---|---|---|
-   | `10.69.69.40` | 3800XT (`vmbr0`) | static in `/etc/network/interfaces` (+ DD-WRT lease, documentation only) |
-   | `10.69.69.41` | FX8200 (`vmbr0`) | static in `/etc/network/interfaces` (+ DD-WRT lease, documentation only) |
-   | `10.69.69.50` | `service` `eth0` | DD-WRT static lease, MAC `bc:24:11:52:91:25` |
-   | `10.69.69.60` | camera `the-boiz` | DD-WRT static lease, MAC `a0:60:32:09:23:01` |
-   | `10.69.69.61` | camera `the-gurlz` | DD-WRT static lease, MAC `a0:60:32:09:2c:2e` |
-   | `10.69.69.62` | camera `baby-ptz` (PTZ) | DD-WRT static lease, MAC `34:46:63:20:8c:d2` |
-   | `10.69.69.70` | Midea portable AC (Home Assistant) | DD-WRT static lease, MAC `38:2f:b0:61:ae:60` |
+   | `10.69.69.40` | 3800XT (`vmbr0`) | static in `/etc/network/interfaces` (+ router lease, documentation only) |
+   | `10.69.69.41` | FX8200 (`vmbr0`) | static in `/etc/network/interfaces` (+ router lease, documentation only) |
+   | `10.69.69.50` | `service` `eth0` | static lease, MAC `bc:24:11:52:91:25` |
+   | `10.69.69.60` | camera `the-boiz` | static lease, MAC `a0:60:32:09:23:01` |
+   | `10.69.69.61` | camera `the-gurlz` | static lease, MAC `a0:60:32:09:2c:2e` |
+   | `10.69.69.62` | camera `baby-ptz` (PTZ) | static lease, MAC `34:46:63:20:8c:d2` |
+   | `10.69.69.70` | Midea portable AC (Home Assistant) | static lease, MAC `38:2f:b0:61:ae:60` |
+   | `10.69.69.102` | OPNsense WAN | static lease, MAC `bc:24:11:b6:f3:04` |
+   | `10.69.69.117` | the owner's PC | static lease, MAC `10:ff:e0:89:9f:54` |
 
    This is new as of 2026-11-09. Before that, `service`'s `eth0` was a
    floating lease, and the outage moved it `.133` → `.134`, which silently
@@ -559,21 +561,15 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    `3800xt`/`fx8200` Unbound overrides
    (`roles/applications/opnsense/files/add_dns_host_override.py`).
 
-   DD-WRT's static leases live in nvram (`static_leases`, space-separated
-   `mac=hostname=ip=time`, plus `static_leasenum`); edit them through the web
-   UI (Services → DHCP Server); its login is in Vault at `kv/ddwrt/admin`
-   (and 1Password, "DD-WRT ddwrt"). The `.10`/`.20`/`.30`/`.31`/`.2` entries are
-   ESXi-era VMware MACs and are left as they were.
-
-   **Editing them from a script** (the web UI's Administration → Commands
-   console, or `apply.cgi`): the console strips double quotes and expands
-   `$` before running anything, so `nvram set static_leases="$(nvram get
-   static_leases) ..."` word-splits and silently truncates the list to its
-   first entry (this happened on 2026-11-09). Write a script with `printf`
-   using `\042` for `"` and `\044` for `$`, `cat` it to check, then
-   `nvram get static_leases > /tmp/static_leases.bak; sh` it, `nvram
-   commit`, and `stopservice dnsmasq; startservice dnsmasq`. Confirm with
-   `grep dhcp-host /tmp/dnsmasq.conf`.
+   The leases are in `inventories/production/group_vars/Router`. Edit them
+   there, then run on `service`:
+   ```
+   ansible-playbook -i inventories/production/router.ini \
+     roles/applications/openwrt/configure.yml --check --diff   # then without --check
+   ```
+   Changes made in LuCI (`http://10.69.69.1`) are overwritten by the next run.
+   The router undoes a change by itself if Ansible can't reconnect. See
+   "The home router" below.
 
    Cameras got static leases on 2026-11-10 (they were floating at
    `.107`/`.143`/`.144`, inside the pool). Their IPs are used in
@@ -593,6 +589,39 @@ Use Scenario A's checklist — in particular Percona 3/3 `Synced`, ProxySQL 3
 explained. Also `POST https://thisper.levantine.io/analytics` with
 `{"request":"/dr-check","userAgent":"dr-check"}` — not an empty body, which
 500s regardless.
+
+## The home router (OpenWrt on a Linksys WRT3200ACM)
+
+Replaced DD-WRT on 2026-12-29. Login: `root`, password in Vault at
+`kv/openwrt/admin`; SSH with the automation, break-glass or PC key. No Python
+and no Wi-Fi drivers on it (a UniFi AP does Wi-Fi).
+
+**Two boot slots.** OpenWrt runs from slot 2. Slot 1 still holds DD-WRT.
+
+- **Back to DD-WRT, router reachable:** `ddwrt-rollback --check`, then
+  `ddwrt-rollback --go`. It restores DD-WRT's settings, which live inside
+  slot 2's area. `--check` is tested; `--go` has never been run.
+- **Router doesn't boot:** switch it off a few seconds into startup, three
+  times in a row. The bootloader then tries the other slot. (Documented
+  behaviour, not tested here.)
+- **DD-WRT comes up on factory settings** (`http://192.168.1.1`): restore
+  `nvrambak.bin` under Administration → Backup.
+- **Upgrading OpenWrt erases DD-WRT**: `sysupgrade` always writes to the slot
+  that isn't running. After that, "the other slot" is the previous OpenWrt and
+  `ddwrt-rollback` refuses to run.
+
+**Backups of DD-WRT** (settings and all flash partitions):
+`~/router-migration/` on `service` and on the owner's PC, and
+`s3://prod-levantine-config-backups/ddwrt/ddwrt-20261229.tar.zst.enc`:
+`openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:/etc/backup-passphrase`.
+
+**Replacing the router's firmware.** `build_image.yml` builds an image that
+boots fully configured. Don't use a stock OpenWrt image: its default address
+is `192.168.1.1`, the lab's gateway. `tests/test_config.sh` boots the rendered
+config between a fake internet and fake clients.
+
+**Leave flow offloading off** (openwrt/openwrt#27765: wired clients stall) and
+IPv6 too, or the TV gets around its DNS filter.
 
 ## Known gaps (not solved by either scenario)
 

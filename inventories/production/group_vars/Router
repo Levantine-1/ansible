@@ -1,0 +1,126 @@
+# Settings of the home router, rendered by roles/applications/openwrt.
+# Carried over from DD-WRT on 2026-12-29.
+
+router_hostname: router
+router_lan_ip: 10.69.69.1
+router_lan_netmask: 255.255.255.0
+
+# DD-WRT's WAN MAC. OpenWrt would derive a different one, and Comcast would
+# then hand out a new public IP (security_home_public_ip, and the bastion's
+# SSH security group, would have to follow).
+router_wan_mac: "24:F5:A2:2D:BD:A9"
+
+# Used by the router itself and handed to every DHCP client.
+router_dns_servers: [1.1.1.1, 8.8.8.8]
+
+router_dhcp_start: 100
+router_dhcp_limit: 50      # .100-.149
+router_dhcp_leasetime: 24h
+
+router_static_leases:
+  - { name: pve-3800xt, ip: 10.69.69.40, mac: "a8:a1:59:37:7d:62" }   # static on the host too
+  - { name: pve-fx8200, ip: 10.69.69.41, mac: "1c:fd:08:7c:3b:f4" }   # static on the host too
+  - { name: service, ip: 10.69.69.50, mac: "bc:24:11:52:91:25" }
+  - { name: the-boiz, ip: 10.69.69.60, mac: "a0:60:32:09:23:01" }     # camera
+  - { name: the-gurlz, ip: 10.69.69.61, mac: "a0:60:32:09:2c:2e" }    # camera
+  - { name: baby-ptz, ip: 10.69.69.62, mac: "34:46:63:20:8c:d2" }     # camera
+  - { name: midea-ac, ip: 10.69.69.70, mac: "38:2f:b0:61:ae:60" }
+  # Were dynamic on DD-WRT, but security_expected_ssh_sources names both.
+  - { name: OPNsense, ip: 10.69.69.102, mac: "bc:24:11:b6:f3:04" }
+  - { name: levantine, ip: 10.69.69.117, mac: "10:ff:e0:89:9f:54" }
+
+# cake shaper, in kbit/s. overhead/mpu are the DOCSIS (cable) values.
+router_sqm: { download: 600000, upload: 100000, overhead: 18, mpu: 64 }
+
+# Samsung TV: internet allowed, Samsung and ad domains blocked. Its DNS is
+# redirected to a second dnsmasq, and DNS-over-TLS is refused so it can't
+# get around that. IPv6 must stay off on the LAN, or it could.
+router_tv:
+  mac: "00:7C:2D:AC:2B:3A"
+  dns_port: 5354
+  local_names:
+    livecam-lan.levantine.io: 10.69.69.50
+  blocked_domains:
+    - samsung.com
+    - samsung.net
+    - samsungcloud.com
+    - samsungcloudcdn.com
+    - samsungcloudsolution.com
+    - samsungcloudsolution.net
+    - samsungcloudprint.com
+    - samsungelectronics.com
+    - samsungotn.net
+    - samsungrm.net
+    - samsungqbe.com
+    - samsungosp.com
+    - samsungapps.com
+    - samsungads.com
+    - samsungacr.com
+    - samsungtifa.com
+    - samsungiotcloud.com
+    - samsungknox.com
+    - samsunghealth.com
+    - samsungdm.com
+    - samsungdiroute.net
+    - samsungconsent.com
+    - samsungnyc.com
+    - secb2b.com
+    - pavv.co.kr
+    - internetat.tv
+    - tvplus.samsung.com
+    - doubleclick.net
+    - googlesyndication.com
+    - googleadservices.com
+    - google-analytics.com
+    - googletagservices.com
+    - googletagmanager.com
+    - adnxs.com
+    - adsrvr.org
+    - amazon-adsystem.com
+    - criteo.com
+    - criteo.net
+    - taboola.com
+    - outbrain.com
+    - moatads.com
+    - scorecardresearch.com
+    - rubiconproject.com
+    - pubmatic.com
+    - openx.net
+    - casalemedia.com
+    - smartadserver.com
+    - spotxchange.com
+    - springserve.com
+    - innovid.com
+    - freewheel.tv
+    - fwmrm.net
+    - imrworldwide.com
+    - samba.tv
+    - alphonso.tv
+    - inscape.tv
+
+# Same keys as roles/os_configs/users.yml. dropbear knows neither from= nor
+# SSH certificates, so the PC's Vault key is listed as a plain key.
+router_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPedFFHSOxvgavdOpvzk5xgZmMW7z6fuiS0gSo37+/2T automation-2026-12
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIlGk1F9Yazz96NOvvTFovoOfzMnw0YU8gXh6AX5gks homelab-breakglass
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMvV/uD6Y5ihByJG4pP3pIGZSF5XGjOQSiO9oMORuRj1 vault-ssh@LEVANTINE
+
+# Firmware (build_image.yml). No Wi-Fi packages: a UniFi AP does Wi-Fi, and
+# this model's cards can hang at boot on 25.12 (openwrt/openwrt#27743).
+router_openwrt_version: 25.12.7
+router_packages:
+  - -kmod-mwlwifi
+  - -wpad-basic-mbedtls
+  - -kmod-btmrvl
+  - -kmod-mwifiex-sdio
+  - -mwlwifi-firmware-88w8964
+  # IPv6 is off (see router_tv); odhcpd announced itself even when disabled.
+  - -odhcpd-ipv6only
+  - -odhcp6c
+  - luci
+  - luci-app-sqm
+  - sqm-scripts
+  - nand-utils
+  - prometheus-node-exporter-lua
+  - prometheus-node-exporter-lua-netstat
+  - prometheus-node-exporter-lua-openwrt

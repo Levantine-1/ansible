@@ -16,6 +16,8 @@ The `applications` category contains playbooks for setting up and configuring sp
 
 **Home-network-only apps.** Names that resolve to `service`'s home-LAN address (10.69.69.50), which relays them into the lab, because the home network can't route there itself: `livecam-lan`, `immich-lan`, `ha-lan` and `clipboard`. The AWS bastion refuses all of them (`lan_only_hosts` in `group_vars/Nginx`). `clipboard.levantine.io` (`roles/applications/clipboard/install.yml`) is a no-login drop box for moving text, photos, videos and files between devices at home. It runs as a container on dockerhost1 with its own 5 GB disk. Unpinned items expire after 24 hours, and the oldest go first when the disk is full. Conversions to JPG, MP4 and MP3 run in a throwaway, network-less container started only on demand.
 
+**The home router** (`10.69.69.1`, OpenWrt) is configured from `inventories/production/group_vars/Router` by `roles/applications/openwrt/configure.yml`. It has its own inventory file, `router.ini`, so playbooks for `hosts: all` never touch it. Recovery is in `docs/disaster-recovery.md`.
+
 # Note:
 ### SSL Certificates:
 The SSL certificates are stored in hashicorp vault so the playbook will need access to retrieve the certificates from vault and deploy them to the hosts.

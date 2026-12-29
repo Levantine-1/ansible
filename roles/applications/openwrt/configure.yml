@@ -1,0 +1,76 @@
+# Apply inventories/production/group_vars/Router to the home router.
+#
+#   ansible-playbook -i inventories/production/router.ini \
+#     roles/applications/openwrt/configure.yml [--check --diff]
+#
+# Only `raw` runs on the router: it has no Python. The router puts the old
+# config back by itself unless this playbook reconnects within 90 seconds.
+- name: Configure the home router
+  hosts: Router
+  gather_facts: no
+  vars:
+    router_stage: /tmp/router-stage
+    ssh_router: >-
+      ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      -o ConnectTimeout=5 -i {{ ansible_ssh_private_key_file }} root@{{ ansible_host }}
+  tasks:
+    - name: Start from an empty staging tree
+      file:
+        path: "{{ router_stage }}"
+        state: absent
+      delegate_to: localhost
+      check_mode: no
+      changed_when: false
+
+    - import_tasks: render.yml
+
+    - name: Send the config and scripts to the router's RAM
+      shell: >-
+        set -o pipefail;
+        tar -C {{ router_stage }} -cf - etc |
+        {{ ssh_router }} 'rm -rf /tmp/stage && mkdir /tmp/stage && tar -C /tmp/stage -xf -' &&
+        {{ ssh_router }} 'cat > /tmp/router-apply && chmod 755 /tmp/router-apply'
+        < {{ playbook_dir }}/files/router-apply
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      check_mode: no
+      changed_when: false
+
+    - name: Compare with what the router runs
+      # Here rather than there: OpenWrt's busybox has no diff.
+      shell: >-
+        set -o pipefail;
+        rm -rf {{ router_stage }}.live && mkdir -m 0700 {{ router_stage }}.live &&
+        (cd {{ router_stage }} && find etc -type f) |
+        {{ ssh_router }} 'cd / && for f in $(cat); do [ ! -e $f ] || echo $f; done | tar -cf - -T -' |
+        tar -C {{ router_stage }}.live -xf - || exit 9;
+        diff -ruN {{ router_stage }}.live {{ router_stage }}
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      register: router_diff
+      check_mode: no
+      changed_when: router_diff.rc == 1
+      failed_when: router_diff.rc not in [0, 1]
+
+    - name: Show the differences
+      debug:
+        msg: "{{ router_diff.stdout_lines }}"
+      when: router_diff.rc == 1
+
+    - name: Apply, with the undo timer running
+      raw: cp /tmp/router-apply /usr/sbin/router-apply && /usr/sbin/router-apply apply /tmp/stage
+      when: router_diff.rc == 1
+
+    - name: Reconnect and confirm (otherwise the router undoes the change)
+      # A fresh connection each time, after the reload has had time to bite.
+      shell: >-
+        sleep 12;
+        {{ ssh_router }} 'ping -c1 -W3 {{ router_dns_servers[0] }} >/dev/null && /usr/sbin/router-apply confirm'
+      delegate_to: localhost
+      register: router_confirm
+      until: router_confirm.rc == 0
+      retries: 3
+      delay: 3
+      when: router_diff.rc == 1 and not ansible_check_mode

@@ -278,7 +278,7 @@
   {
    "type": "stat",
    "title": "House download now",
-   "description": "The whole house's internet download right now (DD-WRT WAN, eth0).",
+   "description": "The whole house's internet download right now (the router's WAN port).",
    "targets": [
     {
      "datasource": {
@@ -461,7 +461,7 @@
   },
   {
    "type": "timeseries",
-   "title": "House internet (DD-WRT WAN)",
+   "title": "House internet (router WAN)",
    "description": "Everything in and out of the house's internet connection, lab and home together.",
    "targets": [
     {

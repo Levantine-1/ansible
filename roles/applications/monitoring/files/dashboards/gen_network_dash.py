@@ -82,7 +82,7 @@ place(stat("Uploads forwarded into the house", "max(aws_egress_month_upload_byte
            "Bytes the bastion sent down the WireGuard tunnel this month: mostly phone uploads to Immich from outside, plus requests. They count as egress, so backing up at home (immich-lan) is free.",
            steps=[{"color": "text", "value": None}]), 13, 4, 6)
 place(stat("House download now", "sum(rate(home_wan_receive_bytes_total[2m])) * 8",
-           "The whole house's internet download right now (DD-WRT WAN, eth0).", unit="bps"), 17, 3, 3)
+           "The whole house's internet download right now (the router's WAN port).", unit="bps"), 17, 3, 3)
 place(stat("House upload now", "sum(rate(home_wan_transmit_bytes_total[2m])) * 8",
            "The whole house's internet upload right now. Remote camera and Immich viewing uses this.", unit="bps"), 17, 3, 3)
 panels[-1]["gridPos"]["y"] = y + 3
@@ -93,7 +93,7 @@ y += 6
 
 # ---------------------------------------------------------------- live traffic
 row("Traffic right now")
-place(series("House internet (DD-WRT WAN)",
+place(series("House internet (router WAN)",
              "Everything in and out of the house's internet connection, lab and home together.",
              [target("sum(rate(home_wan_receive_bytes_total[2m])) * 8", "download", ref="A"),
               target("sum(rate(home_wan_transmit_bytes_total[2m])) * 8", "upload", ref="B")],

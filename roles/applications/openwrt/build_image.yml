@@ -1,0 +1,91 @@
+# Build an OpenWrt image for the WRT3200ACM that boots already configured.
+#
+#   ansible-playbook -i inventories/production/router.ini roles/applications/openwrt/build_image.yml
+#
+# Needed because OpenWrt's default address, 192.168.1.1, is the lab's gateway.
+# The result, in ~/router-migration/image on service, contains the root
+# password hash: keep it out of git.
+- name: Build the home router's firmware
+  hosts: Router
+  gather_facts: no
+  vars:
+    router_build: /home/automation/router-migration/image
+    router_stage: "{{ router_build }}/files"
+    # Raw copy of DD-WRT's settings partition, for ddwrt-rollback.
+    router_ddwrt_nvram: /home/automation/router-migration/ddwrt-20261229/mtd9.bin
+    router_admin: "{{ lookup('hashi_vault', 'secret=kv/data/openwrt/admin ' ~ vault_lookup_auth ~ ' url=' ~ hashicorp.vault.address) }}"
+  tasks:
+    - name: Start from an empty tree
+      file:
+        path: "{{ router_build }}"
+        state: "{{ item }}"
+        mode: "0700"
+        owner: automation
+      loop: [absent, directory]
+      become: yes      # Docker leaves root-owned files behind
+      delegate_to: localhost
+
+    - import_tasks: render.yml
+
+    - name: Create the script directories
+      file:
+        path: "{{ router_stage }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [usr/sbin, etc/init.d, etc/uci-defaults, etc/ddwrt]
+      delegate_to: localhost
+
+    - name: Add the scripts
+      copy:
+        src: "files/{{ item.src }}"
+        dest: "{{ router_stage }}/{{ item.dest }}"
+        mode: "0755"
+      loop:
+        - { src: router-apply, dest: usr/sbin/router-apply }
+        - { src: router-apply.init, dest: etc/init.d/router-apply }
+        - { src: ddwrt-rollback, dest: usr/sbin/ddwrt-rollback }
+        - { src: ddwrt-guard, dest: usr/sbin/ddwrt-guard }
+        - { src: ddwrt-guard.init, dest: etc/init.d/ddwrt-guard }
+      delegate_to: localhost
+
+    - name: Add DD-WRT's settings partition
+      shell: |
+        cp {{ router_ddwrt_nvram }} {{ router_stage }}/etc/ddwrt/mtd9.bin
+        md5sum < {{ router_ddwrt_nvram }} | cut -d' ' -f1 > {{ router_stage }}/etc/ddwrt/mtd9.bin.md5
+      delegate_to: localhost
+
+    - name: Set the root password on first boot
+      copy:
+        dest: "{{ router_stage }}/etc/uci-defaults/90-root-password"
+        mode: "0700"
+        content: |
+          sed -i 's|^root:[^:]*:|root:{{ router_admin.password_hash }}:|' /etc/shadow
+      delegate_to: localhost
+      no_log: true
+
+    - name: Let the container's build user read the tree
+      # The tree's parent stays 0700, so this opens it to the container only.
+      command: chmod -R a+rX {{ router_stage }}
+      delegate_to: localhost
+
+    - name: Build
+      command: >-
+        docker run --rm --user root
+        -v {{ router_stage }}:/files:ro -v {{ router_build }}:/out
+        openwrt/imagebuilder:mvebu-cortexa9-v{{ router_openwrt_version }}
+        sh -c 'cp -r /files /tmp/files && chown -R 0:0 /tmp/files &&
+        chmod 600 /tmp/files/etc/config/* /tmp/files/etc/dropbear/authorized_keys &&
+        make image PROFILE=linksys_wrt3200acm BIN_DIR=/out/bin FILES=/tmp/files
+        PACKAGES="{{ router_packages | join(' ') }}" > /out/build.log 2>&1'
+      become: yes
+      delegate_to: localhost
+
+    - name: List the images
+      shell: cd {{ router_build }}/bin && ls -l *factory.img *sysupgrade.bin *.manifest && sha256sum *factory.img
+      delegate_to: localhost
+      become: yes
+      register: router_images
+      changed_when: false
+
+    - debug:
+        var: router_images.stdout_lines

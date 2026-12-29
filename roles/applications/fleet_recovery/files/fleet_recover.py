@@ -356,7 +356,7 @@ class Recovery:
                     return PROGRESS
                 self.note(f"`service`'s {iface} doesn't have {want} (has: {out.split()[3:4]}); "
                           "the home-LAN entrances (dashboard, Vault UI, livecam-lan) are unreachable. "
-                          "Check the DD-WRT static lease.")
+                          "Check the router's static lease (group_vars/Router).")
                 return PROBLEM
         return OK
 

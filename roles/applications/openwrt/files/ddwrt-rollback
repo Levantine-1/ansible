@@ -1,0 +1,48 @@
+#!/bin/sh
+# Go back to DD-WRT in boot slot 1.
+#
+# DD-WRT keeps its settings in 256 KiB at flash offset 0xA900000, which is
+# inside OpenWrt's rootfs2 (slot 2). UBI may have erased them, so put the
+# saved copy back first. This damages the running OpenWrt's filesystem, so
+# the reboot must follow at once.
+#
+#   ddwrt-rollback --check   verify everything it needs, change nothing
+#   ddwrt-rollback --go
+NVRAM=/etc/ddwrt/mtd9.bin
+ABS=177209344     # 0xA900000
+log() { echo "$*"; logger -t ddwrt-rollback "$*"; }
+
+for d in /sys/class/mtd/mtd*; do
+	# By position, not name: the running slot's rootfs is renamed to "ubi".
+	case "$d" in *ro) continue ;; esac
+	[ "$(cat "$d/offset" 2>/dev/null)" = 100663296 ] && { N=${d##*/mtd}; OFF=100663296; SIZE=$(cat "$d/size"); }
+done
+REL=$((ABS - ${OFF:-0}))
+ok=1
+[ -n "$N" ] && [ "$REL" -gt 0 ] && [ $((REL + 262144)) -le "$SIZE" ] || { log "slot 2 rootfs is not where expected"; ok=0; }
+[ "$(md5sum < $NVRAM | cut -d' ' -f1)" = "$(cat $NVRAM.md5)" ] || { log "saved DD-WRT settings are damaged"; ok=0; }
+[ "$(fw_printenv -n boot_part)" = 2 ] || { log "not booted from slot 2"; ok=0; }
+
+case "$1" in
+--check)
+	[ $ok = 1 ] && log "ready: would write settings to mtd$N at $REL and boot slot 1"
+	[ $ok = 1 ]; exit ;;
+--go) ;;
+*) sed -n '9,10p' "$0"; exit 2 ;;
+esac
+
+# Slot 1 may have been replaced by a newer OpenWrt since.
+[ "$(fw_printenv -n boot_part)" = 2 ] || exit 1
+printf 'boot_part 1\nbootcmd "run nandboot"\n' | fw_setenv -s - || { log "fw_setenv failed"; exit 1; }
+if [ $ok = 1 ]; then
+	log "restoring DD-WRT settings and rebooting into slot 1"
+	# Run from RAM: the blocks being erased may hold parts of these files.
+	T=/tmp/rollback; mkdir -p $T
+	cp -L "$(command -v flash_erase)" "$(command -v nandwrite)" "$NVRAM" $T/
+	sync
+	$T/flash_erase -q "/dev/mtd$N" "$REL" 2 && $T/nandwrite -q -s "$REL" "/dev/mtd$N" $T/mtd9.bin
+else
+	log "booting slot 1 without its settings: upload nvrambak.bin at 192.168.1.1"
+fi
+echo b > /proc/sysrq-trigger
+reboot -f

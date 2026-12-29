@@ -17,11 +17,10 @@ AWS egress
     for this account, so there is no free account-wide number to add.
 
 House internet
-    The DD-WRT home router's WAN counters (fetchif.cgi, a read-only page its
-    own bandwidth graph uses), exported as plain counters for rate().
+    The home router's WAN counters, from the node exporter OpenWrt runs
+    (roles/applications/openwrt), exported as plain counters for rate().
 """
 
-import base64
 import calendar
 import datetime as dt
 import json
@@ -29,7 +28,6 @@ import os
 import ssl
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -37,13 +35,10 @@ PROM_URL = os.environ.get("PROM_URL", "http://localhost:9090/prometheus")
 LOKI_URL = os.environ.get("LOKI_URL", "http://localhost:3100")
 OUT = os.environ.get("OUT", "/var/lib/node_exporter/textfile/egress.prom")
 STATE_DIR = os.environ.get("STATE_DIR", "/var/lib/egress-tracker")
-APPROLE_ENV = os.environ.get("APPROLE_ENV", "/etc/vault-approle.env")
-ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.69.69.1")
-ROUTER_WAN_IF = os.environ.get("ROUTER_WAN_IF", "eth0")
-ROUTER_KV = os.environ.get("ROUTER_KV", "kv/data/ddwrt/admin")
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.69.69.1:9100/metrics")
+ROUTER_WAN_IF = os.environ.get("ROUTER_WAN_IF", "wan")
 # AWS's "100 GB" is GiB, the same figure livecam's meter uses.
 FREE_BYTES = int(os.environ.get("FREE_BYTES", str(100 * 1024 ** 3)))
-CRED_MAX_AGE = 24 * 3600
 
 # Counter name -> (metric, device) on the bastion.
 COUNTERS = {
@@ -101,14 +96,18 @@ def projected(total, now):
     return total / frac
 
 
-def parse_fetchif(text, iface):
-    """`/proc/net/dev`-style line for iface -> (rx_bytes, tx_bytes)."""
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith(iface + ":"):
-            fields = line.split(":", 1)[1].split()
-            return int(fields[0]), int(fields[8])
-    raise ValueError(f"{iface} not in router reply")
+def parse_node_exporter(text, iface):
+    """node_exporter metrics page -> (rx_bytes, tx_bytes) of iface."""
+    out = []
+    for way in ("receive", "transmit"):
+        prefix = f'node_network_{way}_bytes_total{{device="{iface}"}} '
+        for line in text.splitlines():
+            if line.startswith(prefix):
+                out.append(int(float(line[len(prefix):])))
+                break
+        else:
+            raise ValueError(f"{iface} not in router reply")
+    return tuple(out)
 
 
 # --- I/O ---------------------------------------------------------------------
@@ -152,58 +151,9 @@ def loki_seed(now):
     return int(float(res[0]["value"][1])) if res else 0
 
 
-def read_env(path):
-    env = {}
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip().strip('"').strip("'")
-    return env
-
-
-def router_credentials(force=False):
-    path = os.path.join(STATE_DIR, "router.cred")
-    if not force and os.path.exists(path) and time.time() - os.path.getmtime(path) < CRED_MAX_AGE:
-        with open(path) as f:
-            return f.read().strip()
-    env = read_env(APPROLE_ENV)
-    vault = env.get("VAULT_ADDR", "https://vault.levantine.io:8443").rstrip("/")
-    login = http_json(f"{vault}/v1/auth/approle/login",
-                      data=json.dumps({"role_id": env["VAULT_ROLE_ID"],
-                                       "secret_id": env["VAULT_SECRET_ID"]}).encode(),
-                      headers={"Content-Type": "application/json"})
-    token = login["auth"]["client_token"]
-    try:
-        d = http_json(f"{vault}/v1/{ROUTER_KV}", headers={"X-Vault-Token": token})["data"]["data"]
-    finally:
-        try:
-            urllib.request.urlopen(urllib.request.Request(
-                f"{vault}/v1/auth/token/revoke-self", data=b"", headers={"X-Vault-Token": token}),
-                timeout=10, context=ssl.create_default_context())
-        except Exception:
-            pass
-    cred = f"{d.get('username', 'admin')}:{d['password']}"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(cred)
-    return cred
-
-
 def router_counters():
-    for attempt in (0, 1):
-        cred = router_credentials(force=attempt == 1)
-        req = urllib.request.Request(
-            f"{ROUTER_URL}/fetchif.cgi?{ROUTER_WAN_IF}",
-            headers={"Authorization": "Basic " + base64.b64encode(cred.encode()).decode()})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return parse_fetchif(r.read().decode(errors="replace"), ROUTER_WAN_IF)
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and attempt == 0:
-                continue
-            raise
+    with urllib.request.urlopen(ROUTER_URL, timeout=10) as r:
+        return parse_node_exporter(r.read().decode(errors="replace"), ROUTER_WAN_IF)
 
 
 def load_state():
@@ -279,10 +229,10 @@ def main():
     try:
         rx, tx = router_counters()
         lines += [
-            "# HELP home_wan_receive_bytes_total Bytes the house received from the internet (DD-WRT WAN).",
+            "# HELP home_wan_receive_bytes_total Bytes the house received from the internet (router WAN).",
             "# TYPE home_wan_receive_bytes_total counter",
             f"home_wan_receive_bytes_total {rx}",
-            "# HELP home_wan_transmit_bytes_total Bytes the house sent to the internet (DD-WRT WAN).",
+            "# HELP home_wan_transmit_bytes_total Bytes the house sent to the internet (router WAN).",
             "# TYPE home_wan_transmit_bytes_total counter",
             f"home_wan_transmit_bytes_total {tx}",
             "home_wan_up 1",

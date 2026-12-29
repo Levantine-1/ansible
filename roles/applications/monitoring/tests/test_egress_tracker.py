@@ -3,6 +3,8 @@ import datetime as dt
 import importlib.util
 import pathlib
 
+import pytest
+
 _spec = importlib.util.spec_from_file_location(
     "egress_tracker", pathlib.Path(__file__).parent.parent / "files" / "egress-tracker.py")
 et = importlib.util.module_from_spec(_spec)
@@ -51,8 +53,13 @@ def test_projection():
     assert et.projected(5, early) == 5
 
 
-def test_parse_fetchif():
-    text = ("Mon Dec 28 23:13:43 PST 2026\n"
-            "  eth0: 4297527421 4410033    0    0    0     0          0         0 "
-            "3011330882 2955935    0    0    0     0       0          0\n")
-    assert et.parse_fetchif(text, "eth0") == (4297527421, 3011330882)
+def test_parse_node_exporter():
+    # The Lua exporter prints large counters in either notation.
+    text = ('# TYPE node_network_receive_bytes_total counter\n'
+            'node_network_receive_bytes_total{device="wan"} 4297527421\n'
+            'node_network_receive_bytes_total{device="br-lan"} 5\n'
+            'node_network_transmit_bytes_total{device="wan"} 3.011330882e+09\n')
+    assert et.parse_node_exporter(text, "wan") == (4297527421, 3011330882)
+    with pytest.raises(ValueError):
+        et.parse_node_exporter(text, "eth0")
+

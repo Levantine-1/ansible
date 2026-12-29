@@ -1,0 +1,8 @@
+# Managed by ansible (roles/applications/openwrt). Edits here or in LuCI are overwritten.
+
+config dropbear 'main'
+	option enable '1'
+	option Interface 'lan'
+	option Port '22'
+	option PasswordAuth 'on'
+	option RootPasswordAuth 'on'

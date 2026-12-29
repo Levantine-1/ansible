@@ -1,0 +1,81 @@
+#!/bin/sh
+# Managed by ansible (roles/applications/openwrt).
+#
+# Install a staged config, and undo it unless someone confirms in time.
+#   router-apply apply STAGE    install, reload, start the undo timer
+#   router-apply confirm        keep it
+#   router-apply boot           at boot: undo a change nobody confirmed
+UNDO=/etc/router-undo          # on flash, so it survives a power cut
+TIMEOUT=${ROUTER_APPLY_TIMEOUT:-90}
+
+files() { (cd "$1" && find etc -type f | sort); }
+
+changed() {
+	for f in $(files "$1"); do
+		cmp -s "$1/$f" "/$f" || echo "$f"
+	done
+}
+
+reload() {   # $1: the changed files
+	for f in $1; do
+		case "$f" in
+		etc/config/network) /etc/init.d/network reload ;;
+		etc/config/system) /etc/init.d/system reload; /etc/init.d/sysntpd restart ;;
+		etc/config/prometheus-node-exporter-lua) /etc/init.d/prometheus-node-exporter-lua restart ;;
+		etc/config/dropbear) /etc/init.d/dropbear restart ;;
+		etc/config/dhcp) /etc/init.d/dnsmasq restart ;;
+		esac
+	done
+	# After any network change, and in this order.
+	case "$1" in
+	*etc/config/network*|*etc/config/firewall*|*etc/config/sqm*)
+		sleep 3
+		/etc/init.d/firewall restart
+		/etc/init.d/sqm restart ;;
+	esac
+}
+
+undo() {
+	list=$(files "$UNDO")
+	for f in $list; do cp -p "$UNDO/$f" "/$f"; done
+	rm -rf "$UNDO"; sync
+	logger -t router-apply "not confirmed: put back $list"
+	[ "$1" = noreload ] || reload "$list"
+}
+
+case "$1" in
+apply)
+	list=$(changed "$2")
+	[ -n "$list" ] || { echo "nothing to change"; exit 0; }
+	[ ! -e "$UNDO" ] || { echo "an earlier change is still unconfirmed" >&2; exit 2; }
+	# Refuse a file uci can't parse before touching anything.
+	for f in $list; do
+		case "$f" in etc/config/*)
+			uci -c "$2/etc/config" show "${f##*/}" >/dev/null || { echo "bad syntax: $f" >&2; exit 2; } ;;
+		esac
+	done
+	rm -rf "$UNDO.new"
+	for f in $list; do
+		mkdir -p "$UNDO.new/${f%/*}"
+		cp -p "/$f" "$UNDO.new/$f" || exit 2
+	done
+	mv "$UNDO.new" "$UNDO"; sync
+	for f in $list; do cp "$2/$f" "/$f"; chmod 600 "/$f"; done
+	sync
+	echo "changed:" $list
+	# Detached: the reload may cut the SSH session that started it.
+	start-stop-daemon -S -b -m -p /var/run/router-apply.pid -x /usr/sbin/router-apply -- _watch "$TIMEOUT" $list
+	;;
+_watch)
+	t=$2; shift 2
+	sleep 1
+	reload "$*"
+	sleep "$t"
+	[ ! -e "$UNDO" ] || undo ;;
+confirm)
+	rm -rf "$UNDO"; sync ;;
+boot)
+	[ ! -e "$UNDO" ] || undo noreload ;;
+*)
+	sed -n '4,8p' "$0"; exit 2 ;;
+esac

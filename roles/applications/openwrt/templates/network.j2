@@ -1,0 +1,36 @@
+# Managed by ansible (roles/applications/openwrt). Edits here or in LuCI are overwritten.
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config device 'lan_bridge'
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'lan1'
+	list ports 'lan2'
+	list ports 'lan3'
+	list ports 'lan4'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+	option ipaddr '{{ router_lan_ip }}'
+	option netmask '{{ router_lan_netmask }}'
+	option delegate '0'
+
+config device 'wan_port'
+	option name 'wan'
+	option macaddr '{{ router_wan_mac }}'
+	option ipv6 '0'
+
+config interface 'wan'
+	option device 'wan'
+	option proto 'dhcp'
+	option peerdns '0'
+	option delegate '0'
+{% for s in router_dns_servers %}
+	list dns '{{ s }}'
+{% endfor %}

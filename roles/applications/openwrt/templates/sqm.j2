@@ -1,0 +1,20 @@
+# Managed by ansible (roles/applications/openwrt). Edits here or in LuCI are overwritten.
+
+config queue 'wan'
+	option enabled '1'
+	option interface 'wan'
+	option download '{{ router_sqm.download }}'
+	option upload '{{ router_sqm.upload }}'
+	option qdisc 'cake'
+	option script 'piece_of_cake.qos'
+	option linklayer 'ethernet'
+	option overhead '{{ router_sqm.overhead }}'
+	option linklayer_advanced '1'
+	option tcMPU '{{ router_sqm.mpu }}'
+	option qdisc_advanced '1'
+	option squash_dscp '1'
+	option squash_ingress '1'
+	option qdisc_really_really_advanced '1'
+	# Fair between devices first, then between each device's connections.
+	option iqdisc_opts 'nat dual-dsthost ingress'
+	option eqdisc_opts 'nat dual-srchost'

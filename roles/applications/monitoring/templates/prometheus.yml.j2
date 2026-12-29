@@ -47,6 +47,12 @@ scrape_configs:
         labels:
           job: node_exporter
 
+  # The home router (OpenWrt, roles/applications/openwrt). Its own job, not
+  # monitored_hosts: that would also expect cAdvisor on it.
+  - job_name: router
+    static_configs:
+      - targets: ["10.69.69.1:9100"]
+
   - job_name: cadvisor
     static_configs:
       - targets:

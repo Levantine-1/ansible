@@ -264,7 +264,7 @@
 
     # egress-tracker (2026-12-29): month-to-date AWS egress from the bastion's
     # ens5 counter (Prometheus keeps 15 days, so the month is accumulated
-    # here) and the house's internet counters from the DD-WRT router, both as
+    # here) and the house's internet counters from the home router, both as
     # textfile metrics. Feeds the "Network & egress" dashboard, the
     # AwsEgress* alerts and livecam's data meter.
     - name: Deploy egress-tracker script

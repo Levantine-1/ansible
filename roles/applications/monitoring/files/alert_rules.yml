@@ -162,8 +162,8 @@ groups:
             The camera's RTSP port has not answered for 10 minutes, so Frigate,
             livecam and the timelapse have no picture from it. Usually physical:
             check its power (the strip it shares with the AC has tripped before)
-            and network, then power-cycle it. It gets its address from a DD-WRT
-            static lease, so it comes back on the same IP.
+            and network, then power-cycle it. It gets its address from a static
+            lease on the router, so it comes back on the same IP.
 
       # 2026-10-25: dockerhost1's wildcard cert expired unnoticed -- the weekly
       # renewal never deployed it there -- and the only signal was ProbeFailed

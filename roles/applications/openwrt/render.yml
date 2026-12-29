@@ -1,0 +1,30 @@
+# Render the router's config into router_stage (a path on service), laid out
+# like the router's filesystem. Shared by configure.yml and build_image.yml,
+# so the flashed image and day-to-day runs can't drift apart.
+- name: Create the staging tree
+  file:
+    path: "{{ router_stage }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [etc/config, etc/dropbear]
+  delegate_to: localhost
+  check_mode: no
+  changed_when: false
+
+- name: Render the config
+  template:
+    src: "{{ playbook_dir }}/templates/{{ item | basename }}.j2"
+    dest: "{{ router_stage }}/{{ item }}"
+    mode: "0600"
+  loop:
+    - etc/config/network
+    - etc/config/dhcp
+    - etc/config/firewall
+    - etc/config/system
+    - etc/config/sqm
+    - etc/config/dropbear
+    - etc/config/prometheus-node-exporter-lua
+    - etc/dropbear/authorized_keys
+  delegate_to: localhost
+  check_mode: no
+  changed_when: false

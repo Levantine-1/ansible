@@ -1,0 +1,67 @@
+# Managed by ansible (roles/applications/openwrt). Edits here or in LuCI are overwritten.
+
+config defaults
+	option syn_flood '1'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	# Keep both off: offloading stalls wired clients on this switch
+	# (openwrt/openwrt#27765), and it would bypass SQM.
+	option flow_offloading '0'
+	option flow_offloading_hw '0'
+
+config zone 'lan'
+	option name 'lan'
+	list network 'lan'
+	option input 'ACCEPT'
+	option output 'ACCEPT'
+	option forward 'ACCEPT'
+
+config zone 'wan'
+	option name 'wan'
+	list network 'wan'
+	option input 'DROP'
+	option output 'ACCEPT'
+	option forward 'DROP'
+	option masq '1'
+	option mtu_fix '1'
+
+config forwarding 'lan_wan'
+	option src 'lan'
+	option dest 'wan'
+
+config rule 'dhcp_renew'
+	option name 'Allow-DHCP-Renew'
+	option src 'wan'
+	option proto 'udp'
+	option dest_port '68'
+	option target 'ACCEPT'
+	option family 'ipv4'
+
+config rule 'ping'
+	option name 'Allow-Ping'
+	option src 'wan'
+	option proto 'icmp'
+	option icmp_type 'echo-request'
+	option family 'ipv4'
+	option target 'ACCEPT'
+
+config redirect 'tv_dns'
+	option name 'TV-DNS-filter'
+	option family 'ipv4'
+	option src 'lan'
+	option proto 'tcp udp'
+	option src_mac '{{ router_tv.mac }}'
+	option src_dport '53'
+	option dest_ip '{{ router_lan_ip }}'
+	option dest_port '{{ router_tv.dns_port }}'
+	option target 'DNAT'
+
+config rule 'tv_no_dot'
+	option name 'TV-no-DNS-over-TLS'
+	option src 'lan'
+	option dest 'wan'
+	option proto 'tcp'
+	option src_mac '{{ router_tv.mac }}'
+	option dest_port '853'
+	option target 'REJECT'

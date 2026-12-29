@@ -1,0 +1,8 @@
+#!/bin/sh
+# First-boot safety net: go back to DD-WRT unless someone creates
+# /etc/router-confirmed within 20 minutes of booting.
+[ -e /etc/router-confirmed ] && exit 0
+logger -t ddwrt-guard "not confirmed yet: back to DD-WRT in 20 minutes"
+sleep 1200
+[ -e /etc/router-confirmed ] && exit 0
+exec /usr/sbin/ddwrt-rollback --go

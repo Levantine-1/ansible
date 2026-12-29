@@ -101,8 +101,8 @@ security_home_public_ip: 76.133.223.238
 # SshLoginUnexpectedSource (critical).
 #   192.168.1.50  service (Ansible, Semaphore, the PC's ProxyJump)
 #   10.69.69.50   service's other leg, as seen by the 10.69.69.x hosts
-#   10.69.69.117  the owner's PC, which SSHes to service directly (DHCP on
-#                 DD-WRT: if the PC's address changes, update this)
+#   10.69.69.117  the owner's PC, which SSHes to service directly (static
+#                 lease in group_vars/Router)
 #   192.168.1.51  incident-agent
 #   10.69.69.102  OPNsense's NAT address, as seen by the 10.69.69.x hosts
 #                 (Proxmox) for anything coming from 192.168.1.0/24
