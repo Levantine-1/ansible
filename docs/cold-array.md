@@ -41,6 +41,8 @@ The drives spin up at most once a day for the nightly window, plus whenever some
 - **Wake causes:**
   - `window`: the nightly job, expected.
   - `requested`: NFS moved data; Immich or the file browser asked for cold data. Fine.
+  - `reattached`: the disk's I/O counter went back down, so it was re-enumerated (re-plug, re-authorize, reboot). Not alerted on.
+  - `maintenance`: within 30 minutes of a `cold_array/install.yml` run, which reads the disks on purpose. Not alerted on.
   - `unexplained`: the **ArrayWokeUnexplained** alert fires. The journal line `WAKE <disk> ... cause=unexplained` (tag `cold-array`) lists the top I/O processes and open files.
 - **Metrics:** `array_disk_active`, `array_spinups_total{cause}`, `array_disk_idle_seconds`. **ArraySpinupsHigh** fires at more than 6 a day.
 - **Kept away from the disks:**
