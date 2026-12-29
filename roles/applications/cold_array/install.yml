@@ -501,3 +501,16 @@
       loop: "{{ unit_names.results }}"
       loop_control:
         label: "{{ item.item.path }}"
+
+    # The inverse of array-detach's first step: put the cold branch back into
+    # the running mergerfs pool (no-create), so a restore through this
+    # playbook alone brings Immich's cold tier back too.
+    - name: Read the running pool's branches
+      command: "getfattr -n user.mergerfs.branches --only-values {{ c.mergerfs_remove.pool }}/.mergerfs"
+      register: live_branches
+      changed_when: false
+      when: c.mergerfs_remove is defined
+
+    - name: Put the cold branch back into the running pool
+      command: "setfattr -n user.mergerfs.branches -v '+>{{ c.mergerfs_remove.branch }}=NC' {{ c.mergerfs_remove.pool }}/.mergerfs"
+      when: c.mergerfs_remove is defined and c.mergerfs_remove.branch not in live_branches.stdout
