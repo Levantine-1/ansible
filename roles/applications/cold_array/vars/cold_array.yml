@@ -63,6 +63,7 @@ cold_array_clients:
 
 # The nightly window: clients run their jobs at 04:00 and write a done-marker;
 # the host's sync starts 04:45 and waits for the markers for up to an hour.
-cold_array_client_job_time: "*-*-* 04:00:00"
-cold_array_sync_time: "*-*-* 04:45:00"
-cold_array_idle_seconds: 900                # hd-idle spin-down after 15 min idle
+# Explicit timezone: the 3800XT runs in Pacific time, the VMs in UTC.
+cold_array_client_job_time: "*-*-* 04:00:00 America/Los_Angeles"
+cold_array_sync_time: "*-*-* 04:45:00 America/Los_Angeles"
+cold_array_idle_seconds: 900                # array-wake-watch spins a disk down after 15 min idle

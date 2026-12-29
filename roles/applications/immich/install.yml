@@ -20,6 +20,8 @@
 - name: Install Immich
   hosts: Immich
   become: yes
+  vars_files:
+    - ../cold_array/vars/cold_array.yml
 
   vars:
     immich_version: v3.4.2
@@ -33,6 +35,7 @@
       - { id: scsi1, path: /mnt/disk1 }   # SSD240GB (OCZ), 212G
       - { id: scsi2, path: /mnt/disk2 }   # SSD1TB, 300G
     immich_vault_secret: kv/data/immich/app
+    immich_cold_branch: /mnt/photos-cold     # NFS from the cold array (cold_array role)
     mergerfs_version: "2.42.0"
     mergerfs_sha256: 6b01dde3bf9c4b45ca85c716d4eb46f41e0e6354268fed13a7a1d5790333b793
 
@@ -108,17 +111,34 @@
         deb: "/opt/mergerfs_{{ mergerfs_version }}.deb"
         state: present
 
-    - name: Mount the photo pool
+    # Flash branches are writable; the cold array's NFS share (mounted by
+    # roles/applications/cold_array) is a third branch marked NC (no-create),
+    # so new uploads always land on flash and only immich-tier-mover puts
+    # old originals there. While the array is quarantined the branch is an
+    # empty, immutable directory -- harmless.
+    - name: The photo pool's mergerfs line (flash + cold array, no-create)
       mount:
         path: "{{ immich_upload_location }}"
-        src: "{{ immich_branches | map(attribute='path') | join(':') }}"
+        src: "{{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list + [immich_cold_branch ~ '=NC']) | join(':') }}"
         fstype: fuse.mergerfs
         # mfs: new files go to the branch with the most free space.
         # minfreespace: stop writing to a branch with under 20G left.
         # x-systemd.requires: never mount the pool over a missing branch.
         opts: >-
           cache.files=partial,dropcacheonclose=true,category.create=mfs,minfreespace=20G,fsname=photos,nofail{% for b in immich_branches %},x-systemd.requires={{ b.path }}{% endfor %}
-        state: mounted
+        # present, not mounted: changing the line must never remount the
+        # pool under a running Immich; the cold branch is added live below.
+        state: present
+
+    - name: Is the photo pool mounted?
+      command: findmnt -no FSTYPE --mountpoint {{ immich_upload_location }}
+      register: pool_now
+      changed_when: false
+      failed_when: false
+
+    - name: Mount the photo pool
+      command: mount {{ immich_upload_location }}
+      when: pool_now.stdout | trim != 'fuse.mergerfs'
 
     - name: Fail unless /mnt/photos is really the mergerfs pool
       command: findmnt -no FSTYPE --mountpoint {{ immich_upload_location }}
@@ -224,3 +244,136 @@
       until: ping.status == 200
       retries: 40
       delay: 15
+
+    # --- the cold array: live branch, tier mover --------------------------
+    - name: Tools for the cold branch and the S3 archive
+      apt:
+        name: [attr, python3-boto3]
+        state: present
+
+    - name: Is the cold array quarantined here?
+      stat:
+        path: "{{ cold_array_client_flag }}"
+      register: immich_cold_flag
+
+    - name: Read the running pool's branches
+      command: getfattr -n user.mergerfs.branches --only-values {{ immich_upload_location }}/.mergerfs
+      register: live_branches
+      changed_when: false
+
+    - name: Add the cold branch to the running pool (no remount)
+      command: setfattr -n user.mergerfs.branches -v "+>{{ immich_cold_branch }}=NC" {{ immich_upload_location }}/.mergerfs
+      when:
+        - immich_cold_branch not in live_branches.stdout
+        - not immich_cold_flag.stat.exists
+
+    - name: Install the tier mover and the S3 archiver
+      copy:
+        src: "files/{{ item }}.py"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: "0755"
+      loop: [immich-tier-mover, immich-s3-archive]
+
+    # --- S3 Deep Archive: credentials ----------------------------------------
+    # The immich-archive AppRole (hashicorp_vault/configure_vault_auth.yml)
+    # can read the upload-only key and nothing else. Its secret_id is made
+    # here once, with a vault-admin token, and lives only on this VM.
+    - name: Is the archive's AppRole credential already here?
+      stat:
+        path: /etc/immich-archive-approle.env
+      register: archive_env
+
+    - name: Create the archive's AppRole credential (first install only)
+      when: not archive_env.stat.exists
+      vars:
+        admin_token: "{{ query('pipe', vault_token_helper ~ ' vault-admin ' ~ hashicorp.vault.address, allow_unsafe=True) | first }}"
+      block:
+        - name: Read the immich-archive role_id
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/immich-archive/role-id"
+            headers:
+              X-Vault-Token: "{{ admin_token }}"
+          register: archive_role_id
+          delegate_to: localhost
+          become: no
+          no_log: true
+
+        - name: Make an immich-archive secret_id
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/auth/approle/role/immich-archive/secret-id"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ admin_token }}"
+          register: archive_secret_id
+          delegate_to: localhost
+          become: no
+          no_log: true
+
+        - name: Write it (root only)
+          copy:
+            dest: /etc/immich-archive-approle.env
+            owner: root
+            group: root
+            mode: "0600"
+            content: |
+              VAULT_ADDR={{ hashicorp.vault.address }}
+              VAULT_ROLE_ID={{ archive_role_id.json.data.role_id }}
+              VAULT_SECRET_ID={{ archive_secret_id.json.data.secret_id }}
+          no_log: true
+
+    - name: Mover and archiver units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: immich-tier-mover.service
+          content: |
+            # Managed by ansible (roles/applications/immich). Do not edit.
+            [Unit]
+            Description=Move Immich's oldest originals from flash to the cold array
+            ConditionPathExists=!{{ cold_array_client_flag }}
+            [Service]
+            Type=oneshot
+            Environment=TZ={{ cold_array_sync_time.split()[-1] }}
+            ExecStart=/usr/local/bin/immich-tier-mover
+            Nice=10
+            IOSchedulingClass=idle
+        - name: immich-tier-mover.timer
+          content: |
+            [Unit]
+            Description=Immich tier mover (in the cold array's nightly window)
+            [Timer]
+            OnCalendar={{ cold_array_client_job_time }}
+            [Install]
+            WantedBy=timers.target
+        - name: immich-s3-archive.service
+          content: |
+            # Managed by ansible (roles/applications/immich). Do not edit.
+            [Unit]
+            Description=Copy new Immich originals and the latest DB dump to S3 Deep Archive
+            After=network-online.target
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/immich-s3-archive
+            Nice=10
+        - name: immich-s3-archive.timer
+          content: |
+            [Unit]
+            Description=Immich S3 archive (every 15 minutes)
+            [Timer]
+            OnBootSec=5min
+            OnUnitActiveSec=15min
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: archive_units
+
+    - name: Enable the mover and archiver timers
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: started
+        daemon_reload: "{{ archive_units.changed }}"
+      loop: [immich-tier-mover.timer, immich-s3-archive.timer]
