@@ -360,11 +360,19 @@
           # TYPE array_quarantined gauge
           array_quarantined 0
 
+    - name: Is the pool mounted right now?
+      command: findmnt -no FSTYPE --mountpoint {{ cold_array_pool }}
+      register: pool_before
+      changed_when: false
+      failed_when: false
+
+    # restarted, not started, when the pool isn't there: after a quarantine
+    # the unit can still read "active" (RemainAfterExit) with nothing mounted.
     - name: Mount and export the array
       systemd:
         name: cold-array-mount.service
         enabled: yes
-        state: started
+        state: "{{ 'started' if pool_before.stdout | trim == 'fuse.mergerfs' else 'restarted' }}"
 
     - name: Fail unless the pool is really mounted
       command: findmnt -no FSTYPE --mountpoint {{ cold_array_pool }}

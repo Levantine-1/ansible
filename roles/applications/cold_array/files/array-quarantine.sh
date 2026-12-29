@@ -67,6 +67,10 @@ for m in "$POOL" $(for d in $DISKS; do IFS=: read -r n s r <<<"$d"; mnt_of "$n";
         umount "$m" 2>/dev/null || umount -l "$m"
     fi
 done
+# Mark the mount unit stopped too (it's RemainAfterExit; left "active" it
+# would make the later restore's start a no-op). Everything is already
+# unmounted, so its ExecStop has nothing left to do.
+systemctl stop cold-array-mount.service 2>/dev/null
 log "array unexported and unmounted"
 
 # 4. Stop every disk, then 5. take the enclosure off the bus so nothing on
