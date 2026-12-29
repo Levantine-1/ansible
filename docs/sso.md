@@ -29,6 +29,14 @@ People's accounts are data, not code. They live only in Authentik's database and
 
 Apps are attached to groups as each one moves to SSO (phases 2 and 3).
 
+## Pages open on the home network without signing in
+
+Some pages are deliberately open to anyone on the home Wi-Fi, without signing in. Each one is read-only, and signing in still gives the full access. They are added one at a time, each by the owner's decision.
+
+| Page | What's open at home | How "home" is decided | Off switch |
+|---|---|---|---|
+| livecam (2026-12-29) | live video of every camera: no audio, PTZ, talk, recordings or audit | `X-Homelab-Route: home`, set only by `service`'s nginx; the AWS route overwrites it with `external` | delete `_home_viewer` from `roles/applications/livecam/files/permissions.yml` |
+
 ## Signing in
 
 - **Passkey first.** The browser offers the passkey as soon as the sign-in page opens: unlock the phone and you're in.
