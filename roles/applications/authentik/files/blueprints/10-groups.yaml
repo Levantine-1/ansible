@@ -1,0 +1,32 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes. People are added to groups in the admin UI
+# (or by approving a sign-up); the groups themselves live here.
+#
+#   admins     everything, including Authentik's own admin interface
+#   household  the family at home: cameras, photos, Home Assistant, files
+#   family     extended family: photos (and cameras if given cam-* groups)
+#   guests     friends and short-term helpers: only what's granted per app
+#   pending    new sign-ups waiting for approval: no access to anything
+#
+# Per-camera groups (cam-*) arrive with livecam's SSO login (phase 3).
+version: 1
+metadata:
+  name: Levantine - groups
+entries:
+  - model: authentik_core.group
+    identifiers:
+      name: admins
+    attrs:
+      is_superuser: true
+  - model: authentik_core.group
+    identifiers:
+      name: household
+  - model: authentik_core.group
+    identifiers:
+      name: family
+  - model: authentik_core.group
+    identifiers:
+      name: guests
+  - model: authentik_core.group
+    identifiers:
+      name: pending

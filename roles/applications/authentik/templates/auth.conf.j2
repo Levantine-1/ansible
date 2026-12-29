@@ -1,0 +1,42 @@
+# Managed by ansible (roles/applications/authentik/install.yml). Do not edit.
+#
+# auth.levantine.io on `service`: the home and lab entrance to Authentik.
+# At home the router's DNS answers this name with service (group_vars/Router,
+# router_local_names), and so does OPNsense for the lab network, so a sign-in
+# at home -- and every app's back-channel token request -- stays inside the
+# house. From anywhere else the name leads to the AWS bastion, which reaches
+# the same server through vmwarebastion (edge_routes in group_vars/Nginx).
+#
+# X-Forwarded-For is set, not appended: Authentik trusts this hop
+# (AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS) and must see only the real client.
+
+server {
+    listen 80;
+    server_name {{ authentik_hostname }};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name {{ authentik_hostname }};
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://{{ authentik_upstream }};
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Homelab-Route   local;
+
+        # Websockets: the admin UI and flow executor use them.
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}

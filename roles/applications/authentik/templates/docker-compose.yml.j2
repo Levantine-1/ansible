@@ -1,0 +1,68 @@
+# Managed by ansible (roles/applications/authentik/install.yml). Do not edit.
+#
+# Authentik, the home lab's sign-in service (auth.levantine.io). Based on
+# the upstream compose file for {{ authentik_version }}, with these changes:
+#   - the server is published on the lab address only (no VIRTUAL_HOST:
+#     the bastion -> vmwarebastion edge_route and service's vhost reach it);
+#   - the worker gets no Docker socket and doesn't run as root. Outposts
+#     (LDAP for OPNsense) are containers this role runs itself, so Authentik
+#     never needs to manage Docker;
+#   - email settings (SES) go to the worker only: it sends every email, and
+#     a key rotation then restarts just the worker, not the sign-in pages;
+#   - memory limits, so it can't crowd the portfolio sites on this host.
+name: authentik
+
+services:
+  postgresql:
+    image: docker.io/library/postgres:{{ authentik_postgres_version }}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - {{ authentik_dir }}/postgres:/var/lib/postgresql/data
+      - {{ authentik_dir }}/secrets/db_password:/run/secrets/db_password:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d authentik -U authentik"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 512m
+    shm_size: 128mb
+
+  server:
+    image: ghcr.io/goauthentik/server:{{ authentik_version }}
+    command: server
+    restart: unless-stopped
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    env_file:
+      - .env
+    ports:
+      - "{{ ansible_default_ipv4.address }}:{{ authentik_port }}:9000"
+    volumes:
+      - {{ authentik_dir }}/data:/data
+      - {{ authentik_dir }}/custom-templates:/templates
+    mem_limit: 1g
+    shm_size: 512mb
+
+  worker:
+    image: ghcr.io/goauthentik/server:{{ authentik_version }}
+    command: worker
+    restart: unless-stopped
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    env_file:
+      - .env
+      - email.env
+    volumes:
+      - {{ authentik_dir }}/data:/data
+      - {{ authentik_dir }}/certs:/certs
+      - {{ authentik_dir }}/custom-templates:/templates
+      - {{ authentik_dir }}/blueprints:/blueprints/levantine:ro
+    mem_limit: 1g
+    shm_size: 512mb

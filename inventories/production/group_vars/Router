@@ -23,6 +23,7 @@ router_dhcp_dns: ["{{ router_lan_ip }}"]
 router_local_names:
   immich.levantine.io: 10.69.69.50
   livecam.levantine.io: 10.69.69.50
+  auth.levantine.io: 10.69.69.50       # sign-in (roles/applications/authentik)
 
 # Public names under this domain may point at home addresses (service, files,
 # clipboard, *-lan, the Proxmox hosts...). dnsmasq otherwise drops such

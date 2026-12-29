@@ -1,0 +1,270 @@
+---
+# Authentik: the home lab's single sign-on (https://auth.levantine.io).
+# One identity per person, signed in with a passkey; groups decide which
+# apps each person can open. Design and runbook: docs/sso.md.
+#
+# Pieces:
+#   * dockerhost2 (FX8200): Postgres, the Authentik server (published on the
+#     lab address :9000 only) and worker, in /opt/authentik. Configuration as
+#     code lives in blueprints (files/blueprints/, applied by the worker on
+#     every change); people's accounts are data, not code.
+#   * service: the auth.levantine.io vhost (templates/auth.conf.j2) for the
+#     home network and the lab, and authentik-ses-sync.timer, which re-runs
+#     the docker-host play daily so the SMTP password follows
+#     Vault's 30-day rotation of the ses_smtp key.
+#   * From outside: bastion -> vmwarebastion -> dockerhost2:9000
+#     (edge_routes in group_vars/Nginx; deployRPConfigs.yml).
+#
+# Also needed (once): Route53 auth.levantine.io + SES (terraform
+# route53/hosted_zones/auth_and_email.tf), router_local_names in
+# group_vars/Router (openwrt/configure.yml), and an OPNsense override for
+# the lab: add_dns_host_override.py auth 192.168.1.50 --domain levantine.io.
+#
+# Secrets (Vault kv/authentik/app, created on first run): secret_key,
+# db_password, bootstrap_password (the break-glass `akadmin`, also in
+# 1Password), bootstrap_token (API token for playbooks).
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/authentik/install.yml
+#   ... --limit dockerhost2.internal.levantine.io   # what the daily SES sync runs
+
+- name: Authentik (docker host)
+  hosts: DockerHosts
+  become: yes
+
+  vars:
+    authentik_version: "2026.11.1"
+    authentik_postgres_version: "16-alpine"
+    authentik_docker_host: dockerhost2
+    authentik_dir: /opt/authentik
+    authentik_port: 9000
+    authentik_uid: 1000          # the image's `authentik` user
+    authentik_vault_secret: kv/data/authentik/app
+    authentik_admin_email: admin@levantine.io
+    authentik_ses_region: us-west-2
+    authentik_email_from: "Levantine Home <no-reply@levantine.io>"
+
+  tasks:
+    - name: Skip docker hosts that don't run Authentik
+      meta: end_host
+      when: inventory_hostname_short != authentik_docker_host
+
+    # --- secrets --------------------------------------------------------------
+    - name: Read the Authentik secret from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ authentik_vault_secret }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: authentik_secret_read
+      no_log: true
+
+    - name: Create the Authentik secret in Vault on first install
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ authentik_vault_secret }}"
+        method: POST
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        body_format: json
+        body:
+          data:
+            secret_key: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=60) }}"
+            db_password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=32) }}"
+            bootstrap_password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=24) }}"
+            bootstrap_token: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=60) }}"
+      when: authentik_secret_read.status == 404
+      no_log: true
+
+    - name: Read the Authentik secret back
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/{{ authentik_vault_secret }}"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: authentik_secret_read
+      no_log: true
+
+    - name: Keep the secret for the templates
+      set_fact:
+        authentik_secret: "{{ authentik_secret_read.json.data.data }}"
+      no_log: true
+
+    # --- SES SMTP credentials (refreshed daily from service) ----------------
+    - name: Read the current ses_smtp key from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/aws/static-creds/ses_smtp"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ses_key
+      no_log: true
+
+    - name: Install the SMTP password helper
+      copy:
+        src: files/ses_smtp_password.py
+        dest: /usr/local/lib/ses_smtp_password.py
+        mode: "0755"
+
+    - name: Derive the SES SMTP password
+      command: /usr/local/lib/ses_smtp_password.py {{ authentik_ses_region }}
+      args:
+        stdin: "{{ ses_key.json.data.secret_key }}"
+      register: ses_smtp_pw
+      changed_when: false
+      no_log: true
+
+    - name: Keep the SMTP login for the template
+      set_fact:
+        authentik_smtp_username: "{{ ses_key.json.data.access_key }}"
+        authentik_smtp_password: "{{ ses_smtp_pw.stdout | trim }}"
+      no_log: true
+
+    # --- files ----------------------------------------------------------------
+    - name: Create the Authentik directories
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner | default('root') }}"
+        group: "{{ item.owner | default('root') }}"
+        mode: "{{ item.mode | default('0750') }}"
+      loop:
+        - { path: "{{ authentik_dir }}" }
+        - { path: "{{ authentik_dir }}/secrets", mode: "0755" }
+        - { path: "{{ authentik_dir }}/postgres", owner: "70", mode: "0700" }   # postgres:alpine uid
+        - { path: "{{ authentik_dir }}/data", owner: "{{ authentik_uid }}" }
+        - { path: "{{ authentik_dir }}/certs", owner: "{{ authentik_uid }}" }
+        - { path: "{{ authentik_dir }}/custom-templates", owner: "{{ authentik_uid }}", mode: "0755" }
+        - { path: "{{ authentik_dir }}/blueprints", mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Database password for Postgres
+      copy:
+        dest: "{{ authentik_dir }}/secrets/db_password"
+        content: "{{ authentik_secret.db_password }}"
+        owner: "70"
+        mode: "0400"
+      no_log: true
+
+    - name: Deploy docker-compose.yml
+      template:
+        src: templates/docker-compose.yml.j2
+        dest: "{{ authentik_dir }}/docker-compose.yml"
+        mode: "0640"
+
+    - name: Deploy .env
+      template:
+        src: templates/authentik.env.j2
+        dest: "{{ authentik_dir }}/.env"
+        mode: "0600"
+      no_log: true
+
+    - name: Deploy email.env
+      template:
+        src: templates/email.env.j2
+        dest: "{{ authentik_dir }}/email.env"
+        mode: "0600"
+      no_log: true
+      register: email_env
+
+    - name: Deploy the blueprints
+      copy:
+        src: files/blueprints/
+        dest: "{{ authentik_dir }}/blueprints/"
+        mode: "0644"
+
+    # --- run ------------------------------------------------------------------
+    # `up -d` recreates only what changed: a new email.env restarts the
+    # worker alone, so the sign-in pages stay up during a key rotation.
+    - name: Start Authentik
+      command: docker compose up -d --remove-orphans
+      args:
+        chdir: "{{ authentik_dir }}"
+      register: compose_up
+      changed_when: "'Started' in compose_up.stderr or 'Created' in compose_up.stderr or 'Recreated' in compose_up.stderr"
+
+    - name: Wait for the Authentik server to be ready
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:{{ authentik_port }}/-/health/ready/"
+        status_code: [200, 204]
+      register: ak_ready
+      until: ak_ready.status in [200, 204]
+      retries: 40
+      delay: 15
+
+- name: Authentik entrance and SES key sync (service)
+  hosts: service
+  become: yes
+
+  vars:
+    authentik_hostname: auth.levantine.io
+    authentik_upstream: dockerhost2.internal.levantine.io:9000
+    authentik_listen_address: 10.69.69.50
+
+  tasks:
+    - name: Deploy the auth.levantine.io vhost
+      template:
+        src: templates/auth.conf.j2
+        dest: /etc/nginx/conf.d/auth.conf
+        mode: "0644"
+      register: auth_conf
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: auth_conf.changed
+
+    - name: Check the vhost reaches Authentik
+      command: >-
+        curl -sS --max-time 15
+        --resolve {{ authentik_hostname }}:443:{{ authentik_listen_address }}
+        -o /dev/null -w '%{http_code} %{ssl_verify_result}'
+        https://{{ authentik_hostname }}/-/health/live/
+      register: auth_probe
+      changed_when: false
+      retries: 3
+      delay: 5
+      until: auth_probe.stdout in ["200 0", "204 0"]
+
+    # Vault rotates the ses_smtp key every 30 days and deletes the old one;
+    # a daily refresh keeps Authentik's SMTP login current.
+    - name: Daily SES key sync job
+      copy:
+        dest: "/etc/systemd/system/authentik-ses-sync.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Refresh Authentik's SES SMTP login from Vault (roles/applications/authentik/install.yml)
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            User=automation
+            WorkingDirectory=/home/automation/ansible
+            ExecStart=/usr/bin/ansible-playbook -i inventories/production/production.ini --user automation --private-key /home/automation/.ssh/automation.pem --limit dockerhost2.internal.levantine.io roles/applications/authentik/install.yml
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=*-*-* 05:20
+            RandomizedDelaySec=20m
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "authentik-ses-sync.{{ item.ext }}"
+      register: ses_sync_units
+
+    - name: Enable the SES key sync timer
+      systemd:
+        name: authentik-ses-sync.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ ses_sync_units is changed }}"
