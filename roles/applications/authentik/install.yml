@@ -269,3 +269,65 @@
         enabled: yes
         state: started
         daemon_reload: "{{ ses_sync_units is changed }}"
+
+    # --- daily backup: accounts, passkeys, groups -> S3 (encrypted) ----------
+    - name: Deploy the Authentik backup script
+      copy:
+        src: files/backup_authentik.py
+        dest: /usr/local/bin/backup_authentik.py
+        owner: automation
+        group: automation
+        mode: "0755"
+
+    - name: Check for the backup metric file
+      stat:
+        path: /var/lib/node_exporter/textfile/authentik_backup.prom
+      register: ak_backup_metric
+
+    # The textfile directory is root's; the job (as automation) only
+    # rewrites this one file.
+    - name: Create the backup metric file for the job
+      file:
+        path: /var/lib/node_exporter/textfile/authentik_backup.prom
+        state: touch
+        owner: automation
+        group: automation
+        mode: "0644"
+      when: not ak_backup_metric.stat.exists
+
+    - name: Daily backup job
+      copy:
+        dest: "/etc/systemd/system/authentik-backup.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Back up Authentik's database to S3 (roles/applications/authentik/install.yml)
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            User=automation
+            EnvironmentFile=/etc/vault-approle.env
+            ExecStart=/usr/local/bin/backup_authentik.py
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=*-*-* 03:10
+            RandomizedDelaySec=30m
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "authentik-backup.{{ item.ext }}"
+      register: ak_backup_units
+
+    - name: Enable the backup timer
+      systemd:
+        name: authentik-backup.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ ak_backup_units is changed }}"

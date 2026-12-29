@@ -126,6 +126,10 @@ scrape_configs:
           - https://booking-movie-ticket.levantine.io
           # Immich (roles/applications/immich), on its own VM, not a docker host.
           - https://immich.levantine.io
+          # Authentik sign-in (roles/applications/authentik). From here the
+          # name resolves to service's vhost (OPNsense override), so this
+          # covers the home/lab entrance; the public one goes via the bastion.
+          - https://auth.levantine.io/-/health/ready/
           # Home Assistant (roles/applications/homeassistant), on dockerhost1.
           - https://ha.levantine.io/manifest.json
           # livecam probes /login, not /: everything else there is behind a

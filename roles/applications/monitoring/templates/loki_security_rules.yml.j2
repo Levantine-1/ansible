@@ -353,6 +353,45 @@ groups:
           summary: "{{ $value }} failed Proxmox web logins on {{ $labels.host }} in 10 minutes."
 {% endraw %}
 
+  # ---------------------------------------------------- Sign-in (SSO) ----
+  # Source: Authentik's audit events (roles/applications/authentik), one JSON
+  # line per event in the server container's log (job=docker). New sign-ups
+  # and admins-group changes are emailed by Authentik itself (blueprint
+  # 30-notifications.yaml), so they're not repeated here.
+  - name: security-sso
+    rules:
+{% raw %}
+      - alert: SsoLoginFailures
+        expr: |
+          sum by (client_ip) (
+            count_over_time({job="docker", container="authentik-server-1"} |= "login_failed"
+              | json action="action", client_ip="client_ip" | action="login_failed" [10m])
+          ) >= 10
+        labels:
+          severity: warning
+          category: security
+          instance: auth.levantine.io
+        annotations:
+          summary: >-
+            {{ $value }} failed sign-ins at auth.levantine.io from {{ $labels.client_ip }} in
+            10 minutes. Evidence: Loki {job="docker", container="authentik-server-1"} |= "login_failed"
+
+      - alert: SsoImpersonation
+        # An admin signed in *as* someone else (Authentik's impersonate
+        # button). Legitimate for support, but it should never be a surprise.
+        expr: |
+          sum by (username) (
+            count_over_time({job="docker", container="authentik-server-1"} |= "impersonation_started"
+              | json action="action", username="user.username" | action="impersonation_started" [10m])
+          ) > 0
+        labels:
+          severity: warning
+          category: security
+          instance: auth.levantine.io
+        annotations:
+          summary: "{{ $labels.username }} started impersonating another user at auth.levantine.io."
+{% endraw %}
+
   # --------------------------------------------------------- Pipeline ----
   # Alerts are only as good as their inputs: say so if a security log stops
   # arriving.

@@ -728,3 +728,18 @@ groups:
             can't read the bastion's counters (node_exporter on the bastion,
             scraped over WireGuard at 10.0.0.1:9100). Check
             `journalctl -u egress-tracker` on service.
+
+  - name: sso
+    rules:
+      # authentik-backup.timer on service runs daily around 03:10-03:40;
+      # 36h allows one missed night.
+      - alert: SsoBackupStale
+        expr: (time() - authentik_backup_last_success_timestamp) > 129600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Authentik: no successful S3 backup for {{ $value | humanizeDuration }}"
+          description: >-
+            Every account, passkey and group lives in Authentik's database on
+            dockerhost2. Check `journalctl -u authentik-backup` on service.
