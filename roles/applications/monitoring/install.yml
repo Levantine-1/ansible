@@ -252,3 +252,61 @@
         name: zammad-relay
         state: restarted
       when: zammad_relay_script.changed or zammad_relay_env.changed or zammad_relay_unit.changed
+
+    # egress-tracker (2026-12-29): month-to-date AWS egress from the bastion's
+    # ens5 counter (Prometheus keeps 15 days, so the month is accumulated
+    # here) and the house's internet counters from the DD-WRT router, both as
+    # textfile metrics. Feeds the "Network & egress" dashboard, the
+    # AwsEgress* alerts and livecam's data meter.
+    - name: Deploy egress-tracker script
+      copy:
+        src: files/egress-tracker.py
+        dest: /usr/local/bin/egress-tracker.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy egress-tracker units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        content: "{{ item.content }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - name: egress-tracker.service
+          content: |
+            [Unit]
+            Description=Month-to-date AWS egress and house WAN counters for Prometheus
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/bin/python3 /usr/local/bin/egress-tracker.py
+            TimeoutStartSec=180
+        - name: egress-tracker.timer
+          content: |
+            [Unit]
+            Description=Run egress-tracker every minute
+
+            [Timer]
+            OnBootSec=1min
+            OnUnitActiveSec=1min
+            AccuracySec=5s
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: egress_units
+
+    - name: Reload systemd for egress-tracker
+      systemd:
+        daemon_reload: yes
+      when: egress_units.changed
+
+    - name: Enable egress-tracker.timer
+      systemd:
+        name: egress-tracker.timer
+        enabled: yes
+        state: started

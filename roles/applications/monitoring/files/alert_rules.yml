@@ -674,3 +674,47 @@ groups:
             over 1 GB is waiting). New photos exist only on flash until it
             does. Check `journalctl -u immich-s3-archive` there (Vault sealed?
             the immich_archive key? network?).
+
+  # AWS egress (2026-12-29): egress-tracker.py on service accumulates the
+  # bastion's ens5 transmit counter per UTC month. The first 100 GiB a month
+  # are free; past that it's about $0.09/GB. Dashboard: /grafana/d/network.
+  - name: egress
+    rules:
+      - alert: AwsEgressHigh
+        expr: aws_egress_month_bytes > 70 * 1024^3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AWS egress this month is {{ $value | humanize1024 }}B, past 70 GiB of the 100 GiB free"
+          description: >-
+            See "What's using it" on the Network & egress dashboard for the site
+            responsible. At home, the LAN names cost nothing: livecam-lan and
+            immich-lan (both switch automatically in a browser; the Immich phone
+            app needs Automatic URL switching set, see docs/immich-family-setup.md).
+            Phone uploads to immich.levantine.io count too: the bastion forwards
+            them into the house.
+
+      - alert: AwsEgressProjectedOver
+        expr: aws_egress_projected_bytes > 100 * 1024^3 and on() day_of_month() > 5
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "AWS egress is on course for {{ $value | humanize1024 }}B this month (100 GiB free)"
+          description: >-
+            Month-to-date egress, extrapolated at this month's average rate, goes
+            past the free allowance. Same advice as AwsEgressHigh.
+
+      - alert: EgressTrackerStale
+        expr: time() - egress_tracker_last_run_timestamp > 15 * 60 or aws_egress_tracker_up == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The AWS egress tracker isn't updating"
+          description: >-
+            egress-tracker.timer on service hasn't written fresh numbers, or
+            can't read the bastion's counters (node_exporter on the bastion,
+            scraped over WireGuard at 10.0.0.1:9100). Check
+            `journalctl -u egress-tracker` on service.
