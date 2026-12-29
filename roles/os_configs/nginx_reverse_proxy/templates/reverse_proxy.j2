@@ -22,6 +22,10 @@ server {
   }
 
 {% endif %}
+{% if rp_flow == 'downstream' %}
+  include /etc/nginx/snippets/homelab-route.conf;
+
+{% endif %}
   location / {
 {% if rp_flow == 'upstream' %}
     # Per-IP rate limit, defined in 00-security.conf.j2 (edge only).
@@ -31,5 +35,7 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    # Replaces whatever the visitor sent (homelab-route.conf.j2).
+    proxy_set_header X-Homelab-Route external;
   }
 }

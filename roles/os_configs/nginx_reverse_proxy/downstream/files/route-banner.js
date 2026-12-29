@@ -1,0 +1,68 @@
+// Managed by ansible (roles/os_configs/nginx_reverse_proxy). Do not edit.
+//
+// The small "Local connection / External connection" label on Immich, livecam
+// and Frigate. Each app has ONE address: at home the router's DNS points it at
+// `service` (free), anywhere else public DNS points it at the AWS bastion
+// (billed egress). A browser can't tell which it got, but the proxies can:
+// each answers /__route/status with its own side ("home" on service,
+// "external" on vmwarebastion; templates/homelab-route.conf.j2).
+//
+// Asked again every minute, on return to the page and on reconnecting, since a
+// phone can leave the house with the page open. A change fires
+// `homelab:route` on window (livecam reloads on it).
+(() => {
+  if (window.__homelabRoute !== undefined) return;
+  window.__homelabRoute = null;
+  const LABELS = {
+    home: ['Local connection \u00b7 no egress charges', '#7fd18b'],
+    external: ['External connection \u00b7 egress charges apply', '#f0b45a'],
+  };
+  let pill = null, busy = false;
+
+  function paint(route) {
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'homelabRoute';
+      pill.setAttribute('role', 'status');
+      // pointer-events:none, so it never blocks a button underneath.
+      pill.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);'
+        + 'bottom:calc(3px + env(safe-area-inset-bottom, 0px));z-index:2147483646;'
+        + 'pointer-events:none;padding:1px 8px;border-radius:8px;background:#14161acc;'
+        + 'font:11px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;white-space:nowrap;';
+    }
+    [pill.textContent, pill.style.color] = LABELS[route];
+    // Single-page apps may rebuild <body>; put it back if it went.
+    if (!pill.isConnected) document.body.appendChild(pill);
+  }
+
+  // Not AbortSignal.timeout: older phones lack it.
+  async function check() {
+    if (busy || document.hidden) return;
+    busy = true;
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), 5000);
+    try {
+      const r = await fetch('/__route/status', { cache: 'no-store', signal: c.signal });
+      const route = r.ok ? (await r.text()).trim() : '';
+      if (LABELS[route]) {
+        const before = window.__homelabRoute;
+        window.__homelabRoute = route;
+        paint(route);
+        if (before && before !== route) {
+          window.dispatchEvent(new CustomEvent('homelab:route', { detail: route }));
+        }
+      }
+    } catch (e) { /* offline or between networks: keep the last answer */ }
+    clearTimeout(t);
+    busy = false;
+  }
+
+  const start = () => {
+    check();
+    setInterval(check, 60000);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();

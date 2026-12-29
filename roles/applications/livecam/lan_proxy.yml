@@ -25,6 +25,8 @@
 
   vars:
     livecam_lan_hostname: livecam-lan.levantine.io
+    # At home the router resolves this to service (router_local_names).
+    livecam_public_hostname: livecam.levantine.io
     # service's WAN-side address, and what the public Route53 record for
     # livecam-lan points at. Documented here rather than looked up because
     # the DNS record hardcodes it too -- if one moves, both must.
@@ -55,6 +57,12 @@
           /etc/nginx/certs/levantine.io/fullchain.pem is missing on {{ inventory_hostname }}.
           Run roles/os_configs/deploySSLCerts.yml first.
       when: not livecam_lan_cert.stat.exists
+
+    - name: Deploy the connection label script and its route snippet
+      include_tasks: ../../os_configs/nginx_reverse_proxy/route_banner.yml
+      vars:
+        homelab_route: home
+        route_banner_dir: "{{ playbook_dir }}/../../os_configs/nginx_reverse_proxy"
 
     - name: Deploy the livecam-lan nginx site config
       template:
@@ -126,12 +134,13 @@
     # would sail past the vhost being tested and report success no matter
     # what nginx here is doing. Pinning the name to the local address while
     # keeping SNI and certificate validation intact is the point.
-    - name: Check that the new vhost answers locally and reaches livecam
+    - name: Check that both names answer locally and reach livecam
       command: >-
         curl -sS --max-time 15
-        --resolve {{ livecam_lan_hostname }}:443:{{ livecam_lan_listen_address }}
+        --resolve {{ item }}:443:{{ livecam_lan_listen_address }}
         -o /dev/null -w '%{http_code} %{ssl_verify_result}'
-        https://{{ livecam_lan_hostname }}/login
+        https://{{ item }}/login
+      loop: ["{{ livecam_public_hostname }}", "{{ livecam_lan_hostname }}"]
       register: livecam_lan_probe
       changed_when: false
       retries: 3
@@ -142,7 +151,7 @@
     - name: Report the LAN entrance
       debug:
         msg: >-
-          https://{{ livecam_lan_hostname }} answers 200 with a valid certificate
+          https://{{ livecam_public_hostname }} and {{ livecam_lan_hostname }} answer 200 with a valid certificate
           at {{ livecam_lan_listen_address }} and proxies through to livecam.
 
   handlers:

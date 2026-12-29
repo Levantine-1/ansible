@@ -1,0 +1,26 @@
+# The connection label's two files, on a proxy that apps are reached through.
+# Needs homelab_route: home (service) or external (vmwarebastion).
+- name: Create the nginx snippets directory
+  file:
+    path: /etc/nginx/snippets
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy the route snippet
+  template:
+    src: "{{ route_banner_dir | default(playbook_dir) }}/templates/homelab-route.conf.j2"
+    dest: /etc/nginx/snippets/homelab-route.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: route_banner_snippet
+
+- name: Deploy the connection label script
+  copy:
+    src: "{{ route_banner_dir | default(playbook_dir) }}/downstream/files/route-banner.js"
+    dest: /etc/nginx/route-banner.js
+    owner: root
+    group: root
+    mode: "0644"

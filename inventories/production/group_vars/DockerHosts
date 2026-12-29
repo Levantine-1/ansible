@@ -33,13 +33,13 @@ supported_containers:
   livecam:
     docker_host: dockerhost1
     env_vars:
-      # Two hostnames: the public one relays via the AWS bastion, the -lan
-      # one resolves to this host directly so home traffic never leaves the
-      # LAN -- no AWS egress, and recorded playback loads at LAN speed.
-      # Both are covered by the *.levantine.io wildcard cert.
+      # livecam.levantine.io is the one address people use: via the AWS
+      # bastion from outside, via service at home (the router's DNS). The
+      # proxies say which with X-Homelab-Route. livecam-lan is the older home
+      # name, still used inside the lab (uptime probe, clip fetches below).
       VIRTUAL_HOST: livecam.levantine.io,livecam-lan.levantine.io
-      PUBLIC_HOSTNAME: livecam.levantine.io
-      LAN_HOSTNAME: livecam-lan.levantine.io
+      # Where go2rtc, on the frigate VM, fetches soundboard clips from.
+      TALK_CLIP_BASE_URL: http://livecam-lan.levantine.io
       # The account's real month-to-date AWS egress for the data meter
       # (aws_egress_month_bytes, from monitoring/files/egress-tracker.py).
       EGRESS_PROM_URL: http://service.internal.levantine.io:9090/prometheus

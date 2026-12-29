@@ -1,0 +1,17 @@
+# Managed by ansible (nginx_reverse_proxy/templates/homelab-route.conf.j2). Do not edit.
+#
+# Included in the app server blocks: which way did this visitor come in?
+# "{{ homelab_route }}" on this host. route-banner.js shows it, and the same value goes
+# to the apps as X-Homelab-Route (livecam meters egress by it). Every
+# proxy_pass to an app must SET that header, never pass on the client's.
+location = /__route/status {
+    default_type text/plain;
+    add_header Cache-Control "no-store" always;
+    return 200 "{{ homelab_route }}\n";
+}
+
+location = /__route/banner.js {
+    alias /etc/nginx/route-banner.js;
+    default_type application/javascript;
+    add_header Cache-Control "no-cache";
+}

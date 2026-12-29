@@ -18,10 +18,9 @@ edge_routes:
         server: immich.internal.levantine.io:2283
         # Phone video backups can be several GB each.
         max_body_size: 50000M
-        # At home, the web UI offers to move to the LAN name, where photos
-        # and uploads never leave the house (lan-switch.js, injected by the
-        # downstream proxy; immich-lan answers /__lan/ping).
-        lan_switch: immich-lan.levantine.io
+        # Show the small "External connection" label (route-banner.js). At
+        # home this name resolves to service instead, whose vhost says "Local".
+        route_banner: true
         # Old originals live on the cold array, which rests parked (off USB).
         # Asking for one shows "power on the archive disks?" (cold-archive.js)
         # and wakes it through the 3800XT's wake API (cold_array role).

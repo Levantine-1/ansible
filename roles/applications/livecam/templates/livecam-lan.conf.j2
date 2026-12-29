@@ -13,21 +13,24 @@
 #
 # Traffic stays local end to end: client -> service -> dockerhost1. Nothing
 # touches the AWS relay, so nothing is billed as egress and livecam's own
-# counter correctly ignores it (it keys on the Host header, which is
-# preserved below).
+# counter correctly ignores it (it keys on X-Homelab-Route, set below).
+#
+# Serves the public name too: at home the router's DNS answers
+# {{ livecam_public_hostname }} with this host (router_local_names in
+# group_vars/Router), so one address works everywhere.
 
 server {
     listen 80;
-    server_name {{ livecam_lan_hostname }};
+    server_name {{ livecam_public_hostname }} {{ livecam_lan_hostname }};
 
-    # Scoped to this server_name only, so ops-dashboard.conf's
+    # Scoped to these server_names only, so ops-dashboard.conf's
     # `listen 80 default_server` keeps serving everything else here.
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
-    server_name {{ livecam_lan_hostname }};
+    server_name {{ livecam_public_hostname }} {{ livecam_lan_hostname }};
 
     # The same wildcard every other nginx in the fleet uses, put here by
     # roles/os_configs/deploySSLCerts.yml -- which now targets `service`
@@ -54,6 +57,9 @@ server {
     # Uploads are trivial by comparison -- there are none.
     client_max_body_size 16m;
 
+    # The "Local connection" label (route-banner.js).
+    include /etc/nginx/snippets/homelab-route.conf;
+
     location / {
         # An explicit upstream hostname, never $host: this server_name
         # resolves to `service` itself for LAN clients, so proxying by
@@ -69,6 +75,8 @@ server {
         # 192.168.1.0/24, same as the bastion -> vmwarebastion -> dockerhost
         # path every other app already takes.
         proxy_set_header X-Forwarded-Proto https;
+        # Tells livecam this viewer is at home: not metered, HD by default.
+        proxy_set_header X-Homelab-Route   home;
 
         # The three settings that decide whether live video works at all.
         # Without them nginx buffers the fragmented mp4 and hands it over in

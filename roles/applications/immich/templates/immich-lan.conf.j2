@@ -4,16 +4,20 @@
 # (roles/applications/livecam/templates/livecam-lan.conf.j2): the home LAN
 # can't route to 192.168.1.0/24, and service is the one VM on both networks.
 # Viewing and uploading at home stay local, never crossing the AWS bastion.
+#
+# Serves the public name too: at home the router's DNS answers
+# {{ immich_public_hostname }} with this host (router_local_names in
+# group_vars/Router), so one address works everywhere.
 
 server {
     listen 80;
-    server_name {{ immich_lan_hostname }};
+    server_name {{ immich_public_hostname }} {{ immich_lan_hostname }};
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
-    server_name {{ immich_lan_hostname }};
+    server_name {{ immich_public_hostname }} {{ immich_lan_hostname }};
 
     ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
@@ -29,23 +33,15 @@ server {
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header Upgrade           $http_upgrade;
     proxy_set_header Connection        "upgrade";
+    proxy_set_header X-Homelab-Route   home;
     proxy_request_buffering off;
     proxy_buffering         off;
     proxy_read_timeout      600s;
     proxy_send_timeout      600s;
     send_timeout            600s;
 
-    # "Am I at home?" probe for lan-switch.js on the public name: this
-    # address only answers from the home network. Empty 204, readable only
-    # by the public origin, nothing else exposed.
-    location = /__lan/ping {
-        add_header Access-Control-Allow-Origin "https://{{ immich_public_hostname }}" always;
-        add_header Vary Origin always;
-        add_header Cache-Control "no-store" always;
-        # Chrome's private-network preflight, for browsers that send one.
-        add_header Access-Control-Allow-Private-Network "true" always;
-        return 204;
-    }
+    # The "Local connection" label (route-banner.js).
+    include /etc/nginx/snippets/homelab-route.conf;
 
     # --- the cold-storage prompt (same as immich.levantine.io's, see
     # roles/os_configs/nginx_reverse_proxy/templates/edge_routes.j2) ---------
@@ -96,7 +92,7 @@ server {
         proxy_pass http://{{ immich_lan_upstream }};
     }
 
-    # HTML pages: fetched uncompressed so the prompt script can be injected.
+    # HTML pages: fetched uncompressed so the scripts can be injected.
     location / {
         proxy_pass http://{{ immich_lan_upstream }};
         # Setting any header here drops the server-level ones: repeat them.
@@ -106,8 +102,9 @@ server {
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        "upgrade";
+        proxy_set_header X-Homelab-Route   home;
         proxy_set_header Accept-Encoding   "";
         sub_filter_once on;
-        sub_filter '</head>' '<script src="/__cold/archive.js" defer></script></head>';
+        sub_filter '</head>' '<script src="/__route/banner.js" defer></script><script src="/__cold/archive.js" defer></script></head>';
     }
 }

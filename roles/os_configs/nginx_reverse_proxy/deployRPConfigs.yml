@@ -30,6 +30,14 @@
         mode: '0644'
       when: rp_flow is defined
 
+    - name: Deploy the connection label script and its route snippet (downstream only)
+      # Before the site configs, which include the snippet. service has the
+      # other half (route "home"): roles/applications/immich/lan_proxy.yml.
+      include_tasks: route_banner.yml
+      vars:
+        homelab_route: external
+      when: rp_flow is defined and rp_flow == "downstream"
+
     - name: Configure Nginx Reverse Proxies
       template:
         src: "templates/reverse_proxy.j2"
@@ -59,15 +67,10 @@
         group: root
         mode: '0644'
       when: rp_flow is defined
-    - name: Deploy the "you're at home" switch script (downstream only)
-      # Served at /__lan/switch.js for edge_routes with `lan_switch:`.
-      copy:
-        src: "downstream/files/lan-switch.js"
-        dest: "/etc/nginx/lan-switch.js"
-        owner: root
-        group: root
-        mode: '0644'
-      when: rp_flow is defined and rp_flow == "downstream"
+    - name: Remove the old "you're at home" switch script
+      file:
+        path: /etc/nginx/lan-switch.js
+        state: absent
 
     - name: Deploy the cold-storage prompt script (downstream only)
       # Served at /__cold/archive.js for edge_routes with `cold_archive:`.

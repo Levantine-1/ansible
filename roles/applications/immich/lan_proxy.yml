@@ -1,6 +1,7 @@
 ---
-# Immich's LAN entrance: https://immich-lan.levantine.io on service, proxied to
-# the immich VM. Same pattern as roles/applications/livecam/lan_proxy.yml,
+# Immich's home entrance on service, proxied to the immich VM:
+# https://immich.levantine.io (what the router's DNS answers at home) and the
+# older immich-lan.levantine.io. Same pattern as roles/applications/livecam/lan_proxy.yml,
 # whose nginx systemd drop-in (wait for internal DNS, Restart=on-failure)
 # already covers this vhost too, so it isn't repeated here.
 #
@@ -18,7 +19,7 @@
     immich_lan_hostname: immich-lan.levantine.io
     immich_lan_listen_address: 10.69.69.50
     immich_lan_upstream: immich.internal.levantine.io:2283
-    # The public name whose pages probe /__lan/ping (lan-switch.js).
+    # At home the router resolves this to service (router_local_names).
     immich_public_hostname: immich.levantine.io
     # The cold array's wake API on the 3800XT (roles/applications/cold_array),
     # behind the "power on the archive disks?" prompt.
@@ -36,6 +37,12 @@
           /etc/nginx/certs/levantine.io/fullchain.pem is missing on {{ inventory_hostname }}.
           Run roles/os_configs/deploySSLCerts.yml first.
       when: not immich_lan_cert.stat.exists
+
+    - name: Deploy the connection label script and its route snippet
+      include_tasks: ../../os_configs/nginx_reverse_proxy/route_banner.yml
+      vars:
+        homelab_route: home
+        route_banner_dir: "{{ playbook_dir }}/../../os_configs/nginx_reverse_proxy"
 
     - name: Deploy the immich-lan nginx site config
       template:
@@ -68,28 +75,26 @@
       systemd:
         name: nginx
         state: reloaded
-      when: immich_lan_conf.changed or immich_lan_old.changed
+      when: immich_lan_conf.changed or immich_lan_old.changed or route_banner_snippet.changed
 
-    - name: Check that the vhost answers locally and reaches Immich
+    - name: Check that both names answer locally and reach Immich
       command: >-
         curl -sS --max-time 15
-        --resolve {{ immich_lan_hostname }}:443:{{ immich_lan_listen_address }}
+        --resolve {{ item }}:443:{{ immich_lan_listen_address }}
         -o /dev/null -w '%{http_code} %{ssl_verify_result}'
-        https://{{ immich_lan_hostname }}/api/server/ping
+        https://{{ item }}/api/server/ping
+      loop: ["{{ immich_public_hostname }}", "{{ immich_lan_hostname }}"]
       register: immich_lan_probe
       changed_when: false
       retries: 3
       delay: 5
       until: immich_lan_probe.stdout == "200 0"
 
-    - name: Check the at-home probe answers the public origin only
+    - name: Check that this path calls itself "home"
       command: >-
         curl -sS --max-time 15
-        --resolve {{ immich_lan_hostname }}:443:{{ immich_lan_listen_address }}
-        -H 'Origin: https://{{ immich_public_hostname }}' -D - -o /dev/null
-        https://{{ immich_lan_hostname }}/__lan/ping
-      register: immich_lan_ping
+        --resolve {{ immich_public_hostname }}:443:{{ immich_lan_listen_address }}
+        https://{{ immich_public_hostname }}/__route/status
+      register: immich_lan_route
       changed_when: false
-      failed_when: >-
-        ' 204' not in immich_lan_ping.stdout_lines[0]
-        or ('access-control-allow-origin: https://' ~ immich_public_hostname) not in (immich_lan_ping.stdout | lower)
+      failed_when: immich_lan_route.stdout | trim != "home"
