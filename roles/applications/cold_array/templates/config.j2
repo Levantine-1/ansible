@@ -8,6 +8,7 @@ USB_ID="{{ cold_array_usb_id }}"
 TEXTDIR=/var/lib/node_exporter/textfile
 STATE=/var/lib/cold-array
 DETACH_KEY=/root/.ssh/array_detach
+IDLE={{ cold_array_idle_seconds }}     # spin a disk down after this long without I/O
 
 # name:serial:role
 DISKS="{% for d in cold_array_disks %}{{ d.name }}:{{ d.serial }}:{{ d.role }} {% endfor %}"
@@ -29,6 +30,10 @@ mnt_of() {          # name -> mount point
     echo "/mnt/$1"
 }
 log() { logger -t cold-array -- "$*"; echo "$*"; }
+# Spin a disk down. ATA STANDBY IMMEDIATE is the only stop this enclosure's
+# bridge really honours (SCSI START STOP UNIT is accepted but ignored).
+# hdparm complains about the bridge's sense data even when it worked.
+standby() { hdparm -y "$1" >/dev/null 2>&1; true; }
 write_metric_file() {   # name, content: atomic write of one textfile-collector file
     tmp="$TEXTDIR/.$1.$$"
     printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$TEXTDIR/$1"

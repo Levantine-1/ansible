@@ -100,7 +100,10 @@ printf '%s\n' "$smart_metrics" > "$STATE/smart.prom"
 umount "$pmnt"
 for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
-    sg_start --stop "$(dev_of "$serial")" >/dev/null 2>&1
+    dev=$(dev_of "$serial"); standby "$dev"
+    # Tell the wake watcher this disk is asleep at its current I/O count.
+    kname=$(basename "$(readlink -f "$dev")")
+    awk -v k="$kname" '$3==k {print $4 + $8}' /proc/diskstats > "$STATE/asleep.$name"
 done
 log "nightly: done, disks stopped"
 finish 1

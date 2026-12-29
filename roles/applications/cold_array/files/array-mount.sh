@@ -48,6 +48,9 @@ start() {
         [ "$(stat -c %u "$POOL/$area")" = "$owner" ] || chown "$owner:$owner" "$POOL/$area"
         exportfs -o "$mode,sync,no_subtree_check,all_squash,anonuid=$owner,anongid=$owner,fsid=$fsid" "$client:$POOL/$area"
     done
+    # smartctl_exporter must skip the array's disks (any SMART read wakes them
+    # through this USB bridge); its wrapper works out their current names.
+    systemctl try-restart smartctl_exporter.service
     log "array mounted and exported"
 }
 

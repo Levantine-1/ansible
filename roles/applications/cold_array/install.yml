@@ -69,16 +69,16 @@
         label: "{{ item.name }} {{ item.serial }}"
 
     # --- packages ------------------------------------------------------------
-    - name: Install SnapRAID, mergerfs, hd-idle, the NFS server and sg3-utils
+    - name: Install SnapRAID, mergerfs, hdparm, the NFS server and sg3-utils
       apt:
-        name: [snapraid, mergerfs, hd-idle, nfs-kernel-server, sg3-utils, smartmontools, parted]
+        name: [snapraid, mergerfs, hdparm, nfs-kernel-server, sg3-utils, smartmontools, parted]
         state: present
       # Proxmox's half-configured packages can make apt exit non-zero; the
       # verify step below is what counts.
       failed_when: false
 
     - name: Verify the packages are installed
-      command: dpkg-query -W -f '${Status}\n' snapraid mergerfs hd-idle nfs-kernel-server sg3-utils parted
+      command: dpkg-query -W -f '${Status}\n' snapraid mergerfs hdparm nfs-kernel-server sg3-utils parted
       register: pkg_status
       changed_when: false
       failed_when: pkg_status.stdout_lines | reject('equalto', 'install ok installed') | list | length > 0
@@ -211,7 +211,7 @@
         src: "files/{{ item }}.sh"
         dest: "/usr/local/sbin/{{ item }}"
         mode: "0755"
-      loop: [array-mount, array-quarantine, array-wake-watch, array-nightly, array-ioerror-watch, array-usb-guard]
+      loop: [array-mount, array-quarantine, array-wake-watch, array-nightly, array-ioerror-watch, array-usb-guard, array-smart-exporter]
 
     - name: udev guard (keeps a quarantined enclosure off the bus across reboots and re-plugs)
       template:
@@ -224,17 +224,31 @@
       command: udevadm control --reload
       when: udev_rule.changed
 
-    # hd-idle: spin each array disk down after 15 min idle (SCSI stop unit,
-    # which the USB bridge passes on). -i 0 first: leave every other disk alone.
-    - name: hd-idle settings
+    # Spin-down is done by array-wake-watch itself (see its header for why
+    # hd-idle can't do it through this USB bridge); keep hd-idle off.
+    - name: Keep hd-idle off (the wake watcher does the spin-down)
+      systemd:
+        name: hd-idle
+        state: stopped
+        enabled: no
+      failed_when: false
+
+    - name: Drop-in directory for smartctl_exporter
+      file:
+        path: /etc/systemd/system/smartctl_exporter.service.d
+        state: directory
+        mode: "0755"
+
+    - name: smartctl_exporter skips the array's disks (any SMART read wakes them)
       copy:
-        dest: /etc/default/hd-idle
+        dest: /etc/systemd/system/smartctl_exporter.service.d/cold-array.conf
         mode: "0644"
         content: |
           # Managed by ansible (roles/applications/cold_array). Do not edit.
-          START_HD_IDLE=true
-          HD_IDLE_OPTS="-i 0 {% for d in cold_array_disks %}-a /dev/disk/by-id/ata-{{ cold_array_model }}_{{ d.serial }} -i {{ cold_array_idle_seconds }} -c scsi {% endfor %}-l /var/log/hd-idle.log"
-      register: hdidle_conf
+          [Service]
+          ExecStart=
+          ExecStart=/usr/local/sbin/array-smart-exporter
+      register: smart_dropin
 
     - name: Generate the detach key (lets quarantine reach clients for one command only)
       command: ssh-keygen -q -t ed25519 -N "" -C "cold-array-detach@3800xt" -f /root/.ssh/array_detach
@@ -324,7 +338,13 @@
     - name: Reload systemd
       systemd:
         daemon_reload: yes
-      when: units.changed
+      when: units.changed or smart_dropin.changed
+
+    - name: Restart smartctl_exporter with the array excluded
+      systemd:
+        name: smartctl_exporter
+        state: restarted
+      when: smart_dropin.changed
 
     - name: Not quarantined (metric)
       copy:
@@ -347,12 +367,12 @@
       changed_when: false
       failed_when: pool_fs.stdout | trim != 'fuse.mergerfs'
 
-    - name: Enable the watchers, the nightly window and hd-idle
+    - name: Enable the watchers and the nightly window
       systemd:
         name: "{{ item }}"
         enabled: yes
-        state: "{{ 'restarted' if (item == 'hd-idle' and hdidle_conf.changed) or (item == 'cold-array-ioerror-watch.service' and units.changed) else 'started' }}"
-      loop: [cold-array-wake-watch.timer, cold-array-nightly.timer, cold-array-ioerror-watch.service, hd-idle]
+        state: "{{ 'restarted' if item == 'cold-array-ioerror-watch.service' and units.changed else 'started' }}"
+      loop: [cold-array-wake-watch.timer, cold-array-nightly.timer, cold-array-ioerror-watch.service]
 
 
 - name: Cold array clients (mounts and the detach hook)

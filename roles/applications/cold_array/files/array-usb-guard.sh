@@ -15,7 +15,7 @@ usbdev=""
 for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
     dev=$(dev_of "$serial"); [ -e "$dev" ] || continue
-    sg_start --stop "$dev" >/dev/null 2>&1
+    standby "$dev"
     if [ -z "$usbdev" ]; then
         sys=$(readlink -f "/sys/block/$(basename "$(readlink -f "$dev")")/device")
         while [ "$sys" != "/" ] && [ ! -e "$sys/idVendor" ]; do sys=$(dirname "$sys"); done

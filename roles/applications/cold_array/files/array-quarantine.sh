@@ -77,7 +77,7 @@ for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
     dev=$(dev_of "$serial")
     [ -e "$dev" ] || continue
-    sg_start --stop "$dev" >/dev/null 2>&1 && log "stopped $name ($serial)"
+    standby "$dev" && log "stopped $name ($serial)"
     if [ -z "$usbdev" ]; then
         sys=$(readlink -f "/sys/block/$(basename "$(readlink -f "$dev")")/device")
         # climb from the SCSI device to the USB device that owns it
