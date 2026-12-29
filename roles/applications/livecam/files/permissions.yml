@@ -119,3 +119,10 @@ family:
 #   time_window:
 #     start: "08:00:00"
 #     end: "20:00:00"
+
+# Watching on the home network without signing in (2026-12-29): live video
+# of every camera, nothing else -- no audio, PTZ, talk, recordings or audit,
+# whatever is written here. Only requests through service's home proxy
+# qualify; from outside, a sign-in is still required. Delete to turn off.
+_home_viewer:
+  cameras: all
