@@ -40,6 +40,9 @@ supported_containers:
       VIRTUAL_HOST: livecam.levantine.io,livecam-lan.levantine.io
       PUBLIC_HOSTNAME: livecam.levantine.io
       LAN_HOSTNAME: livecam-lan.levantine.io
+      # The account's real month-to-date AWS egress for the data meter
+      # (aws_egress_month_bytes, from monitoring/files/egress-tracker.py).
+      EGRESS_PROM_URL: http://service.internal.levantine.io:9090/prometheus
       # Two backends on the same host, deliberately split by job. go2rtc
       # serves live view by remuxing the camera stream; Frigate owns
       # recording, retention, the scrub timeline and export. Both are on
