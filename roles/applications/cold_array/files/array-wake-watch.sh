@@ -82,10 +82,13 @@ if [ -e "$RUNDIR/devnum" ] && { [ "$devnum" != "$(cat "$RUNDIR/devnum")" ] || [ 
 fi
 [ -e "$RUNDIR/devnum" ] || echo "$devnum" > "$RUNDIR/devnum"
 
-# 2. Keep the enclosure's firmware from resetting.
+# 2. Keep the enclosure's firmware from resetting. --readonly matters: opened
+#    read-write, closing the unmounted parity disk made udev re-read its
+#    partition table every run -- real I/O, counted as activity, so the array
+#    never looked idle and never parked (found 2026-12-29, first night).
 for d in $DISKS; do
     IFS=: read -r name serial role <<<"$d"
-    sg_sat_identify "$(dev_of "$serial")" >/dev/null 2>&1 || log "keep-alive IDENTIFY failed on $name ($serial)"
+    sg_sat_identify --readonly "$(dev_of "$serial")" >/dev/null 2>&1 || log "keep-alive IDENTIFY failed on $name ($serial)"
 done
 
 # 3. Activity: NFS data moved, or any disk I/O.
