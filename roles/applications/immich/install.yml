@@ -36,6 +36,9 @@
       - { id: scsi2, path: /mnt/disk2 }   # SSD1TB, 300G
     immich_vault_secret: kv/data/immich/app
     immich_cold_branch: /mnt/photos-cold     # NFS from the cold array (cold_array role)
+    # Warm tier (2026-12-29): the WD Black 1 TB HDD in the 3800XT, scsi3.
+    # Tiers: flash (immich_branches) -> warm -> cold; see immich-tier-mover.
+    immich_warm: { id: scsi3, path: /mnt/warm }
     mergerfs_version: "2.42.0"
     mergerfs_sha256: 6b01dde3bf9c4b45ca85c716d4eb46f41e0e6354268fed13a7a1d5790333b793
 
@@ -55,7 +58,7 @@
 
     - name: Resolve each data disk to its current kernel device
       command: readlink -f /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-{{ item.id }}
-      loop: "{{ immich_branches }}"
+      loop: "{{ immich_branches + [immich_warm] }}"
       register: branch_dev
       changed_when: false
 
@@ -80,6 +83,8 @@
       filesystem:
         fstype: ext4
         dev: "{{ item.item.stdout | trim }}"
+        # The warm HDD: no root-reserved blocks, the whole disk for photos.
+        opts: "{{ '-m 0' if item.item.item.id == immich_warm.id else omit }}"
       loop: "{{ branch_blkid.results }}"
       loop_control:
         label: "{{ item.item.item.id }}"
@@ -92,7 +97,7 @@
         fstype: ext4
         opts: defaults,nofail
         state: mounted
-      loop: "{{ immich_branches }}"
+      loop: "{{ immich_branches + [immich_warm] }}"
 
     # --- the pool -------------------------------------------------------------
     # Upstream's release, not Debian's: bookworm ships mergerfs 2.33.5, which
@@ -111,15 +116,16 @@
         deb: "/opt/mergerfs_{{ mergerfs_version }}.deb"
         state: present
 
-    # Flash branches are writable; the cold array's NFS share (mounted by
-    # roles/applications/cold_array) is a third branch marked NC (no-create),
-    # so new uploads always land on flash and only immich-tier-mover puts
-    # old originals there. While the array is quarantined the branch is an
-    # empty, immutable directory -- harmless.
-    - name: The photo pool's mergerfs line (flash + cold array, no-create)
+    # Flash branches are writable. The warm HDD and the cold array's NFS share
+    # (mounted by roles/applications/cold_array) follow, both NC (no-create):
+    # new uploads always land on flash and only immich-tier-mover moves old
+    # originals down. Order matters -- mergerfs finds a file on the first
+    # branch that has it: flash, then warm, then cold. While the array is
+    # quarantined the cold branch is an empty, immutable directory -- harmless.
+    - name: The photo pool's mergerfs line (flash, warm, cold; tiers no-create)
       mount:
         path: "{{ immich_upload_location }}"
-        src: "{{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list + [immich_cold_branch ~ '=NC']) | join(':') }}"
+        src: "{{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list + [immich_warm.path ~ '=NC', immich_cold_branch ~ '=NC']) | join(':') }}"
         fstype: fuse.mergerfs
         # mfs: new files go to the branch with the most free space.
         # minfreespace: stop writing to a branch with under 20G left.
@@ -261,11 +267,16 @@
       register: live_branches
       changed_when: false
 
-    - name: Add the cold branch to the running pool (no remount)
-      command: setfattr -n user.mergerfs.branches -v "+>{{ immich_cold_branch }}=NC" {{ immich_upload_location }}/.mergerfs
-      when:
-        - immich_cold_branch not in live_branches.stdout
-        - not immich_cold_flag.stat.exists
+    # Set the whole branch list live (no remount), in tier order. The cold
+    # branch is left out while the array is quarantined.
+    - name: Put the running pool's branches in tier order
+      vars:
+        wanted_branches: >-
+          {{ (immich_branches | map(attribute='path') | map('regex_replace', '$', '=RW') | list
+              + [immich_warm.path ~ '=NC']
+              + ([] if immich_cold_flag.stat.exists else [immich_cold_branch ~ '=NC'])) | join(':') }}
+      command: setfattr -n user.mergerfs.branches -v "{{ wanted_branches }}" {{ immich_upload_location }}/.mergerfs
+      when: live_branches.stdout | trim != wanted_branches
 
     - name: Install the tier mover and the S3 archiver
       copy:
