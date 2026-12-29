@@ -2146,6 +2146,11 @@ try:
     row = go(api, incident("AwsKeyUsedFromUnknownIpTest", None, {**SEC, "test": "true", "with_claude": "true"}), triage.handle)
     check("--with-claude runs it for real", row["outcome"] == "security_escalated" and api.models() == [SONNET])
 
+    observability.alert_is_firing = lambda *a, **k: False
+    check("a --with-claude test counts as firing although Alertmanager never saw it",
+          triage._firing(incident(labels={"test": "true", "with_claude": "true"})) is True and triage._firing(incident()) is False)
+    observability.alert_is_firing = lambda *a, **k: True
+
     # Reserved for the owner.
     for alert in ("ArrayQuarantined", "CameraOffline", "FanStopped"):
         api = FakeAPI()

@@ -549,6 +549,16 @@ def _escalation_rationale(incident, reason, analysis, reason_code="cause_unclear
     return "\n".join(lines)
 
 
+def _firing(incident):
+    """Is the alert still firing? True, False, or None if Alertmanager is
+    unreachable. A --with-claude test may never have been in Alertmanager, so
+    it always counts as firing."""
+    if security.is_test(incident) and security.wants_claude(incident):
+        return True
+    return observability.alert_is_firing(
+        incident.get("fingerprint"), incident.get("alertname"), incident.get("instance"))
+
+
 def _stop_test(incident):
     """End a test alert (test=true) before the paid tiers. True if it was one."""
     if not security.is_test(incident) or security.wants_claude(incident):
@@ -704,9 +714,7 @@ def _escalate(incident, bundle_text, reason, extra_note=None, analysis=None, rea
     # answer whatever the model made of it. If it comes back, that's a new
     # incident, and the third in REPEAT_DAYS goes to Sonnet for the cause.
     # None (Alertmanager unreachable) is not "cleared".
-    if check_firing and observability.alert_is_firing(
-        incident.get("fingerprint"), incident.get("alertname"), incident.get("instance")
-    ) is False:
+    if _firing(incident) is False:
         summary = (analysis or {}).get("summary") or "cleared before escalation"
         _note(ticket_id, "Cleared before escalation",
               "Alertmanager no longer reports this alert firing, so it was not escalated.",
@@ -1062,9 +1070,7 @@ def handle(incident):
         return
 
     # --- Grace period expiry: is this still a problem at all? ----------
-    # A synthetic --with-claude incident was never in Alertmanager.
-    firing = True if security.wants_claude(incident) and security.is_test(incident) else \
-        observability.alert_is_firing(incident.get("fingerprint"), alertname, incident.get("instance"))
+    firing = _firing(incident)
     if firing is False:
         _note(
             ticket_id,
@@ -1297,7 +1303,7 @@ def handle(incident):
         # recheck is independent, real evidence regardless of whether the
         # model corroborates it, so a plainly self-cleared alert shouldn't
         # cost a Claude call just to confirm what's already known for free.
-        recheck = observability.alert_is_firing(incident.get("fingerprint"), alertname, incident.get("instance"))
+        recheck = _firing(incident)
         if recheck is False and (
             analysis is None
             or (analysis["classification"] == "transient" and analysis["confidence"] in ("medium", "high"))
