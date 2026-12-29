@@ -39,6 +39,12 @@ CFG = {
     "datagateway_probe_url": "http://kube-c-00:30080/mousey",
     "proxysql_host": "proxysql",
     "vault_url": "http://vault:8200",
+    "public_dns_probe_name": "registry-1.docker.io",
+    "internet_probe_url": "https://1.1.1.1",
+    "opnsense_url": "https://192.168.1.1",
+    "vault_approle_env": "/nonexistent",
+    "cold_array": {"host": "10.69.69.40", "clients": [{"address": "immich", "mounts": 1},
+                                                      {"address": "dockerhost1", "mounts": 2}]},
     "vault_dependent_units": ["vault-secrets-backup.service"],
     "prometheus_url": "http://localhost:9090/prometheus",
     "alertmanager_url": "http://localhost:9093/alertmanager",
@@ -62,6 +68,16 @@ class FakeFleet:
         self.dg_fixed_by = None  # "pods" | "proxysql" | None
         self.nginx = "active"
         self.dns = True
+        self.public_dns = True
+        self.internet = True
+        self.unbound_restarts = 0
+        self.unbound_fixes = True      # does restarting Unbound fix public DNS?
+        self.flannel_ready = True
+        self.coredns_ready = True
+        self.flannel_kicks = 0
+        self.ca_quarantined = False
+        self.ca_mounted = True
+        self.ca_client_mounts = {"immich": 1, "dockerhost1": 2}
         self.lan_ip = "10.69.69.50"
         self.failed_units = set()
         self.sticky_units = set()  # fail again even after a re-run
@@ -76,6 +92,8 @@ class FakeFleet:
     # -- Ops interface --------------------------------------------------
     def ssh(self, address, command, timeout=30):
         self.commands.append((address, command))
+        if address == "10.69.69.40" and "cold-array" in command:
+            return True, ("quarantined\n" if self.ca_quarantined else "") + ("mounted\n" if self.ca_mounted else "")
         if address in self.hv:
             h = self.hv[address]
             if not h["up"]:
@@ -114,6 +132,22 @@ class FakeFleet:
                 n["mysql"] = n["bootstrap"] = "inactive"
                 n["mysqld"] = "no"
                 return True, ""
+        if address == "kube-c-00" and "kubectl get ds" in command:
+            return True, (f"flannel {1 if self.flannel_ready else 0}/1\n"
+                          f"coredns {2 if self.coredns_ready else 0}/2")
+        if address == "kube-c-00" and "-n kube-flannel" in command and "delete pod" in command:
+            self.flannel_kicks += 1
+            self.flannel_ready = True
+            return True, ""
+        if address == "kube-c-00" and "-n kube-system" in command and "delete pod" in command:
+            self.coredns_ready = True
+            return True, ""
+        if address in self.ca_client_mounts:
+            if "findmnt" in command:
+                return True, str(self.ca_client_mounts[address])
+            if "remote-fs.target" in command:
+                self.ca_client_mounts[address] = {"immich": 1, "dockerhost1": 2}[address]
+                return True, ""
         if address == "kube-c-00" and "kubectl delete pod" in command:
             if self.dg_fixed_by == "pods":
                 self.dg_ok = True
@@ -145,6 +179,8 @@ class FakeFleet:
     def http(self, method, url, data=None, headers=None, timeout=10):
         if "/v1/sys/seal-status" in url:
             return 200, {"sealed": self.sealed, "initialized": True}
+        if url == CFG["internet_probe_url"]:
+            return (200, "") if self.internet else (0, "no route")
         if "mousey" in url:
             return (200, "ok") if self.dg_ok else (0, "refused")
         if "/api/v1/query" in url:
@@ -175,7 +211,16 @@ class FakeFleet:
         return self.db.get(host, {}).get("port_open", False)
 
     def resolves(self, name):
+        if name == CFG["public_dns_probe_name"]:
+            return self.dns and self.public_dns
         return self.dns
+
+    def restart_unbound(self, vault_url, approle_env, opnsense_url):
+        self.unbound_restarts += 1
+        self.commands.append(("local", "restart unbound"))
+        if self.unbound_fixes:
+            self.public_dns = True
+        return True, "{'response': 'OK'}"
 
     def send_wol(self, mac, broadcast):
         self.wol.append(mac)
@@ -418,6 +463,73 @@ class Runs(unittest.TestCase):
         self.assertEqual(rec3.run(), 0)
         self.assertEqual(reruns(), 2)
 
+
+
+class NewPhases(unittest.TestCase):
+    """dns, kube and cold_array (added 2026-12-29 after two power cycles)."""
+
+    def test_unbound_answering_only_local_names_gets_one_restart(self):
+        f = FakeFleet()
+        f.public_dns = False
+        r, _ = make(f)
+        r.run()
+        self.assertEqual(f.unbound_restarts, 1)
+        self.assertTrue(f.resolves(CFG["public_dns_probe_name"]))
+
+    def test_no_internet_at_all_restarts_nothing(self):
+        f = FakeFleet()
+        f.public_dns, f.internet = False, False
+        r, _ = make(f, once=True, only="dns")
+        r.run()
+        self.assertEqual(f.unbound_restarts, 0)
+
+    def test_unbound_restart_that_doesnt_help_is_not_repeated(self):
+        f = FakeFleet()
+        f.public_dns, f.unbound_fixes = False, False
+        r, _ = make(f, only="dns")
+        for _ in range(8):
+            r.pass_once()
+            f.sleep(60)
+        self.assertEqual(f.unbound_restarts, 1)
+        self.assertEqual(r.phase_dns(), fr.PROBLEM)
+
+    def test_flannel_completed_gets_its_pods_recreated_before_datagateway(self):
+        f = FakeFleet()
+        f.flannel_ready = f.coredns_ready = False
+        r, _ = make(f)
+        r.run()
+        self.assertEqual(f.flannel_kicks, 1)
+        self.assertTrue(f.flannel_ready and f.coredns_ready)
+
+    def test_healthy_kube_does_nothing(self):
+        f = FakeFleet()
+        r, _ = make(f, dry_run=True)
+        r.run()
+        self.assertEqual(r.planned, [])
+
+    def test_quarantined_cold_array_is_never_touched(self):
+        f = FakeFleet()
+        f.ca_quarantined, f.ca_mounted = True, False
+        f.ca_client_mounts["immich"] = 0
+        r, _ = make(f, once=True, only="cold_array")
+        r.run()
+        self.assertFalse([c for a, c in f.commands if "remote-fs" in c])
+        self.assertEqual(r.phase_cold_array(), fr.OK)
+
+    def test_unmounted_array_is_reported_not_repaired(self):
+        f = FakeFleet()
+        f.ca_mounted = False
+        r, _ = make(f, once=True, only="cold_array")
+        self.assertEqual(r.phase_cold_array(), fr.PROBLEM)
+        self.assertFalse([c for a, c in f.commands if "remote-fs" in c or "cold-array-mount" in c and "restart" in c])
+
+    def test_client_that_lost_its_mounts_gets_one_restart(self):
+        f = FakeFleet()
+        f.ca_client_mounts["dockerhost1"] = 0
+        r, _ = make(f, once=True, only="cold_array")
+        r.run()
+        self.assertEqual(f.ca_client_mounts["dockerhost1"], 2)
+        self.assertEqual(len([c for a, c in f.commands if "remote-fs" in c]), 1)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

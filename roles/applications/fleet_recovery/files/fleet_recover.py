@@ -7,18 +7,30 @@ Otherwise it loops every 30s doing only what doesn't recover on its own --
 docs/disaster-recovery.md Scenario C, automated:
 
   0. preconditions   internal DNS answering; service's home-LAN IP held
+     dns             public names resolving too: OPNsense's Unbound can come
+                     up before its WAN and then answer only its local
+                     overrides (2026-12-28) -- restart it once via its API
   1. hypervisors     onboot VMs Proxmox didn't start; Wake-on-LAN a host
                      that doesn't answer
   2. nginx           on service (normally a no-op since the DNS-wait drop-in)
   3. galera          full-cluster crash recovery: --wsrep-recover on every
                      node, bootstrap from the most advanced, rejoin the rest
-  4. datagateway     kick its pods (then proxysql) once Galera is back
+     kube            kube-c-00's flannel (pod network) and CoreDNS ready; after
+                     a power loss flannel's pod can stay "Completed" and no new
+                     pod gets a network (2026-12-28) -- delete those pods once
+  4. datagateway     kick its pods (then proxysql) once Galera and kube are back
+     cold_array      the 3800XT's cold array mounted and its clients attached;
+                     report only (a quarantine is NEVER touched), plus one
+                     restart of a client's mount units if the array is fine
   5. vault           sealed -> say so in the ticket and wait, forever; once
                      unsealed, re-run the Vault-dependent jobs that failed
   6. final sweep     Prometheus up==0 / probe_success==0, then close the ticket
 
-Nothing here needs Vault: SSH with the automation key, the Zammad token
-zammad-relay already keeps on disk, and Prometheus/Alertmanager on localhost.
+Almost nothing here needs Vault: SSH with the automation key, the Zammad
+token zammad-relay already keeps on disk, and Prometheus/Alertmanager on
+localhost. The one exception is restarting Unbound (the OPNsense API key is
+in Vault, read with service's own AppRole); if Vault isn't up yet, that
+waits for it.
 Decisions (user, 2026-11-11): Vault stays manually unsealed; Galera recovery
 is automatic and prefers availability over waiting (no sensitive or
 revenue-bearing data, loss acceptable); reporting is a Zammad ticket.
@@ -32,10 +44,12 @@ Usage:
 Off switch: touch /etc/fleet-recovery/disabled
 """
 import argparse
+import base64
 import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -117,6 +131,37 @@ class Ops:
             return e.code, _maybe_json(e.read())
         except (urllib.error.URLError, OSError, ValueError) as e:
             return 0, str(e)
+
+    def restart_unbound(self, vault_url, approle_env, opnsense_url):
+        """Restart OPNsense's Unbound through its API. The key is read from
+        Vault (kv/opnsense/api) with service's own AppRole."""
+        env = {}
+        try:
+            with open(approle_env) as f:
+                for line in f:
+                    if "=" in line:
+                        k, v = line.strip().split("=", 1)
+                        env[k] = v
+        except OSError as e:
+            return False, f"no AppRole credentials: {e}"
+        st, login = self.http("POST", f"{vault_url}/v1/auth/approle/login",
+                              {"role_id": env.get("VAULT_ROLE_ID"), "secret_id": env.get("VAULT_SECRET_ID")})
+        if st != 200 or not isinstance(login, dict):
+            return False, f"Vault login failed ({st}) -- sealed or down?"
+        st, sec = self.http("GET", f"{vault_url}/v1/kv/data/opnsense/api",
+                            headers={"X-Vault-Token": login["auth"]["client_token"]})
+        if st != 200 or not isinstance(sec, dict):
+            return False, f"couldn't read kv/opnsense/api ({st})"
+        d = sec["data"]["data"]
+        auth = base64.b64encode(f"{d['api_key']}:{d['api_secret']}".encode()).decode()
+        req = urllib.request.Request(f"{opnsense_url}/api/unbound/service/restart", data=b"{}", method="POST",
+                                     headers={"Authorization": f"Basic {auth}", "Content-Type": "application/json"})
+        try:
+            # OPNsense's GUI certificate is its own self-signed one.
+            with urllib.request.urlopen(req, context=ssl._create_unverified_context(), timeout=60) as r:
+                return r.status == 200, r.read().decode()[:200]
+        except (urllib.error.URLError, OSError) as e:
+            return False, str(e)
 
     @staticmethod
     def tcp_open(host, port, timeout=3):
@@ -314,6 +359,118 @@ class Recovery:
                           "Check the DD-WRT static lease.")
                 return PROBLEM
         return OK
+
+    def phase_dns(self):
+        """Public names must resolve too, not just OPNsense's local overrides."""
+        name = self.cfg.get("public_dns_probe_name")
+        if not name or self.ops.resolves(name):
+            self.state.pop("unbound_restarted_at", None)
+            return OK
+        status, _ = self.ops.http("GET", self.cfg.get("internet_probe_url", "https://1.1.1.1"), timeout=8)
+        if status == 0:
+            self.note("No internet at all (not even by IP): waiting for the ISP / home router. "
+                      "Nothing to fix inside the lab.")
+            return WAIT
+        now = self.ops.now()
+        if "unbound_restarted_at" not in self.state:
+            ok, out = self.act(
+                f"restart OPNsense's Unbound ({name} doesn't resolve though the internet answers by IP)",
+                lambda: self.ops.restart_unbound(self.cfg["vault_url"], self.cfg["vault_approle_env"],
+                                                 self.cfg["opnsense_url"]))
+            if ok and not self.dry_run:
+                self.state["unbound_restarted_at"] = now
+            return PROGRESS if ok else PROBLEM
+        if now - self.state["unbound_restarted_at"] < 120:
+            self.note("Unbound restarted; waiting for public names to resolve.")
+            return WAIT
+        self.note(f"{name} still doesn't resolve 2 minutes after restarting Unbound. "
+                  "Check OPNsense: Services > Unbound DNS, and its WAN gateway.")
+        return PROBLEM
+
+    KUBE_CMD = (
+        "sudo kubectl get ds -n kube-flannel -o jsonpath='{range .items[*]}flannel {.status.numberReady}/{.status.desiredNumberScheduled}{\"\\n\"}{end}'; "
+        "sudo kubectl get deploy -n kube-system coredns -o jsonpath='coredns {.status.readyReplicas}/{.spec.replicas}{\"\\n\"}'"
+    )
+
+    def phase_kube(self):
+        """kube-c-00's pod network (flannel) and DNS (CoreDNS) must be ready."""
+        host = self.cfg["kube_host"]
+        ok, out = self.ops.ssh(host, self.KUBE_CMD, timeout=60)
+        if not ok:
+            self.note(f"Can't ask kubectl on {host} yet; waiting.")
+            return WAIT
+        ready = {}
+        for line in out.splitlines():
+            m = re.match(r"(\w+) (\d*)/(\d+)", line.strip())
+            if m:
+                ready[m.group(1)] = int(m.group(2) or 0) >= int(m.group(3)) > 0
+        if ready.get("flannel") and ready.get("coredns"):
+            for k in ("flannel_kicked_at", "coredns_kicked_at"):
+                self.state.pop(k, None)
+            return OK
+        now = self.ops.now()
+        for part, ns, sel in (("flannel", "kube-flannel", "app=flannel"), ("coredns", "kube-system", "k8s-app=kube-dns")):
+            if ready.get(part):
+                continue
+            if part == "coredns" and not ready.get("flannel"):
+                break  # CoreDNS can't start without the pod network
+            key = f"{part}_kicked_at"
+            if key not in self.state:
+                done, _ = self.act(f"recreate the {part} pods on {host} (not ready after the restart)",
+                                   lambda: self.ops.ssh(host, f"sudo kubectl delete pod -n {ns} -l {sel} --wait=false", timeout=60))
+                if done and not self.dry_run:
+                    self.state[key] = now
+                return PROGRESS
+            if now - self.state[key] < 300:
+                self.note(f"{part} pods recreated; waiting for them.")
+                return WAIT
+            self.note(f"{part} still not ready 5 minutes after recreating its pods on {host}: "
+                      f"`kubectl -n {ns} describe pod -l {sel}`.")
+            return PROBLEM
+        return WAIT
+
+    CA_HOST_CMD = ("test -e /etc/cold-array/QUARANTINED && echo quarantined; "
+                   "mountpoint -q /mnt/array && echo mounted; true")
+
+    def phase_cold_array(self):
+        """The cold array on the 3800XT: report only. A quarantine waits for
+        a person by design; the only repair is restarting a client's mount
+        units when the array itself is fine and a client lost its mounts."""
+        ca = self.cfg.get("cold_array")
+        if not ca:
+            return OK
+        ok, out = self.ops.ssh(ca["host"], self.CA_HOST_CMD, timeout=30)
+        if not ok:
+            self.note("Can't reach the cold array's host yet; waiting.")
+            return WAIT
+        if "quarantined" in out:
+            self.note("The cold array is QUARANTINED -- waiting for a person by design (docs/cold-array.md). "
+                      "Not touching it.")
+            return OK
+        if "mounted" not in out:
+            self.note("The cold array isn't mounted on the 3800XT (cold-array-mount.service). "
+                      "Not repairing it automatically: check the enclosure has power, then "
+                      "`systemctl status cold-array-mount` there.")
+            return PROBLEM
+        result = OK
+        for c in ca["clients"]:
+            ok, out = self.ops.ssh(c["address"], "findmnt -n -t nfs4 | wc -l", timeout=30)
+            if not ok:
+                continue  # the VM itself is handled by the hypervisors phase
+            if int((out.strip() or "0").split()[-1]) >= c["mounts"]:
+                self.state.pop(f"ca_kicked_{c['address']}", None)
+                continue
+            key = f"ca_kicked_{c['address']}"
+            if key not in self.state:
+                done, _ = self.act(f"restart the cold array mounts on {c['address']}",
+                                   lambda c=c: self.ops.ssh(c["address"], "sudo systemctl restart remote-fs.target", timeout=120))
+                if done and not self.dry_run:
+                    self.state[key] = self.ops.now()
+                result = PROGRESS
+            else:
+                self.note(f"{c['address']} still hasn't mounted the cold array after a restart of its mounts.")
+                result = PROBLEM
+        return result
 
     # ---- phase 1 ---------------------------------------------------------
     HV_CMD = (
@@ -701,7 +858,7 @@ class Recovery:
             self._event("Lifted the alert silence: normal alerting resumes for anything still wrong.")
 
     # ---- driving ---------------------------------------------------------
-    PHASES = ("preconditions", "hypervisors", "nginx", "galera", "datagateway", "vault")
+    PHASES = ("preconditions", "dns", "hypervisors", "nginx", "galera", "kube", "datagateway", "cold_array", "vault")
 
     def pass_once(self):
         """One pass over the phases. Returns {phase: status}."""
@@ -712,15 +869,22 @@ class Recovery:
             results["preconditions"] = self.phase_preconditions()
             if results["preconditions"] == WAIT and not self.only:
                 return results  # nothing else works without internal DNS
+        if "dns" in want:
+            results["dns"] = self.phase_dns()
         if "hypervisors" in want:
             results["hypervisors"] = self.phase_hypervisors()
         if "nginx" in want:
             results["nginx"] = self.phase_nginx()
         if "galera" in want:
             results["galera"] = self.phase_galera()
+        if "kube" in want:
+            results["kube"] = self.phase_kube()
         if "datagateway" in want:
             galera_ok = results.get("galera", OK) == OK if not self.only else galera_assess(self.galera_states()) == "primary"
-            results["datagateway"] = self.phase_datagateway(galera_ok)
+            # DataGateway's pods need the pod network and DNS as much as the database.
+            results["datagateway"] = self.phase_datagateway(galera_ok and results.get("kube", OK) == OK)
+        if "cold_array" in want:
+            results["cold_array"] = self.phase_cold_array()
         if "vault" in want:
             results["vault"] = self.phase_vault()
         return results

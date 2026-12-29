@@ -28,6 +28,8 @@
 #   journalctl -u fleet-recovery -f       # watch a run
 - name: Deploy fleet-recovery
   hosts: service
+  vars_files:
+    - ../cold_array/vars/cold_array.yml
   become: yes
 
   vars:
@@ -47,6 +49,14 @@
       ssh_key: /home/automation/.ssh/automation.pem
       state_file: /var/lib/fleet-recovery/state.json
       dns_probe_name: "{{ groups['PerconaCluster'][0] }}"
+      # The dns phase: a public name must resolve too (OPNsense's Unbound can
+      # come up answering only its local overrides), and if it doesn't while
+      # the internet answers by IP, Unbound is restarted once through the
+      # OPNsense API (key from Vault via service's own AppRole).
+      public_dns_probe_name: registry-1.docker.io
+      internet_probe_url: https://1.1.1.1
+      opnsense_url: https://192.168.1.1
+      vault_approle_env: /etc/vault-approle.env
       lan_iface: eth0
       lan_ip: 10.69.69.50
       hypervisors: "{{ fleet_recovery_hypervisors }}"
@@ -61,6 +71,11 @@
       galera_wait_for_all_seconds: 900
       kube_host: "{{ groups['DataGatewayK8Cluster'][0] }}"
       datagateway_selector: app=datagateway
+      # The cold array (roles/applications/cold_array): report only, plus a
+      # restart of a client's mounts if the array is fine and a client isn't.
+      cold_array:
+        host: "{{ cold_array_host }}"
+        clients: "[{% for n, c in cold_array_clients.items() %}{'address': '{{ c.address }}', 'mounts': {{ c.mounts | length }}}{{ ', ' if not loop.last }}{% endfor %}]"
       datagateway_probe_url: "http://{{ groups['DataGatewayK8Cluster'][0] }}:30080/mousey"
       proxysql_host: "{{ groups['ProxySQL'][0] }}"
       vault_url: "{{ hashicorp.vault.address | default('https://vault.levantine.io:8443') }}"
