@@ -140,6 +140,24 @@ Then on `service`, import both into Terraform. This needs only read access, whic
 
 USB resets alone only alert (**ArrayUsbResets**): that's the enclosure, not a disk.
 
+**Known gap (found 2026-12-29), still open:** a whole-enclosure USB *disconnect*
+is not caught. On 2026-12-28 at 22:52:56 PST the enclosure dropped off USB for
+48 seconds and came back as new devices (sdh-sdl instead of sdd-sdh). The
+kernel shut the four data ext4s down ("shut down requested", then error -5 on
+every read), but `/mnt/array` stayed mounted on the dead devices. The wake
+watcher logged it only as `cause=reattached`. `cold-array-ioerror-watch`
+didn't fire, for two reasons:
+- its patterns don't include "shut down requested", "Synchronize Cache failed"
+  or the EXT4 "error -5" warnings;
+- it maps kernel names through the disks' current serial links, which pointed
+  at the new names by then.
+
+The Immich VM's cold branch then hung over NFS and took Immich down with it
+(found ~2 hours later). The array was quarantined by hand at 00:43:40 PST with
+that reason. A fix would quarantine on a "USB disconnect" of the enclosure, or
+on EXT4 shutdown of an array filesystem; not applied yet (owner: leave the
+array alone for now).
+
 **`array-quarantine` does, in order:**
 1. writes `/etc/cold-array/QUARANTINED` (with the reason);
 2. detaches the clients over SSH, using a key that can run only `array-detach`. Each client removes the Immich cold branch from mergerfs, stops the file browser and the nightly units, unmounts, and writes its own `/etc/cold-array-quarantined`;
