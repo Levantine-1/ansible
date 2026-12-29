@@ -53,38 +53,66 @@ NFS areas (from 192.168.1.253, the 3800XT's lab bridge). Each area has one owner
 | `frigate-exports/` | frigate VM (rw), dockerhost1 (ro) | nightly copy of Frigate's exports |
 | `files/` | dockerhost1 (rw) | the file browser at https://files.levantine.io |
 
-## Keeping the drives asleep
+## Parked: the normal resting state (since 2026-12-29)
 
-The drives spin up at most once a day for the nightly window, plus whenever someone actually asks for cold data.
+**Why parked, not "spun down":** the ORICO 9558RU3's firmware has a fixed sleep timer.
+- **What it does:** about **11.5 minutes after the last command reaches the drives, once they've been put in standby**, the enclosure drops off USB. ~47 s later it re-enumerates under **new device names with all five drives spun up**. Measured three times (Dec 28 20:08 and 22:52, and a controlled test).
+- **Consequences:** the old design (`hdparm -y` after 15 min idle) turned into a spin-up every ~25 minutes, and left the array "mounted" on dead devices, which hung Immich's cold branch.
+- **Workarounds tested:**
+  - an INQUIRY keep-alive (answered by the USB bridge itself) doesn't reset the timer;
+  - an ATA IDENTIFY keep-alive does, but its first command spins every drive up and they stay spinning;
+  - the DIP switches only set the RAID mode, and the firmware timer can't be changed from Linux;
+  - with the enclosure **deauthorized** (`authorized=0`), it stays quiet.
 
-**How spin-down works (important):** the USB bridge doesn't implement ATA CHECK POWER MODE, so there's no way to ask a disk whether it's asleep. Worse, **any `smartctl` call wakes the disks, even with `-n standby`**. The bridge also ignores SCSI STOP UNIT; only ATA standby (`hdparm -y`) really stops them. So:
-- `array-wake-watch` (every 2 minutes) only reads `/proc/diskstats`. After 15 minutes without I/O it sends `hdparm -y` and records the disk as asleep. The next I/O counts as a wake-up.
-- **Wake causes:**
-  - `window`: the nightly job, expected.
-  - `requested`: NFS moved data; Immich or the file browser asked for cold data. Fine.
-  - `reattached`: the disk's I/O counter went back down, so it was re-enumerated (re-plug, re-authorize, reboot). Not alerted on.
-  - `maintenance`: within 30 minutes of a `cold_array/install.yml` run, which reads the disks on purpose. Not alerted on.
-  - `unexplained`: the **ArrayWokeUnexplained** alert fires. The journal line `WAKE <disk> ... cause=unexplained` (tag `cold-array`) lists the top I/O processes and open files.
-- **Metrics:** `array_disk_active`, `array_spinups_total{cause}`, `array_disk_idle_seconds`. **ArraySpinupsHigh** fires at more than 6 a day.
-- **Health (SMART) is read only while a disk is already spinning:**
-  - in the nightly window;
-  - whenever the wake watcher sees a disk do I/O in the last 5 minutes, at most every 6 hours per disk.
+**Parked** = drives in standby, enclosure off USB, clients detached, `/etc/cold-array/PARKED` (clients: `/etc/cold-array-parked`). It's routine and silent, unlike quarantine.
 
-  The shared check is `smart_check` in `/etc/cold-array/config`. It covers health, reallocated/pending/uncorrectable growth (which quarantines the array), temperature, hours, start/stops and load cycles. Metrics: `array_smart_*`; alerts: **ArrayDiskHot** (> 50 °C), **ArraySmartStale** (36 h).
-- **disk1 (Z840S4C8) refuses the SMART data read** through the bridge ("aborted command") while the other four answer. Its health is therefore **unknown** (`array_smart_readable 0`, **ArraySmartUnreadable**); kernel I/O errors still quarantine it. **Next step:** swap disk1 into another bay. If the problem follows the drive, its SMART is failing; if it stays with the bay, it's the enclosure.
-- **Kept away from the disks:**
-  - **smartctl_exporter:** excluded (`array-smart-exporter` wrapper). SMART is read by `smart_check` instead.
-  - **LVM:** `global_filter` rejects them, so `pvestatd` never probes them.
-  - **Proxmox storage:** they aren't one.
-  - **hd-idle:** off.
-- **What does wake the array:**
-  - opening the original of an old photo in Immich;
-  - downloading one;
-  - playing an old video that has no transcode;
-  - browsing the file browser.
+| State | Drives | When |
+|---|---|---|
+| parked | stopped, enclosure off USB | normally |
+| online | spinning; IDENTIFY keep-alive every 2 min | the nightly window (from 03:50 Pacific), or on request from Immich, until 30 min idle (15 after the window's sync) |
+| quarantined | stopped, enclosure off USB | a disk showed signs of failing: waits for a person |
 
-  Thumbnails, previews, transcoded video and the timeline all stay on flash.
-- Immich admin jobs that re-run over **all** assets read every original and keep the array up for hours: thumbnails, smart search, faces, transcoding, metadata. Run them on purpose only.
+**Pieces** (all on the 3800XT, tag `cold-array` in the journal):
+- **`array-wake <reason>`:**
+  1. enclosure on USB;
+  2. 5 drives present;
+  3. after an unclean drop, `e2fsck -p` (journal replay plus safe fixes; anything worse quarantines);
+  4. `cold-array-mount.service`;
+  5. `array-client attach` on each client (Immich gets its cold branch back live, the file browser starts).
+
+  Reasons: `window`, `user`, `app`, `maintenance`, `boot`. User/app wakes are capped at 12 a day. A wake takes ~80 s.
+- **`array-park <reason>`:** clients `park`, unexport, unmount, standby, `authorized=0`, `PARKED`. The udev guard keeps a parked (or quarantined) enclosure off USB across reboots and re-plugs.
+- **`array-wake-watch`** (every 2 min, while online):
+  - sends the IDENTIFY keep-alive;
+  - tracks activity (NFS bytes, disk I/O);
+  - parks when idle (never inside the window before its sync);
+  - reads SMART at most every 6 h;
+  - an **enclosure reset** while online (USB devnum changed or a drive gone) parks cleanly, marks the filesystems for a check at the next wake, and fires **ArrayEnclosureReset**. It is not a quarantine.
+- **`array-client`** on each client (forced-command key, user `arraydetach`): `quarantine <reason>` | `park` | `attach`.
+- **`array-ioerror-watch`** ignores the I/O errors a USB disconnect causes (2 min), and anything while parked or mid-transition. It maps renamed devices through `/run/cold-array/devmap`.
+- **Metrics:** `array_state_info{state}`, `array_parked`, `array_wakes_total{reason}`, `array_wakes_today`, `array_enclosure_resets_total`, `array_disk_active`.
+- **Alerts:** **ArrayEnclosureReset**, **ArrayWakesHigh** (>12 a day). While parked, the file browser's probe is excused.
+- **By hand:** `sudo array-wake maintenance`, then `sudo array-park "done"`. Playbook runs while parked deploy scripts only and leave the drives alone; to format or check labels, wake first.
+
+### Immich: the cold-storage prompt
+Thumbnails, previews, 720p playback copies and the database never leave flash, so browsing works while parked. Only an **original** on the array (Download, deep zoom, a video with no playback copy) fails.
+- **The proxies:** both Immich names (`edge_routes.j2` `cold_archive:` for `immich.levantine.io`, `immich-lan.conf.j2` on service) hand asset-file errors to the wake API (`array-wake-api`, `192.168.1.253:8790`, only vmwarebastion and service may call it). It answers 503 + `X-Cold-Archive: parked|waking` + `Retry-After: 60`, or passes a real error through when the array is online.
+- **Web:** `cold-archive.js` (injected into Immich's pages) asks: *"This is in cold storage... Power them on to get it? This can take a few seconds to 1-2 minutes."*
+  - Yes → `POST /__cold/wake` → progress → "Ready" → reload.
+  - No → not asked again this session.
+  - `/__cold/status|wake` need a valid Immich login (nginx `auth_request` to `/api/users/me`).
+- **Phone app:** a request with the `Immich_*`/`Dart` user agent wakes the array by itself; the app's retry a minute later works.
+- **Tested 2026-12-29:** both names returned 503 `parked`; the preview loaded; the app request woke the array (online in 79 s); then the original came back byte-identical.
+
+### Health (SMART), read only while the drives spin
+- **The bridge:** it doesn't implement ATA CHECK POWER MODE, and **any `smartctl` call wakes the disks**, even with `-n standby`. So SMART is read only while the array is online: in the nightly window, and by the wake watcher at most every 6 h per disk.
+- **The check:** `smart_check` in `/etc/cold-array/config` covers health, growth in reallocated/pending/uncorrectable counts (which quarantines the array), temperature, hours, start/stops and load cycles. Alerts: **ArrayDiskHot** (> 50 °C), **ArraySmartStale** (36 h).
+- **disk1 (Z840S4C8) refuses the SMART data read** through the bridge ("aborted command"), so its health is **unknown** (**ArraySmartUnreadable**). Kernel I/O errors still quarantine it. **Next step:** swap it into another bay. If the problem follows the drive, its SMART is failing; if it stays with the bay, it's the enclosure.
+- **Kept away from the drives:**
+  - smartctl_exporter (it includes only the internal disks, so renamed array disks are never picked up);
+  - LVM (`global_filter`);
+  - hd-idle (off).
+- **Immich admin jobs** that re-run over **all** assets read every original and need the array online for hours. Run them on purpose, with the array woken first.
 
 ## The nightly window (Pacific time)
 
@@ -92,7 +120,8 @@ The drives spin up at most once a day for the nightly window, plus whenever some
 |---|---|---|
 | 04:00 | immich VM | `immich-tier-mover`: when flash is over 80% full, move the oldest originals (only ones already in S3) to the array until it's under 70% |
 | 04:00 | frigate VM | `frigate-export-sync`: copy new exports (copy only; Frigate's retention is unchanged) |
-| 04:45 | 3800XT | `array-nightly`, in order: wait for both clients' done-markers (at most 1 h), mount parity, `snapraid sync`, `snapraid scrub -p 10 -o 30` every 3rd day, a SMART check, unmount parity, `hdparm -y` on all disks |
+| 03:50 | 3800XT | `cold-array-window.timer`: `array-wake window` (the array is parked the rest of the day) |
+| 04:45 | 3800XT | `array-nightly`, in order: wait for both clients' done-markers (at most 1 h), mount parity, `snapraid sync`, `snapraid scrub -p 10 -o 30` every 3rd day, a SMART check, unmount parity, `array-park` |
 
 **ArraySyncStale** fires if there's no successful sync for 36 hours.
 
@@ -140,27 +169,11 @@ Then on `service`, import both into Terraform. This needs only read access, whic
 
 USB resets alone only alert (**ArrayUsbResets**): that's the enclosure, not a disk.
 
-**Known gap (found 2026-12-29), still open:** a whole-enclosure USB *disconnect*
-is not caught. On 2026-12-28 at 22:52:56 PST the enclosure dropped off USB for
-48 seconds and came back as new devices (sdh-sdl instead of sdd-sdh). The
-kernel shut the four data ext4s down ("shut down requested", then error -5 on
-every read), but `/mnt/array` stayed mounted on the dead devices. The wake
-watcher logged it only as `cause=reattached`. `cold-array-ioerror-watch`
-didn't fire, for two reasons:
-- its patterns don't include "shut down requested", "Synchronize Cache failed"
-  or the EXT4 "error -5" warnings;
-- it maps kernel names through the disks' current serial links, which pointed
-  at the new names by then.
-
-The Immich VM's cold branch then hung over NFS and took Immich down with it
-(found ~2 hours later). The array was quarantined by hand at 00:43:40 PST with
-that reason. A fix would quarantine on a "USB disconnect" of the enclosure, or
-on EXT4 shutdown of an array filesystem; not applied yet (owner: leave the
-array alone for now).
+**Enclosure drops (found 2026-12-29, resolved):** the drops on 2026-12-28 (20:08, 22:52) were the enclosure's own firmware sleep, not a disk. They left dead mounts that hung Immich, and the I/O-error watcher didn't match them (renamed devices). Now an enclosure reset while online parks the array cleanly (**ArrayEnclosureReset**) instead of hanging or quarantining, and normally the enclosure is parked anyway. See "Parked" above.
 
 **`array-quarantine` does, in order:**
 1. writes `/etc/cold-array/QUARANTINED` (with the reason);
-2. detaches the clients over SSH, using a key that can run only `array-detach`. Each client removes the Immich cold branch from mergerfs, stops the file browser and the nightly units, unmounts, and writes its own `/etc/cold-array-quarantined`;
+2. detaches the clients over SSH, using a key that can run only `array-client`. Each client removes the Immich cold branch from mergerfs, stops the file browser and the nightly units, unmounts, and writes its own `/etc/cold-array-quarantined`;
 3. unexports and unmounts everything;
 4. spins every disk down;
 5. **takes the enclosure off USB** (`authorized=0`);

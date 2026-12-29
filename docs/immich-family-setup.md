@@ -47,3 +47,21 @@ Immich keeps the original of every video and also makes a 720p H.264 copy
 for watching. That copy is what plays in the app and the website (about
 15-20 MB per minute instead of 300+ MB for a 4K phone video), and it plays on
 any device. **Download** always gives the full original.
+
+## "This is in cold storage"
+
+Older photos and videos keep their full-quality original on archive disks
+that are powered down most of the time, so they last longer. Scrolling,
+searching, opening a photo and watching a video all work as usual, because
+those use copies kept on the fast disks.
+
+Only the original itself needs the archive disks: **Download**, zooming far
+in, or the odd old video. On the website, a box then asks *"This is in cold
+storage. Power them on to get it?"*:
+- **Yes:** wait a few seconds to 1-2 minutes (there's a progress bar), and
+  the page reloads with the original.
+- **No:** nothing happens, and it won't ask again this visit.
+
+In the phone app there's no box: the first try fails, the disks power on by
+themselves, and trying again a minute later works.
+
