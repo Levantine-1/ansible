@@ -1,0 +1,27 @@
+# Managed by ansible (roles/applications/cold_array). Do not edit.
+# SnapRAID for the cold array: 4 data disks + 1 parity, synced nightly by
+# array-nightly (parity is mounted only during that window).
+{% for d in cold_array_disks if d.role == 'parity' %}
+parity /mnt/{{ d.name }}/snapraid.parity
+{% endfor %}
+
+# Content (the file list + checksums): on the NVMe and on two data disks.
+content /var/lib/snapraid/snapraid.content
+{% for d in (cold_array_disks | selectattr('role', 'eq', 'data') | list)[:2] %}
+content /mnt/{{ d.name }}/.snapraid.content
+{% endfor %}
+
+{% for d in cold_array_disks if d.role == 'data' %}
+data {{ d.name }} /mnt/{{ d.name }}/
+{% endfor %}
+
+exclude /lost+found/
+exclude *.unrecoverable
+exclude .mover-done
+exclude .sync-done
+exclude *.part
+exclude /tmp/
+exclude .Trash-*/
+
+# Save progress every 500 GB during a long (first) sync.
+autosave 500

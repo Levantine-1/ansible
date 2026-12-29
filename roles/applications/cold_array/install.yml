@@ -1,0 +1,470 @@
+---
+# The cold array: 5x 8 TB Seagate ST8000AS0002 (SMR) in a USB enclosure on
+# the 3800XT, as SnapRAID (4 data + 1 parity, ~29 TiB usable) joined by
+# mergerfs at /mnt/array and served over NFS to three clients:
+#   immich VM     immich/          Immich's cold originals (tier mover)
+#   frigate VM    frigate-exports/ nightly copy of Frigate's exports
+#   dockerhost1   files/ (+ frigate-exports/ read-only) for the file browser
+#
+# The drives sleep. They wake once a day for the nightly window (clients'
+# jobs at 04:00, SnapRAID sync at 04:45) and when an app asks for cold data.
+# Every wake is counted by cause; unexplained ones alert. See
+# docs/cold-array.md for the full picture and the failure policy.
+#
+# Failure policy (owner's decision, 2026-12-28): the five drives are one
+# batch, so any sign of a failing disk quarantines the WHOLE array --
+# clients detached, everything unmounted, disks stopped, enclosure off the
+# bus -- and it stays that way until a person clears
+# /etc/cold-array/QUARANTINED and re-runs this playbook.
+#
+# Usage:
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/cold_array/install.yml
+# First run only (formats the five disks, erasing them):
+#     ... -e cold_array_format=yes
+
+- name: Cold array host (3800XT)
+  hosts: "{{ cold_array_host | default('10.69.69.40') }}"
+  become: yes
+  vars_files:
+    - vars/cold_array.yml
+  vars:
+    cold_array_format: no
+    data_disks: "{{ cold_array_disks | selectattr('role', 'eq', 'data') | list }}"
+
+  tasks:
+    # --- never undo a quarantine behind a person's back --------------------
+    - name: Check for a quarantine
+      stat:
+        path: "{{ cold_array_flag }}"
+      register: quarantine_flag
+
+    - name: Refuse to run while the array is quarantined
+      fail:
+        msg: >-
+          The cold array is QUARANTINED ({{ cold_array_flag }}). Investigate the
+          drives first (see docs/cold-array.md). To bring it back on purpose:
+          delete that file, then re-run this playbook.
+      when: quarantine_flag.stat.exists
+
+    # A previous quarantine took the enclosure off the bus; the flag is gone
+    # now (above), so a person has decided to bring it back.
+    - name: Re-authorize the enclosure if a quarantine deauthorized it
+      shell: |
+        for d in /sys/bus/usb/devices/*; do
+          [ -e "$d/idVendor" ] || continue
+          if [ "$(cat $d/idVendor):$(cat $d/idProduct)" = "{{ cold_array_usb_id }}" ] && [ "$(cat $d/authorized)" = 0 ]; then
+            echo 1 > "$d/authorized"; echo reauthorized
+          fi
+        done
+      register: reauth
+      changed_when: "'reauthorized' in reauth.stdout"
+
+    - name: Wait for all five disks
+      wait_for:
+        path: "/dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}"
+        timeout: 120
+      loop: "{{ cold_array_disks }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.serial }}"
+
+    # --- packages ------------------------------------------------------------
+    - name: Install SnapRAID, mergerfs, hd-idle, the NFS server and sg3-utils
+      apt:
+        name: [snapraid, mergerfs, hd-idle, nfs-kernel-server, sg3-utils, smartmontools, parted]
+        state: present
+      # Proxmox's half-configured packages can make apt exit non-zero; the
+      # verify step below is what counts.
+      failed_when: false
+
+    - name: Verify the packages are installed
+      command: dpkg-query -W -f '${Status}\n' snapraid mergerfs hd-idle nfs-kernel-server sg3-utils parted
+      register: pkg_status
+      changed_when: false
+      failed_when: pkg_status.stdout_lines | reject('equalto', 'install ok installed') | list | length > 0
+
+    # --- keep LVM's scans away from the array ---------------------------------
+    # pvestatd runs LVM commands constantly; without this they'd read these
+    # disks' labels and wake them.
+    - name: Hide the array's disks from LVM
+      replace:
+        path: /etc/lvm/lvm.conf
+        regexp: '^(\s*global_filter\s*=\s*\[)(?!"r\|/dev/disk/by-id/ata-{{ cold_array_model }})'
+        replace: '\1"r|/dev/disk/by-id/ata-{{ cold_array_model }}.*|",'
+
+    # --- format (first run only, and only the five listed serials) -----------
+    - name: Read each disk's current filesystem label
+      command: "blkid -o value -s LABEL /dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}-part1"
+      register: labels
+      changed_when: false
+      failed_when: false
+      loop: "{{ cold_array_disks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Work out which disks need formatting
+      set_fact:
+        to_format: "{{ to_format | default([]) + [item.item] }}"
+      when: item.stdout != 'cold-' ~ item.item.name
+      loop: "{{ labels.results }}"
+      loop_control:
+        label: "{{ item.item.name }}: {{ item.stdout | default('') or 'no label' }}"
+
+    - name: Refuse to format without explicit permission
+      fail:
+        msg: >-
+          These disks are not formatted for the array yet:
+          {{ to_format | map(attribute='name') | join(', ') }}
+          ({{ to_format | map(attribute='serial') | join(', ') }}). Formatting ERASES them.
+          Re-run with -e cold_array_format=yes once you're sure.
+      when: to_format | default([]) | length > 0 and not (cold_array_format | bool)
+
+    - name: Make sure none of them is mounted or in use
+      shell: "lsblk -no MOUNTPOINT $(readlink -f /dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}) | grep -v '^$' || true"
+      register: in_use
+      changed_when: false
+      failed_when: in_use.stdout | trim != ''
+      loop: "{{ to_format | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Partition (one GPT partition each)
+      shell: |
+        set -e
+        dev=/dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}
+        wipefs -a "$dev"
+        parted -s "$dev" mklabel gpt mkpart "{{ 'cold-' ~ item.name }}" ext4 1MiB 100%
+        udevadm settle
+        wipefs -a "$dev-part1" || true
+      loop: "{{ to_format | default([]) }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.serial }}"
+
+    # lazy init off: finish all inode-table writes now, instead of the disks
+    # writing for hours afterwards (and never sleeping). -m 0: no reserved
+    # blocks. Parity holds one huge file, so very few inodes.
+    - name: Make the filesystems (in parallel, takes a while on SMR disks)
+      command: >-
+        mkfs.ext4 -q -F -L cold-{{ item.name }} -m 0
+        {{ '-T largefile4' if item.role == 'parity' else '-i 262144' }}
+        -E lazy_itable_init=0,lazy_journal_init=0
+        /dev/disk/by-id/ata-{{ cold_array_model }}_{{ item.serial }}-part1
+      loop: "{{ to_format | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      async: 14400
+      poll: 0
+      register: mkfs_jobs
+
+    - name: Wait for the filesystems
+      async_status:
+        jid: "{{ item.ansible_job_id }}"
+      loop: "{{ mkfs_jobs.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name | default('') }}"
+      register: mkfs_done
+      until: mkfs_done.finished
+      retries: 480
+      delay: 30
+      when: item.ansible_job_id is defined
+
+    # --- mount points: immutable while empty, so nothing can ever write to the
+    #     NVMe by mistake when the array isn't mounted ------------------------
+    - name: Create the mount points
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ (cold_array_disks | map(attribute='name') | map('regex_replace', '^', '/mnt/') | list) + [cold_array_pool] }}"
+
+    - name: Make the empty mount points immutable
+      shell: |
+        for m in {{ ((cold_array_disks | map(attribute='name') | map('regex_replace', '^', '/mnt/') | list) + [cold_array_pool]) | join(' ') }}; do
+          mountpoint -q "$m" && continue
+          lsattr -d "$m" | cut -c5 | grep -q i || { chattr +i "$m"; echo "$m"; }
+        done
+      register: immut
+      changed_when: immut.stdout | trim != ''
+
+    # --- scripts, config, units ---------------------------------------------------
+    - name: Config directory and state
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [/etc/cold-array, /var/lib/cold-array, /var/lib/snapraid]
+
+    - name: Array config
+      template:
+        src: templates/config.j2
+        dest: /etc/cold-array/config
+        mode: "0644"
+
+    - name: SnapRAID config
+      template:
+        src: templates/snapraid.conf.j2
+        dest: /etc/snapraid.conf
+        mode: "0644"
+
+    - name: Install the array scripts
+      copy:
+        src: "files/{{ item }}.sh"
+        dest: "/usr/local/sbin/{{ item }}"
+        mode: "0755"
+      loop: [array-mount, array-quarantine, array-wake-watch, array-nightly, array-ioerror-watch, array-usb-guard]
+
+    - name: udev guard (keeps a quarantined enclosure off the bus across reboots and re-plugs)
+      template:
+        src: templates/60-cold-array-guard.rules.j2
+        dest: /etc/udev/rules.d/60-cold-array-guard.rules
+        mode: "0644"
+      register: udev_rule
+
+    - name: Reload udev rules
+      command: udevadm control --reload
+      when: udev_rule.changed
+
+    # hd-idle: spin each array disk down after 15 min idle (SCSI stop unit,
+    # which the USB bridge passes on). -i 0 first: leave every other disk alone.
+    - name: hd-idle settings
+      copy:
+        dest: /etc/default/hd-idle
+        mode: "0644"
+        content: |
+          # Managed by ansible (roles/applications/cold_array). Do not edit.
+          START_HD_IDLE=true
+          HD_IDLE_OPTS="-i 0 {% for d in cold_array_disks %}-a /dev/disk/by-id/ata-{{ cold_array_model }}_{{ d.serial }} -i {{ cold_array_idle_seconds }} -c scsi {% endfor %}-l /var/log/hd-idle.log"
+      register: hdidle_conf
+
+    - name: Generate the detach key (lets quarantine reach clients for one command only)
+      command: ssh-keygen -q -t ed25519 -N "" -C "cold-array-detach@3800xt" -f /root/.ssh/array_detach
+      args:
+        creates: /root/.ssh/array_detach
+
+    - name: Read the detach public key
+      slurp:
+        src: /root/.ssh/array_detach.pub
+      register: detach_pub
+
+    - name: systemd units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: cold-array-mount.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Mount and export the cold array (skipped while quarantined)
+            ConditionPathExists=!{{ cold_array_flag }}
+            After=local-fs.target nfs-server.service systemd-udev-settle.service
+            Wants=nfs-server.service
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/sbin/array-mount start
+            ExecStop=/usr/local/sbin/array-mount stop
+            TimeoutStartSec=300
+            [Install]
+            WantedBy=multi-user.target
+        - name: cold-array-nightly.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Cold array nightly window (SnapRAID sync, scrub, SMART)
+            ConditionPathExists=!{{ cold_array_flag }}
+            After=cold-array-mount.service
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/array-nightly
+            TimeoutStartSec=infinity
+            Nice=10
+            IOSchedulingClass=idle
+        - name: cold-array-nightly.timer
+          content: |
+            [Unit]
+            Description=Cold array nightly window
+            [Timer]
+            OnCalendar={{ cold_array_sync_time }}
+            [Install]
+            WantedBy=timers.target
+        - name: cold-array-wake-watch.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Record the cold array's disk power states and wake causes
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/array-wake-watch
+        - name: cold-array-wake-watch.timer
+          content: |
+            [Unit]
+            Description=Cold array wake watcher
+            [Timer]
+            OnBootSec=2min
+            OnUnitActiveSec=2min
+            [Install]
+            WantedBy=timers.target
+        - name: cold-array-ioerror-watch.service
+          content: |
+            # Managed by ansible (roles/applications/cold_array). Do not edit.
+            [Unit]
+            Description=Quarantine the cold array on the first disk I/O error
+            [Service]
+            ExecStart=/usr/local/sbin/array-ioerror-watch
+            Restart=always
+            RestartSec=5
+            [Install]
+            WantedBy=multi-user.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: units
+
+    - name: Reload systemd
+      systemd:
+        daemon_reload: yes
+      when: units.changed
+
+    - name: Not quarantined (metric)
+      copy:
+        dest: /var/lib/node_exporter/textfile/cold_array_state.prom
+        mode: "0644"
+        content: |
+          # HELP array_quarantined 1 while the cold array is quarantined (see /etc/cold-array/QUARANTINED)
+          # TYPE array_quarantined gauge
+          array_quarantined 0
+
+    - name: Mount and export the array
+      systemd:
+        name: cold-array-mount.service
+        enabled: yes
+        state: started
+
+    - name: Fail unless the pool is really mounted
+      command: findmnt -no FSTYPE --mountpoint {{ cold_array_pool }}
+      register: pool_fs
+      changed_when: false
+      failed_when: pool_fs.stdout | trim != 'fuse.mergerfs'
+
+    - name: Enable the watchers, the nightly window and hd-idle
+      systemd:
+        name: "{{ item }}"
+        enabled: yes
+        state: "{{ 'restarted' if (item == 'hd-idle' and hdidle_conf.changed) or (item == 'cold-array-ioerror-watch.service' and units.changed) else 'started' }}"
+      loop: [cold-array-wake-watch.timer, cold-array-nightly.timer, cold-array-ioerror-watch.service, hd-idle]
+
+
+- name: Cold array clients (mounts and the detach hook)
+  # Keep in sync with cold_array_clients in vars/cold_array.yml.
+  hosts: immich.internal.levantine.io:frigate.internal.levantine.io:dockerhost1.internal.levantine.io
+  become: yes
+  vars_files:
+    - vars/cold_array.yml
+  vars:
+    c: "{{ cold_array_clients[inventory_hostname] }}"
+    detach_pubkey: "{{ hostvars[cold_array_host].detach_pub.content | b64decode | trim }}"
+
+  tasks:
+    - name: NFS client and attr tools
+      apt:
+        name: [nfs-common, attr]
+        state: present
+
+    - name: The arraydetach user (one command, from the array host only)
+      user:
+        name: arraydetach
+        system: yes
+        shell: /bin/sh
+        create_home: yes
+
+    - name: Detach script
+      template:
+        src: templates/array-detach.j2
+        dest: /usr/local/sbin/array-detach
+        mode: "0755"
+
+    - name: Allow arraydetach to run exactly that script as root
+      copy:
+        dest: /etc/sudoers.d/arraydetach
+        mode: "0440"
+        content: "arraydetach ALL=(root) NOPASSWD: /usr/local/sbin/array-detach\n"
+        validate: visudo -cf %s
+
+    - name: Forced-command key
+      authorized_key:
+        user: arraydetach
+        exclusive: yes
+        key: >-
+          command="sudo /usr/local/sbin/array-detach",restrict,from="{{ cold_array_nfs_server }}"
+          {{ detach_pubkey }}
+
+    # The host play above refused to run while quarantined, so reaching this
+    # point means a person cleared it: clear this client's flag too.
+    - name: Clear this client's quarantine flag
+      file:
+        path: "{{ cold_array_client_flag }}"
+        state: absent
+
+    - name: Mount points
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ c.mounts }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Make the empty mount points immutable (nothing lands on the local disk when unmounted)
+      shell: |
+        mountpoint -q {{ item.path }} && exit 0
+        lsattr -d {{ item.path }} | cut -c5 | grep -q i || { chattr +i {{ item.path }}; echo set; }
+      register: immut
+      changed_when: "'set' in immut.stdout"
+      loop: "{{ c.mounts }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Mount unit names
+      command: "systemd-escape -p --suffix=mount {{ item.path }}"
+      register: unit_names
+      changed_when: false
+      loop: "{{ c.mounts }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    # soft + timeo/retrans: an app gets an I/O error after ~45s instead of
+    # hanging forever if the array host disappears without detaching first.
+    # A disk spinning up takes ~15s, well inside that.
+    - name: Mount units (skipped while this client is quarantined)
+      copy:
+        dest: "/etc/systemd/system/{{ item.stdout }}"
+        mode: "0644"
+        content: |
+          # Managed by ansible (roles/applications/cold_array). Do not edit.
+          [Unit]
+          Description=Cold array: {{ item.item.area }}
+          ConditionPathExists=!{{ cold_array_client_flag }}
+          After=network-online.target
+          Wants=network-online.target
+          [Mount]
+          What={{ cold_array_nfs_server }}:{{ cold_array_pool }}/{{ item.item.area }}
+          Where={{ item.item.path }}
+          Type=nfs4
+          Options={{ 'ro' if item.item.ro else 'rw' }},soft,timeo=150,retrans=3,noatime,_netdev,vers=4.2
+          [Install]
+          WantedBy=remote-fs.target
+      loop: "{{ unit_names.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+      register: mount_units
+
+    - name: Mount
+      systemd:
+        name: "{{ item.stdout }}"
+        enabled: yes
+        state: started
+        daemon_reload: "{{ mount_units.changed }}"
+      loop: "{{ unit_names.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"

@@ -1,0 +1,5 @@
+# Managed by ansible (roles/applications/cold_array). Do not edit.
+# When one of the cold array's disks appears (boot, USB reset, re-plug) while
+# the array is quarantined, stop the disks and take the enclosure off the bus
+# again. Runs via systemd-run because udev kills long RUN programs.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_SERIAL}=="{{ cold_array_model }}_*", TEST=="{{ cold_array_flag }}", RUN+="/usr/bin/systemd-run --no-block /usr/local/sbin/array-usb-guard"

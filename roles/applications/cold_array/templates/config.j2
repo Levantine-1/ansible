@@ -1,0 +1,35 @@
+# Managed by ansible (roles/applications/cold_array). Do not edit.
+# Sourced by every /usr/local/sbin/array-* script on the 3800XT.
+
+MODEL="{{ cold_array_model }}"
+POOL="{{ cold_array_pool }}"
+FLAG="{{ cold_array_flag }}"
+USB_ID="{{ cold_array_usb_id }}"
+TEXTDIR=/var/lib/node_exporter/textfile
+STATE=/var/lib/cold-array
+DETACH_KEY=/root/.ssh/array_detach
+
+# name:serial:role
+DISKS="{% for d in cold_array_disks %}{{ d.name }}:{{ d.serial }}:{{ d.role }} {% endfor %}"
+
+# area:client:rw|ro:fsid  (one per export; a fixed fsid per area, since a
+# FUSE filesystem has no stable device number of its own for NFS)
+EXPORTS="{% for area, a in cold_array_areas.items() %}{% set fsid = 100 + loop.index %}{% for c in a.clients %}{{ area }}:{{ c }}:rw:{{ fsid }} {% endfor %}{% for c in a.ro_clients %}{{ area }}:{{ c }}:ro:{{ fsid }} {% endfor %}{% endfor %}"
+
+# address of every client to detach on quarantine
+CLIENTS="{% for name, c in cold_array_clients.items() %}{{ c.address }} {% endfor %}"
+
+dev_of() {          # serial -> whole-disk device path (by-id), may not exist
+    echo "/dev/disk/by-id/ata-${MODEL}_$1"
+}
+part_of() {         # serial -> its single partition
+    echo "/dev/disk/by-id/ata-${MODEL}_$1-part1"
+}
+mnt_of() {          # name -> mount point
+    echo "/mnt/$1"
+}
+log() { logger -t cold-array -- "$*"; echo "$*"; }
+write_metric_file() {   # name, content: atomic write of one textfile-collector file
+    tmp="$TEXTDIR/.$1.$$"
+    printf '%s\n' "$2" > "$tmp" && mv -f "$tmp" "$TEXTDIR/$1"
+}

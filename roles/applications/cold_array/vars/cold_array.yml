@@ -1,0 +1,68 @@
+# Shared settings for the cold array (roles/applications/cold_array) and the
+# roles that use it (immich, frigate, filebrowser). One place, so a client and
+# the host can never disagree about a path or an address.
+#
+# The array: a 5-bay Orico USB enclosure (JMicron JMS567 bridge, UAS) on the
+# 3800XT with five Seagate ST8000AS0002 (8 TB, SMR, "Archive v2") drives from
+# one purchase batch. SnapRAID (4 data + 1 parity) joined by mergerfs. See
+# docs/cold-array.md.
+
+cold_array_host: 10.69.69.40               # inventory name (ProxmoxHosts)
+cold_array_nfs_server: 192.168.1.253       # the 3800XT's lab-bridge (vmbr1) address
+cold_array_usb_id: "152d:0567"             # JMicron JMS567, vendor:product
+
+# Serial -> role. The format step refuses any disk not listed here.
+cold_array_disks:
+  - {serial: Z840S4C8, name: disk1, role: data}
+  - {serial: Z840RZPP, name: disk2, role: data}
+  - {serial: Z840SFPY, name: disk3, role: data}
+  - {serial: Z840QPY2, name: disk4, role: data}
+  - {serial: Z840RNH7, name: parity1, role: parity}
+cold_array_model: ST8000AS0002-1NA17Z
+
+cold_array_pool: /mnt/array                 # mergerfs over the data disks
+cold_array_flag: /etc/cold-array/QUARANTINED
+cold_array_client_flag: /etc/cold-array-quarantined
+
+# Areas under the pool, each its own NFS export. `clients` gets rw unless
+# listed in `ro_clients`.
+cold_array_areas:
+  immich:
+    clients: [192.168.1.33]                 # immich VM: Immich's cold originals
+    ro_clients: []
+  frigate-exports:
+    clients: [192.168.1.86]                 # frigate VM: nightly copy of Frigate exports
+    ro_clients: [192.168.1.31]              # dockerhost1: shown read-only in the file browser
+  files:
+    clients: [192.168.1.31]                 # dockerhost1: the file browser's area
+    ro_clients: []
+
+# Each client: where its mounts go and what array-detach must stop first.
+# `stop` units/containers are stopped before unmounting.
+cold_array_clients:
+  immich.internal.levantine.io:
+    address: 192.168.1.33
+    mounts:
+      - {area: immich, path: /mnt/photos-cold, ro: false}
+    mergerfs_remove: {pool: /mnt/photos, branch: /mnt/photos-cold}
+    stop_units: [immich-tier-mover.service]
+    stop_containers: []
+  frigate.internal.levantine.io:
+    address: 192.168.1.86
+    mounts:
+      - {area: frigate-exports, path: /mnt/array-frigate, ro: false}
+    stop_units: [frigate-export-sync.service]
+    stop_containers: []
+  dockerhost1.internal.levantine.io:
+    address: 192.168.1.31
+    mounts:
+      - {area: files, path: /mnt/array-files, ro: false}
+      - {area: frigate-exports, path: /mnt/array-frigate-ro, ro: true}
+    stop_units: []
+    stop_containers: [filebrowser]
+
+# The nightly window: clients run their jobs at 04:00 and write a done-marker;
+# the host's sync starts 04:45 and waits for the markers for up to an hour.
+cold_array_client_job_time: "*-*-* 04:00:00"
+cold_array_sync_time: "*-*-* 04:45:00"
+cold_array_idle_seconds: 900                # hd-idle spin-down after 15 min idle

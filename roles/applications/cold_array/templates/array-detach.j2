@@ -1,0 +1,30 @@
+#!/bin/bash
+# Managed by ansible (roles/applications/cold_array). Do not edit.
+#
+# Run on this client by the 3800XT when the cold array is quarantined (via
+# the arraydetach user's forced-command key -- the only thing that key can
+# do). Stops what uses the array here, drops the mounts, and leaves a flag
+# so a reboot or a playbook run doesn't mount it again until a person clears
+# the quarantine and re-runs roles/applications/cold_array/install.yml.
+set -u
+reason="${SSH_ORIGINAL_COMMAND:-manual}"
+logger -t cold-array "detach requested by the array host: $reason"
+printf '%s\n%s\n' "$reason" "$(date -Is)" > {{ cold_array_client_flag }}
+{% if c.mergerfs_remove is defined %}
+# Take the cold branch out of the running mergerfs pool first, so lookups
+# never reach the vanishing mount.
+setfattr -n user.mergerfs.branches -v "-{{ c.mergerfs_remove.branch }}" {{ c.mergerfs_remove.pool }}/.mergerfs 2>/dev/null \
+  && logger -t cold-array "removed {{ c.mergerfs_remove.branch }} from {{ c.mergerfs_remove.pool }}"
+{% endif %}
+{% for u in c.stop_units %}
+systemctl stop {{ u }} 2>/dev/null
+{% endfor %}
+{% for ct in c.stop_containers %}
+docker stop {{ ct }} >/dev/null 2>&1 && logger -t cold-array "stopped container {{ ct }}"
+{% endfor %}
+{% for m in c.mounts %}
+systemctl stop "$(systemd-escape -p --suffix=mount {{ m.path }})" 2>/dev/null
+mountpoint -q {{ m.path }} && { umount -f -l {{ m.path }} || true; }
+{% endfor %}
+logger -t cold-array "detached"
+echo ok
