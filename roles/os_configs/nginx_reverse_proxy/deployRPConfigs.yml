@@ -59,6 +59,16 @@
         group: root
         mode: '0644'
       when: rp_flow is defined
+    - name: Deploy the "you're at home" switch script (downstream only)
+      # Served at /__lan/switch.js for edge_routes with `lan_switch:`.
+      copy:
+        src: "downstream/files/lan-switch.js"
+        dest: "/etc/nginx/lan-switch.js"
+        owner: root
+        group: root
+        mode: '0644'
+      when: rp_flow is defined and rp_flow == "downstream"
+
     - name: Configure Theia One Off Reverse Proxy DownStream
       copy:
         src: "downstream/files/theia_reverse_proxy_downstream.conf"

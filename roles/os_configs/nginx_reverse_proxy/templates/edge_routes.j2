@@ -7,16 +7,7 @@
 # are affected. Rendered on both layers: the bastion forwards to
 # vmwarebastion as usual; vmwarebastion's $docker_upstream map
 # (docker_upstreams.j2) sends the host to its own upstream.
-{% for host, r in (edge_routes | default({})) | dictsort %}
-server {
-  listen 443 ssl;
-  server_name {{ host }};
-  ssl_certificate /etc/nginx/certs/levantine.io/fullchain.pem;
-  ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
-
-  client_max_body_size {{ r.max_body_size | default('1m') }};
-
-  location / {
+{% macro proxy_common() %}
     proxy_pass {{ reverse_proxy_configs[rp_flow].proxy_pass_location }};
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -35,6 +26,41 @@ server {
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
     send_timeout 600s;
+{% endmacro %}
+{% for host, r in (edge_routes | default({})) | dictsort %}
+server {
+  listen 443 ssl;
+  server_name {{ host }};
+  ssl_certificate /etc/nginx/certs/levantine.io/fullchain.pem;
+  ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+  client_max_body_size {{ r.max_body_size | default('1m') }};
+{% if r.lan_switch is defined and rp_flow == 'downstream' %}
+
+  # "You're at home" switch to {{ r.lan_switch }} (downstream/files/
+  # lan-switch.js), injected into the app's HTML pages only. The API and
+  # static bundles take the plain location below, untouched and still
+  # compressed by the app; HTML is fetched uncompressed so sub_filter can
+  # see </head>.
+  location = /__lan/switch.js {
+    alias /etc/nginx/lan-switch.js;
+    default_type application/javascript;
+    add_header Cache-Control "no-cache";
   }
+
+  location ~ ^/(api|_app)/ {
+{{ proxy_common() }}  }
+
+  location / {
+{{ proxy_common() }}
+    proxy_set_header Accept-Encoding "";
+    sub_filter_once on;
+    sub_filter '</head>' '<script src="/__lan/switch.js" data-lan="{{ r.lan_switch }}" defer></script></head>';
+  }
+{% else %}
+
+  location / {
+{{ proxy_common() }}  }
+{% endif %}
 }
 {% endfor %}

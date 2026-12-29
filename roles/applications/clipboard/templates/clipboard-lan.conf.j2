@@ -1,7 +1,7 @@
 # Managed by ansible (roles/applications/clipboard/install.yml). Do not edit.
 #
 # The clipboard's LAN entrance, on `service`. A relay only, the same pattern as
-# livecam-lan / pics-lan / ha-lan: the home LAN (10.69.69.0/24) can't route to
+# livecam-lan / immich-lan / ha-lan: the home LAN (10.69.69.0/24) can't route to
 # the lab network, and service is the one VM on both. The app and its data
 # live on {{ clipboard_docker_host }}; nothing is stored here.
 #
@@ -10,7 +10,7 @@
 #     the lab side). The listen lines stay unbound like every other vhost
 #     here: an address-specific `listen 10.69.69.50:443` would make nginx
 #     match only that block for connections to that address, silently
-#     stealing pics-lan, ha-lan and livecam-lan;
+#     stealing immich-lan, ha-lan and livecam-lan;
 #   * the AWS bastion refuses this name outright (lan_only_hosts in
 #     group_vars/Nginx), and the container has no VIRTUAL_HOST, so no other
 #     path leads here either.

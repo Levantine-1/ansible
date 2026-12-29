@@ -13,11 +13,15 @@ reverse_proxy_configs:
 # timeouts and websocket upgrade -- client_max_body_size can't come from a
 # variable, so a per-host block is the only clean way to raise it.
 edge_routes:
-    pics.levantine.io:
+    immich.levantine.io:
         upstream: immich
         server: immich.internal.levantine.io:2283
         # Phone video backups can be several GB each.
         max_body_size: 50000M
+        # At home, the web UI offers to move to the LAN name, where photos
+        # and uploads never leave the house (lan-switch.js, injected by the
+        # downstream proxy; immich-lan answers /__lan/ping).
+        lan_switch: immich-lan.levantine.io
     # No upstream/server: a container on a docker host, already routed by the
     # VIRTUAL_HOST map -- this entry only adds the dedicated server block
     # (websockets and long timeouts for Home Assistant's live UI).
@@ -34,6 +38,6 @@ edge_routes:
 lan_only_hosts:
     - clipboard.levantine.io
     - files.levantine.io
-    - pics-lan.levantine.io
+    - immich-lan.levantine.io
     - ha-lan.levantine.io
     - livecam-lan.levantine.io

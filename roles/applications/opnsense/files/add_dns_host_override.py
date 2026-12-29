@@ -123,13 +123,16 @@ def find_existing(session, hostname, domain):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Add an Unbound host override to OPNsense.")
+    p = argparse.ArgumentParser(description="Add (or with --delete, remove) an Unbound host override on OPNsense.")
     p.add_argument("hostname")
-    p.add_argument("address")
+    p.add_argument("address", nargs="?", help="required unless --delete")
+    p.add_argument("--delete", action="store_true", help="remove the override instead")
     p.add_argument("--domain", default=DEFAULT_DOMAIN)
     p.add_argument("--description", default="")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
+    if not args.delete and not args.address:
+        p.error("address is required unless --delete")
 
     vault_addr = os.environ.get("VAULT_ADDR", "https://vault.levantine.io:8443")
     try:
@@ -146,6 +149,22 @@ def main():
 
     existing = find_existing(session, args.hostname, args.domain)
     fqdn = f"{args.hostname}.{args.domain}"
+
+    if args.delete:
+        if not existing:
+            print(f"{fqdn} not present, nothing to do")
+            return 0
+        if args.dry_run:
+            print(f"[dry-run] would delete {fqdn} -> {existing.get('server')}")
+            return 0
+        csrf = get_csrf_token(session)
+        print(f"deleting {fqdn} -> {existing.get('server')}")
+        result = api(session, "POST", f"/api/unbound/settings/delHostOverride/{existing['uuid']}", {}, csrf)
+        if result.get("result") != "deleted":
+            raise RuntimeError(f"unexpected API result: {result}")
+        print("reconfiguring unbound...")
+        print("reconfigure:", api(session, "POST", "/api/unbound/service/reconfigure", {}, csrf))
+        return 0
 
     if existing and existing.get("server") == args.address:
         print(f"{fqdn} -> {args.address} already present, nothing to do")

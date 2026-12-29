@@ -11,8 +11,9 @@
 # array, later S3) are separate. The database lives on the system disk --
 # Immich doesn't support it on a FUSE filesystem.
 #
-# Reached as pics.levantine.io (bastion -> vmwarebastion) and
-# pics-lan.levantine.io (service, free at home).
+# Reached as immich.levantine.io (bastion -> vmwarebastion) and
+# immich-lan.levantine.io (service, free at home; the public web UI offers
+# to switch there when it detects the home network).
 #
 # Usage:
 #   ansible-playbook -i inventories/production/production.ini \
@@ -252,6 +253,75 @@
       until: ping.status == 200
       retries: 40
       delay: 15
+
+    # --- server settings (admin API, so the web UI can still change them) --
+    # Video: every video above 720p or not H.264 gets a 720p H.264 playback
+    # copy ("optimal"; the default "required" let H.264 4K phone videos stream
+    # full-size), encoded with "medium" (~40% smaller than "ultrafast" at the
+    # same CRF). H.264 because Immich serves one copy to every device and old
+    # phones, tablets and Firefox can't reliably play HEVC/AV1. Download
+    # still gives the original. One conversion at a time on the 4-core VM.
+    # externalDomain: share links use the public name.
+    - name: Read the Immich admin login from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/admin"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: immich_admin
+      no_log: true
+
+    - name: Log in to Immich as admin
+      uri:
+        url: http://127.0.0.1:2283/api/auth/login
+        method: POST
+        body_format: json
+        body:
+          email: "{{ immich_admin.json.data.data.email | default('admin@levantine.io') }}"
+          password: "{{ immich_admin.json.data.data.password }}"
+        status_code: [200, 201]
+      register: immich_login
+      no_log: true
+
+    - name: Read Immich's system config
+      uri:
+        url: http://127.0.0.1:2283/api/system-config
+        headers:
+          Authorization: "Bearer {{ immich_login.json.accessToken }}"
+      register: immich_config
+
+    - name: Apply the video, job and domain settings
+      uri:
+        url: http://127.0.0.1:2283/api/system-config
+        method: PUT
+        body_format: json
+        body: "{{ immich_config.json | combine(immich_settings, recursive=True) }}"
+        headers:
+          Authorization: "Bearer {{ immich_login.json.accessToken }}"
+      when: (immich_config.json | combine(immich_settings, recursive=True)) != immich_config.json
+      changed_when: true
+      vars:
+        immich_settings:
+          ffmpeg:
+            transcode: optimal
+            preset: medium
+            crf: 24
+            targetResolution: "720"
+            targetVideoCodec: h264
+            acceptedVideoCodecs: [h264]
+          job:
+            videoConversion:
+              concurrency: 1
+          server:
+            externalDomain: https://immich.levantine.io
+
+    - name: Log out of Immich
+      uri:
+        url: http://127.0.0.1:2283/api/auth/logout
+        method: POST
+        headers:
+          Authorization: "Bearer {{ immich_login.json.accessToken }}"
+        status_code: [200, 201, 204]
+      changed_when: false
 
     # --- the cold array: live branch, tier mover --------------------------
     - name: Tools for the cold branch and the S3 archive

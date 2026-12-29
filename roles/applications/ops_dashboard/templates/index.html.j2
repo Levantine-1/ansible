@@ -89,7 +89,7 @@
   // Home-network apps on their own names (each relayed by this host's nginx,
   // LAN only). Keep in sync with lan_only_hosts in group_vars/Nginx.
   const home = [
-    { name: "Photos", desc: "Immich: photo and video library", url: "https://pics-lan.levantine.io/" },
+    { name: "Photos", desc: "Immich: photo and video library", url: "https://immich-lan.levantine.io/" },
     { name: "Files", desc: "File browser: backups and Frigate exports on the cold array", url: "https://files.levantine.io/" },
     { name: "Clipboard", desc: "Paste or drop text, photos and files between devices", url: "https://clipboard.levantine.io/" },
     { name: "Live cameras", desc: "Livecam: watch the cameras", url: "https://livecam-lan.levantine.io/" },
@@ -100,6 +100,7 @@
     { name: "Grafana", desc: "Dashboards", path: "/grafana/" },
     { name: "Storage", desc: "Cold array, Immich tiers, disk health, S3 archive", path: "/grafana/d/storage/storage-and-cold-array" },
     { name: "Security", desc: "Who's in: SSH, Vault, AWS, edge traffic", path: "/grafana/d/security" },
+    { name: "Network", desc: "AWS egress vs the free 100 GB, house internet, busiest sites", path: "/grafana/d/network" },
     { name: "Logs", desc: "Search logs across the fleet", path: "/grafana/d/logs/logs" },
     { name: "Chat", desc: "Talk to the fleet's local LLM", path: "/chat/" },
     { name: "Incident Agent", desc: "Status, current ticket, and tier toggles", path: "/incidents/" },

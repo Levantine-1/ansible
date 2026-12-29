@@ -28,7 +28,7 @@ access_log /var/log/nginx/access_json.log json_edge;
 
 # Per-client-IP request rate limit. 20 r/s with a burst of 60 is far above what
 # a person browsing generates, even on an asset-heavy first page load, but
-# stops floods and fast crawlers. pics. and ha. skip it (edge_routes.j2):
+# stops floods and fast crawlers. immich. and ha. skip it (edge_routes.j2):
 # Immich uploads and Home Assistant's live UI make long bursts on purpose.
 limit_req_zone $binary_remote_addr zone=per_ip:10m rate=20r/s;
 limit_req_status 429;

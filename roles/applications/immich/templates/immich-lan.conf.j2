@@ -7,13 +7,13 @@
 
 server {
     listen 80;
-    server_name {{ pics_lan_hostname }};
+    server_name {{ immich_lan_hostname }};
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
-    server_name {{ pics_lan_hostname }};
+    server_name {{ immich_lan_hostname }};
 
     ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
@@ -21,8 +21,20 @@ server {
     # Phone video backups can be several GB each.
     client_max_body_size 50000M;
 
+    # "Am I at home?" probe for lan-switch.js on the public name: this
+    # address only answers from the home network. Empty 204, readable only
+    # by the public origin, nothing else exposed.
+    location = /__lan/ping {
+        add_header Access-Control-Allow-Origin "https://{{ immich_public_hostname }}" always;
+        add_header Vary Origin always;
+        add_header Cache-Control "no-store" always;
+        # Chrome's private-network preflight, for browsers that send one.
+        add_header Access-Control-Allow-Private-Network "true" always;
+        return 204;
+    }
+
     location / {
-        proxy_pass http://{{ pics_lan_upstream }};
+        proxy_pass http://{{ immich_lan_upstream }};
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
