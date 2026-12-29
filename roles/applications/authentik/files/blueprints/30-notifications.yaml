@@ -1,0 +1,85 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# Emails to the admins group (through SES):
+#   - someone finished signing up and is waiting in `pending` for approval;
+#   - anyone was added to or removed from `admins`.
+# Security alerting (failed sign-ins and so on) goes through Loki and
+# Alertmanager like the rest of the lab; see roles/applications/monitoring.
+version: 1
+metadata:
+  name: Levantine - notifications
+entries:
+  - model: authentik_core.group
+    id: group-admins
+    identifiers:
+      name: admins
+    attrs:
+      is_superuser: true
+
+  - model: authentik_events.notificationtransport
+    id: email
+    identifiers:
+      name: levantine-email
+    attrs:
+      mode: email
+      email_subject_prefix: "[Levantine Home] "
+      send_once: false
+
+  # --- new sign-ups ---------------------------------------------------------
+  - model: authentik_policies_event_matcher.eventmatcherpolicy
+    id: user-created
+    identifiers:
+      name: levantine-user-created
+    attrs:
+      action: model_created
+      model: authentik_core.user
+
+  - model: authentik_events.notificationrule
+    id: rule-signup
+    identifiers:
+      name: levantine-new-signup
+    attrs:
+      transports:
+        - !KeyOf email
+      severity: notice
+      destination_group: !KeyOf group-admins
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf rule-signup
+      policy: !KeyOf user-created
+      order: 0
+
+  # --- admins group changes -------------------------------------------------
+  - model: authentik_policies_expression.expressionpolicy
+    id: admins-changed
+    identifiers:
+      name: levantine-admins-group-changed
+    attrs:
+      expression: |
+        event = request.context.get("event")
+        if not event:
+            return False
+        model = event.context.get("model", {}) or {}
+        if model.get("app") != "authentik_core" or model.get("model_name") != "group":
+            return False
+        if model.get("name") != "admins":
+            return False
+        return event.action in ("model_updated", "model_deleted")
+
+  - model: authentik_events.notificationrule
+    id: rule-admins
+    identifiers:
+      name: levantine-admins-changed
+    attrs:
+      transports:
+        - !KeyOf email
+      severity: alert
+      destination_group: !KeyOf group-admins
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf rule-admins
+      policy: !KeyOf admins-changed
+      order: 0

@@ -1,0 +1,422 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# How people sign in to the home lab (docs/sso.md):
+#
+#   levantine-login        Passkey first: the browser offers the passkey as
+#                          soon as the page opens (phone unlock, nothing to
+#                          type). Username/email + password still works as a
+#                          fallback. Signed in for 90 days.
+#   levantine-enrollment   Invite-only sign-up: name, email, password, then
+#                          a passkey. The new account lands in `pending` with
+#                          no access; admins get an email (30-notifications)
+#                          and approve by adding the person to a group.
+#   levantine-recovery     "Forgot password / new phone": an email link, then
+#                          a new password and a new passkey.
+#   levantine-admin-authorization
+#                          Used by admin apps (Vault, Proxmox, OPNsense,
+#                          Semaphore...): a passkey check, at most every 12
+#                          hours, on top of the normal sign-in. Family apps
+#                          use Authentik's implicit-consent flow instead.
+version: 1
+metadata:
+  name: Levantine - flows
+entries:
+  # Declared here too so this file doesn't depend on 10-groups applying first.
+  - model: authentik_core.group
+    id: group-pending
+    identifiers:
+      name: pending
+
+  # Defined first: the login page links to it.
+  - model: authentik_flows.flow
+    id: flow-recovery
+    identifiers:
+      slug: levantine-recovery
+    attrs:
+      name: Levantine account recovery
+      title: Get back into your account
+      designation: recovery
+      authentication: require_unauthenticated
+
+  # ---------------------------------------------------------------- stages --
+  - model: authentik_stages_authenticator_webauthn.authenticatorwebauthnstage
+    id: passkey-setup
+    identifiers:
+      name: levantine-passkey-setup
+    attrs:
+      friendly_name: Passkey
+      # Discoverable credentials: real passkeys that need no username.
+      resident_key_requirement: required
+      user_verification: preferred
+      authenticator_attachment: null
+
+  - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+    id: passkey-validate
+    identifiers:
+      name: levantine-passkey-validate
+    attrs:
+      device_classes: [webauthn]
+      not_configured_action: skip
+      webauthn_user_verification: preferred
+
+  - model: authentik_stages_password.passwordstage
+    id: password
+    identifiers:
+      name: levantine-password
+    attrs:
+      backends:
+        - authentik.core.auth.InbuiltBackend
+        - authentik.core.auth.TokenBackend
+      failed_attempts_before_cancel: 5
+
+  - model: authentik_stages_user_login.userloginstage
+    id: login
+    identifiers:
+      name: levantine-user-login
+    attrs:
+      session_duration: days=90
+
+  # -------------------------------------------------------- login flow ------
+  - model: authentik_flows.flow
+    id: flow-login
+    identifiers:
+      slug: levantine-login
+    attrs:
+      name: Levantine sign-in
+      title: Sign in to Levantine Home
+      designation: authentication
+      authentication: none
+
+  - model: authentik_stages_identification.identificationstage
+    id: identification
+    identifiers:
+      name: levantine-identification
+    attrs:
+      user_fields: [email, username]
+      case_insensitive_matching: true
+      # Passkey autofill on the username box (WebAuthn conditional UI).
+      webauthn_stage: !KeyOf passkey-validate
+      recovery_flow: !KeyOf flow-recovery
+      pretend_user_exists: true
+      show_matched_user: true
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-login
+      stage: !KeyOf identification
+      order: 10
+
+  # Skipped when a passkey already signed the person in.
+  - model: authentik_flows.flowstagebinding
+    id: login-password-binding
+    identifiers:
+      target: !KeyOf flow-login
+      stage: !KeyOf password
+      order: 20
+    attrs:
+      re_evaluate_policies: true
+
+  - model: authentik_policies_expression.expressionpolicy
+    id: password-unless-passkey
+    identifiers:
+      name: levantine-password-unless-passkey
+    attrs:
+      expression: |
+        flow_plan = request.context.get("flow_plan")
+        if not flow_plan:
+            return True
+        # A passkey sign-in has already attached a backend to the user.
+        return not hasattr(flow_plan.context.get("pending_user"), "backend")
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf login-password-binding
+      policy: !KeyOf password-unless-passkey
+      order: 10
+    attrs:
+      failure_result: true
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-login
+      stage: !KeyOf login
+      order: 100
+
+  # ------------------------------------------------------ enrollment flow ---
+  - model: authentik_flows.flow
+    id: flow-enrollment
+    identifiers:
+      slug: levantine-enrollment
+    attrs:
+      name: Levantine sign-up (invitation)
+      title: Welcome! Set up your account
+      designation: enrollment
+      authentication: require_unauthenticated
+
+  - model: authentik_stages_invitation.invitationstage
+    id: invitation
+    identifiers:
+      name: levantine-invitation
+    attrs:
+      continue_flow_without_invitation: false
+
+  - model: authentik_stages_prompt.prompt
+    id: field-name
+    identifiers:
+      name: levantine-field-name
+    attrs:
+      field_key: name
+      label: Your name
+      type: text
+      required: true
+      placeholder: e.g. Grandma Rose
+      placeholder_expression: false
+      order: 0
+
+  - model: authentik_stages_prompt.prompt
+    id: field-email
+    identifiers:
+      name: levantine-field-email
+    attrs:
+      field_key: email
+      label: Email
+      type: email
+      required: true
+      placeholder: you@example.com
+      placeholder_expression: false
+      order: 1
+
+  - model: authentik_stages_prompt.prompt
+    id: field-password
+    identifiers:
+      name: levantine-field-password
+    attrs:
+      field_key: password
+      label: Password (a backup for when your passkey isn't handy)
+      type: password
+      required: true
+      placeholder: Password
+      placeholder_expression: false
+      order: 2
+
+  - model: authentik_stages_prompt.prompt
+    id: field-password-repeat
+    identifiers:
+      name: levantine-field-password-repeat
+    attrs:
+      field_key: password_repeat
+      label: Password again
+      type: password
+      required: true
+      placeholder: Password again
+      placeholder_expression: false
+      order: 3
+
+  - model: authentik_policies_password.passwordpolicy
+    id: password-policy
+    identifiers:
+      name: levantine-password-policy
+    attrs:
+      password_field: password
+      length_min: 8
+      amount_digits: 0
+      amount_uppercase: 0
+      amount_lowercase: 0
+      amount_symbols: 0
+      check_static_rules: true
+      check_have_i_been_pwned: false
+      check_zxcvbn: false
+      error_message: Please use at least 8 characters.
+
+  - model: authentik_stages_prompt.promptstage
+    id: enrollment-prompt
+    identifiers:
+      name: levantine-enrollment-details
+    attrs:
+      fields:
+        - !KeyOf field-name
+        - !KeyOf field-email
+        - !KeyOf field-password
+        - !KeyOf field-password-repeat
+      validation_policies:
+        - !KeyOf password-policy
+
+  # The email is the username: one less thing to remember.
+  - model: authentik_policies_expression.expressionpolicy
+    id: username-from-email
+    identifiers:
+      name: levantine-username-from-email
+    attrs:
+      expression: |
+        prompt_data = request.context.get("prompt_data", {})
+        if "email" in prompt_data:
+            prompt_data["username"] = prompt_data["email"].strip().lower()
+            prompt_data["email"] = prompt_data["username"]
+        return True
+
+  - model: authentik_stages_user_write.userwritestage
+    id: enrollment-write
+    identifiers:
+      name: levantine-enrollment-write
+    attrs:
+      user_creation_mode: always_create
+      user_type: internal
+      user_path_template: users/levantine
+      create_users_group: !KeyOf group-pending
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf invitation
+      order: 5
+    attrs:
+      evaluate_on_plan: true
+      re_evaluate_policies: true
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf enrollment-prompt
+      order: 10
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-write-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf enrollment-write
+      order: 20
+    attrs:
+      re_evaluate_policies: true
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-write-binding
+      policy: !KeyOf username-from-email
+      order: 0
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf login
+      order: 30
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf passkey-setup
+      order: 40
+
+  # -------------------------------------------------------- recovery flow ---
+  - model: authentik_stages_identification.identificationstage
+    id: recovery-identification
+    identifiers:
+      name: levantine-recovery-identification
+    attrs:
+      user_fields: [email, username]
+      case_insensitive_matching: true
+      pretend_user_exists: true
+
+  - model: authentik_stages_email.emailstage
+    id: recovery-email
+    identifiers:
+      name: levantine-recovery-email
+    attrs:
+      use_global_settings: true
+      token_expiry: minutes=30
+      subject: Sign in to Levantine Home
+      template: email/password_reset.html
+      activate_user_on_success: true
+      recovery_max_attempts: 5
+      recovery_cache_timeout: minutes=5
+
+  - model: authentik_stages_prompt.promptstage
+    id: recovery-password
+    identifiers:
+      name: levantine-recovery-new-password
+    attrs:
+      fields:
+        - !KeyOf field-password
+        - !KeyOf field-password-repeat
+      validation_policies:
+        - !KeyOf password-policy
+
+  - model: authentik_stages_user_write.userwritestage
+    id: recovery-write
+    identifiers:
+      name: levantine-recovery-write
+    attrs:
+      user_creation_mode: never_create
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf recovery-identification
+      order: 10
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf recovery-email
+      order: 20
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf recovery-password
+      order: 30
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf recovery-write
+      order: 40
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf login
+      order: 50
+  # A new phone needs a new passkey.
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf passkey-setup
+      order: 60
+
+  # ------------------------------------------- admin app authorization ------
+  - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+    id: admin-passkey-check
+    identifiers:
+      name: levantine-admin-passkey-check
+    attrs:
+      device_classes: [webauthn]
+      # Skipped when a passkey was used within the last 12 hours.
+      last_auth_threshold: hours=12
+      # An admin without a passkey must set one up first.
+      not_configured_action: configure
+      configuration_stages:
+        - !KeyOf passkey-setup
+      webauthn_user_verification: required
+
+  - model: authentik_flows.flow
+    id: flow-admin-authorization
+    identifiers:
+      slug: levantine-admin-authorization
+    attrs:
+      name: Levantine admin app authorization
+      title: Confirm it's you
+      designation: authorization
+      authentication: require_authenticated
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-admin-authorization
+      stage: !KeyOf admin-passkey-check
+      order: 10
+
+  # ----------------------------------------------------------------- brand --
+  - model: authentik_brands.brand
+    identifiers:
+      domain: authentik-default
+    attrs:
+      default: true
+      branding_title: Levantine Home
+      flow_authentication: !KeyOf flow-login
+      flow_recovery: !KeyOf flow-recovery
