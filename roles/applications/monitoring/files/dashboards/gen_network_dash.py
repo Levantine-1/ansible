@@ -79,7 +79,7 @@ place(stat("Projected cost", "clamp_min(max(aws_egress_projected_bytes) - max(aw
            unit="currencyUSD", decimals=2,
            steps=[{"color": "text", "value": None}, {"color": "red", "value": 0.01}]), 9, 4, 6)
 place(stat("Uploads forwarded into the house", "max(aws_egress_month_upload_bytes)",
-           "Bytes the bastion sent down the WireGuard tunnel this month: mostly phone uploads to Immich from outside, plus requests. They count as egress, so backing up at home (immich-lan) is free.",
+           "Bytes the bastion sent down the WireGuard tunnel this month: mostly phone uploads to Immich from outside, plus requests. They count as egress, so backing up at home is free.",
            steps=[{"color": "text", "value": None}]), 13, 4, 6)
 place(stat("House download now", "sum(rate(home_wan_receive_bytes_total[2m])) * 8",
            "The whole house's internet download right now (the router's WAN port).", unit="bps"), 17, 3, 3)

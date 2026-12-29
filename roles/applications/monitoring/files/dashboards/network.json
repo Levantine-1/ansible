@@ -221,7 +221,7 @@
   {
    "type": "stat",
    "title": "Uploads forwarded into the house",
-   "description": "Bytes the bastion sent down the WireGuard tunnel this month: mostly phone uploads to Immich from outside, plus requests. They count as egress, so backing up at home (immich-lan) is free.",
+   "description": "Bytes the bastion sent down the WireGuard tunnel this month: mostly phone uploads to Immich from outside, plus requests. They count as egress, so backing up at home is free.",
    "targets": [
     {
      "datasource": {

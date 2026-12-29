@@ -11,9 +11,10 @@
 # array, later S3) are separate. The database lives on the system disk --
 # Immich doesn't support it on a FUSE filesystem.
 #
-# Reached as immich.levantine.io (bastion -> vmwarebastion) and
-# immich-lan.levantine.io (service, free at home; the public web UI offers
-# to switch there when it detects the home network).
+# Reached as immich.levantine.io everywhere: from outside through bastion ->
+# vmwarebastion, at home through service (free), because the home router's DNS
+# answers that name with service's address (group_vars/Router).
+# immich-lan.levantine.io is the older home-only name.
 #
 # Usage:
 #   ansible-playbook -i inventories/production/production.ini \

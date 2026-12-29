@@ -552,6 +552,7 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    Things that must agree with `.50`: Route53 `service.levantine.io`
    (`terraform/route53/hosted_zones/levantine.io.tf`) and
    `livecam-lan.levantine.io` (`livecam/terraform/route53_records.tf`),
+   `router_local_names` in `group_vars/Router`,
    OPNsense's Unbound override for `service.levantine.io`, and
    `livecam_lan_listen_address` in `roles/applications/livecam/lan_proxy.yml`.
    Things that must agree with `.40`/`.41`: `[ProxmoxHosts]` in the
@@ -619,6 +620,14 @@ and no Wi-Fi drivers on it (a UniFi AP does Wi-Fi).
 boots fully configured. Don't use a stock OpenWrt image: its default address
 is `192.168.1.1`, the lab's gateway. `tests/test_config.sh` boots the rendered
 config between a fake internet and fake clients.
+
+**It is the house's DNS server** (since 2026-12-29), and the only one devices
+are given. It answers `immich.` and `livecam.levantine.io` with `service`
+(`10.69.69.50`), so if `service` is down those two fail at home but still work
+on mobile data. To send home devices through AWS again, set `router_dhcp_dns`
+in `group_vars/Router` to `router_dns_servers`, run `configure.yml`, and
+reconnect the devices to Wi-Fi. `service` and OPNsense get public DNS servers
+instead (`public_dns: true`), so the lab doesn't depend on the router's DNS.
 
 **Leave flow offloading off** (openwrt/openwrt#27765: wired clients stall) and
 IPv6 too, or the TV gets around its DNS filter.

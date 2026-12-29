@@ -1,45 +1,38 @@
 # Immich (family photos): setting up a phone, a tablet or a browser
 
-A one-time setup, done by whoever installs the app for a relative. After it,
-there's nothing to remember: at our house the app and the website use the
-home address by themselves, and everywhere else they go over the internet.
+A one-time setup, done by whoever installs the app for a relative. There is one
+address, `https://immich.levantine.io`, and it works everywhere.
 
-Why it matters: at home, `immich-lan.levantine.io` keeps photos and uploads
-inside the house, which is faster and free. Everywhere else,
-`immich.levantine.io` works through AWS, and every photo, video and upload
-counts against the free 100 GB a month (see the Network & egress dashboard).
+At our house, that address leads straight to the server in the house, which is
+faster and free. Everywhere else it goes through AWS, and every photo, video
+and upload counts against the free 100 GB a month (see the Network & egress
+dashboard). Phones and browsers don't need any setting for this.
 
 ## Phone or tablet (Immich app)
 
 1. Install **Immich** from the App Store or Google Play.
 2. Server URL: `https://immich.levantine.io`, then log in with the person's
    account.
-3. Tap the profile picture (top right), then **Settings**, then **Networking**.
-4. Turn on **Automatic URL switching**.
-   - **Local network:** tap the Wi-Fi field and **use the current Wi-Fi**
-     (do this while connected to our home Wi-Fi). Local URL:
-     `https://immich-lan.levantine.io`.
-   - **External network:** `https://immich.levantine.io`.
-   - Allow **location** when asked ("precise", or "while using the app"):
-     phones only reveal the Wi-Fi name to apps that have it. Without it the
-     app can't tell it's at home and always uses the internet address.
-5. **Backup:** the backup tab, then choose albums (Camera / Recents) and turn
+3. **Backup:** the backup tab, then choose albums (Camera / Recents) and turn
    it on. Leave "use cellular data" **off** so big videos only upload on
    Wi-Fi.
 
-Check: on home Wi-Fi, Settings, then Networking shows it is using
-`immich-lan`.
+Phones set up before 2026-12-29 may have **Automatic URL switching** on
+(Settings, then Networking) with `immich-lan` as the local address. That still
+works; it can simply be turned off.
 
 ## Browser (computer or tablet)
 
-Bookmark `https://immich.levantine.io`. At our house the page notices it's on
-the home network and says *"You're at home: switching to the home address in
-3…"*, then moves to `immich-lan`. The first time, log in once more there (the
-browser's password manager fills it in). **Stay here** skips the switch for
-this visit.
+Bookmark `https://immich.levantine.io`. A small label at the bottom of the page
+shows the route:
+- **Local connection · no egress charges** (green): inside the house.
+- **External connection · egress charges apply** (amber): through AWS.
 
-Some browsers ask whether the page may "access devices on your local
-network". Answer **Allow**: that's the at-home check.
+**"External" at our house?** The device isn't using the house's DNS. Reconnect
+it to Wi-Fi first. If that doesn't help, look for Private DNS (Android:
+Settings, then Network), a VPN, or iCloud Private Relay (iPhone: turn it off for
+our Wi-Fi). Everything still works meanwhile; it just isn't free. The app shows
+no label, but the same applies to it.
 
 ## Videos
 

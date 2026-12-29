@@ -698,9 +698,10 @@ groups:
           summary: "AWS egress this month is {{ $value | humanize1024 }}B, past 70 GiB of the 100 GiB free"
           description: >-
             See "What's using it" on the Network & egress dashboard for the site
-            responsible. At home, the LAN names cost nothing: livecam-lan and
-            immich-lan (both switch automatically in a browser; the Immich phone
-            app needs Automatic URL switching set, see docs/immich-family-setup.md).
+            responsible. At home, livecam and Immich cost nothing: the home
+            router's DNS keeps them in the house, and their label says "Local
+            connection". A device at home that shows "External connection" uses
+            its own DNS (Android Private DNS, a VPN, iCloud Private Relay).
             Phone uploads to immich.levantine.io count too: the bastion forwards
             them into the house.
 
