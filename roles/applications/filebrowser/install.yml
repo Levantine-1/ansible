@@ -79,6 +79,16 @@
       when: fb_secret.status == 200
       no_log: true
 
+    - name: Fail unless the files share is mounted
+      command: mountpoint -q /mnt/array-files
+      changed_when: false
+
+    - name: The shared folder on the files share
+      file:
+        path: /mnt/array-files/shared
+        state: directory
+        mode: "0777"
+
     - name: Pull the image
       community.docker.docker_image:
         name: "{{ fb_image }}"
@@ -146,7 +156,11 @@
         volumes:
           - "{{ fb_dir }}/database:/database"
           - "{{ fb_dir }}/config:/config"
-          - /mnt/array-files:/srv/files
+          # A subfolder that exists only on the NFS share: if the share isn't
+          # mounted (array quarantined), Docker can't create it inside the
+          # immutable empty mount point, so the container fails to start
+          # instead of serving an empty folder (e.g. after the nightly restart).
+          - /mnt/array-files/shared:/srv/files
           - /mnt/array-frigate-ro:/srv/frigate-exports:ro
 
     - name: Wait for it to answer
