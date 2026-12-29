@@ -508,7 +508,11 @@
       copy:
         dest: /etc/sudoers.d/arraydetach
         mode: "0440"
-        content: "arraydetach ALL=(root) NOPASSWD: /usr/local/sbin/array-client\n"
+        # env_keep: sudo would otherwise drop SSH_ORIGINAL_COMMAND, and every
+        # verb (park/attach) arrived empty -- i.e. as a quarantine.
+        content: |
+          Defaults:arraydetach env_keep += "SSH_ORIGINAL_COMMAND"
+          arraydetach ALL=(root) NOPASSWD: /usr/local/sbin/array-client
         validate: visudo -cf %s
 
     - name: Forced-command key
