@@ -55,11 +55,11 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 | Proxmox (both nodes) | Realm "Authentik" (OpenID); `admins` -> Administrator | admins | `authentik/proxmox_sso.yml` |
 | Semaphore (:3000) | "Sign in with Levantine" (OIDC) | admins | `semaphore/install.yml` |
 | Zammad (:8080) | "Levantine" (OpenID Connect) | admins | `zammad/install.yml` |
-| OPNsense | **Not SSO.** Reach it through the passkey gate (OPNsense tile / `/opnsense/` on service.levantine.io, admins only), then OPNsense's own login from 1Password | admins | -- |
+| OPNsense | **Sign-in proxy**: the OPNsense tile (`/__opnsense_login` on service.levantine.io, admins only through the gate) signs in to OPNsense as the local admin `sso-proxy` (password only in Vault, `kv/opnsense/sso-proxy`) and hands you that session. OPNsense's own log shows `sso-proxy`; Authentik and nginx show who. Direct https://192.168.1.1 keeps its normal login (root = break-glass) | admins | `opnsense/sso_proxy_user.yml`, `ops_dashboard` (`ak_gate.py`) |
 
 Every admin app asks for a passkey again when the last one was over 12 hours ago (`levantine-admin-authorization`).
 
-**Why not OPNsense:** it has no OIDC. Through Authentik's LDAP outpost it accepted the password but never created the local user (26.1), so people landed with no pages; and filling in its login form from Authentik would mean storing the firewall password in another place plus fragile glue. Tried and removed 2026-12-30.
+**Why OPNsense is different:** the Community Edition has no SSO (OpenID Connect is a Business Edition feature). Authentik's LDAP outpost accepted the password but OPNsense 26.1 never created the local user, so it was removed. A third-party OIDC plugin exists (os-openid-connect, beta in Dec 2026; worth revisiting once stable and reviewed); until then the sign-in proxy keeps code off the firewall.
 
 ## Adding a person
 
