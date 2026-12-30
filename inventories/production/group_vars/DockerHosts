@@ -65,6 +65,11 @@ supported_containers:
       # the secret is OIDC_CLIENT_SECRET below. Grants come from cam-* groups.
       OIDC_ISSUER: https://auth.levantine.io/application/o/livecam
       OIDC_CLIENT_ID: livecam
+      # At home but routed through AWS (own DNS on the device, stale cache):
+      # livecam sends the page to this name, whose public DNS record is
+      # service's home address, so it is local whatever DNS is used.
+      HOME_HOSTNAME: livecam-lan.levantine.io
+      PUBLIC_HOSTNAME: livecam.levantine.io
     # FLASK_SECRET_KEY: the session secret. Losing it only logs everyone out.
     #
     # CAMERA_USERNAME/CAMERA_PASSWORD: the assumed-shared account for both
