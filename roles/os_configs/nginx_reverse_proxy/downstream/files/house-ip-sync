@@ -1,0 +1,33 @@
+#!/bin/sh
+# Managed by ansible (roles/os_configs/nginx_reverse_proxy). Do not edit.
+#
+# Keeps nginx's idea of the house's public IP current (2026-12-30). This host
+# sits on the lab network, so its own internet traffic leaves from the house
+# IP; asking a "what's my IP" service tells us what that is. edge_routes.j2
+# uses $homelab_house to send home devices that came the long way, through
+# AWS, to an app's home address (edge_routes `home_hostname:`), which public
+# DNS points at service on the home network.
+#
+# Writes /etc/nginx/conf.d/05-house-ip.conf only when the IP changes, tests
+# nginx, reloads it, and puts the old file back if the test fails.
+set -eu
+CONF=/etc/nginx/conf.d/05-house-ip.conf
+ip=$(curl -fsS -m 10 https://checkip.amazonaws.com | tr -d '[:space:]') || exit 0
+echo "$ip" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || { logger -t house-ip-sync "ignoring odd answer: $ip"; exit 0; }
+grep -q " $ip 1;" "$CONF" 2>/dev/null && exit 0
+cp "$CONF" "$CONF.bak" 2>/dev/null || true
+cat > "$CONF" <<CONF
+# Managed by house-ip-sync (roles/os_configs/nginx_reverse_proxy). Do not edit.
+# The house's public IP, as of $(date -u +%FT%TZ).
+geo \$homelab_house {
+    default 0;
+    $ip 1;
+}
+CONF
+if nginx -t -q 2>/dev/null; then
+    systemctl reload nginx
+    logger -t house-ip-sync "house IP is now $ip"
+else
+    [ -f "$CONF.bak" ] && mv "$CONF.bak" "$CONF"
+    logger -t house-ip-sync "nginx test failed; kept the previous file"
+fi

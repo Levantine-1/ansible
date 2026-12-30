@@ -25,6 +25,11 @@ edge_routes:
         # Asking for one shows "power on the archive disks?" (cold-archive.js)
         # and wakes it through the 3800XT's wake API (cold_array role).
         cold_archive: http://192.168.1.253:8790
+        # At home but routed through AWS (own DNS on the device, stale
+        # cache): page loads go to the home address instead, which public DNS
+        # points at service (edge_routes.j2). The phone app is unaffected; it
+        # has its own "local network" URL setting.
+        home_hostname: immich-lan.levantine.io
     # Authentik, the home lab's single sign-on (roles/applications/authentik),
     # on dockerhost2's lab address. At home the router answers this name with
     # service, whose own vhost reaches the same server.

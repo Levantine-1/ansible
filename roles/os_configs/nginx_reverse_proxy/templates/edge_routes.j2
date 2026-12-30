@@ -81,6 +81,23 @@
     proxy_pass {{ r.cold_archive }};
   }
 {% endmacro %}
+{% if rp_flow == 'downstream' %}
+# At home but on the AWS route (2026-12-30): a device with its own DNS
+# (browser secure DNS, Private DNS, iCloud Private Relay) or a stale cache
+# reaches the app through AWS even at home -- egress, and slower. A page load
+# (GET, HTML) from the house's own IP ($homelab_house, 05-house-ip.conf, kept
+# current by house-ip-sync) goes to the route's `home_hostname:`, whose
+# public DNS points at service on the home network. API calls (the phone
+# apps) are never redirected.
+map $http_accept $edge_wants_html {
+    ~*text/html 1;
+    default     0;
+}
+map "$homelab_house:$edge_wants_html:$request_method" $edge_go_home {
+    "1:1:GET" 1;
+    default   0;
+}
+{% endif %}
 {% for host, r in (edge_routes | default({})) | dictsort %}
 server {
   listen 443 ssl;
@@ -106,6 +123,11 @@ server {
 {{ proxy_common() }}  }
 
   location / {
+{% if r.home_hostname is defined %}
+    if ($edge_go_home) {
+      return 302 https://{{ r.home_hostname }}$request_uri;
+    }
+{% endif %}
 {{ proxy_common() }}
     proxy_set_header Accept-Encoding "";
     sub_filter_once on;

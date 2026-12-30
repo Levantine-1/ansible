@@ -57,6 +57,56 @@
         group: root
         mode: '0644'
       when: rp_flow is defined and rp_flow == "downstream"
+    # The house's public IP for edge_routes' `home_hostname:` switch (downstream
+    # only; downstream/files/house-ip-sync). The file starts with no IP and the
+    # sync fills it in -- before the edge routes below refer to $homelab_house.
+    - name: House IP for nginx (initial, filled in by house-ip-sync)
+      copy:
+        dest: /etc/nginx/conf.d/05-house-ip.conf
+        force: no
+        mode: "0644"
+        content: |
+          # Managed by house-ip-sync (roles/os_configs/nginx_reverse_proxy).
+          geo $homelab_house {
+              default 0;
+          }
+      when: rp_flow is defined and rp_flow == "downstream"
+
+    - name: The house IP sync script and its timer (downstream only)
+      copy:
+        src: "{{ item.src | default(omit) }}"
+        content: "{{ item.content | default(omit) }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {src: downstream/files/house-ip-sync, dest: /usr/local/sbin/house-ip-sync, mode: "0755"}
+        - dest: /etc/systemd/system/house-ip-sync.service
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=Keep nginx's house public IP current (edge_routes home_hostname)
+            After=network-online.target nginx.service
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/house-ip-sync
+        - dest: /etc/systemd/system/house-ip-sync.timer
+          mode: "0644"
+          content: |
+            [Unit]
+            Description=House public IP for nginx (every 10 minutes)
+
+            [Timer]
+            OnBootSec=1min
+            OnUnitActiveSec=10min
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.dest }}"
+      register: house_ip_units
+      when: rp_flow is defined and rp_flow == "downstream"
+
     - name: Configure dedicated server blocks for edge routes (both layers)
       # Large uploads / long timeouts / websockets for sites like Immich --
       # see templates/edge_routes.j2. Rendered empty when there are none.
@@ -134,3 +184,16 @@
       service:
         name: nginx
         state: restarted
+
+    - name: Run the house IP sync every 10 minutes (downstream only)
+      systemd:
+        name: house-ip-sync.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ house_ip_units.changed }}"
+      when: rp_flow is defined and rp_flow == "downstream"
+
+    - name: Fill in the house IP right away (downstream only)
+      command: /usr/local/sbin/house-ip-sync
+      changed_when: false
+      when: rp_flow is defined and rp_flow == "downstream"
