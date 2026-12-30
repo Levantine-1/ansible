@@ -61,6 +61,10 @@ supported_containers:
       # straight to the camera, deliberately bypassing Frigate the same way
       # live view already does via go2rtc.
       CAMERAS_FILE: /app/config/cameras.yml
+      # "Sign in with Levantine" (Authentik, 2026-12-30): issuer and client;
+      # the secret is OIDC_CLIENT_SECRET below. Grants come from cam-* groups.
+      OIDC_ISSUER: https://auth.levantine.io/application/o/livecam
+      OIDC_CLIENT_ID: livecam
     # FLASK_SECRET_KEY: the session secret. Losing it only logs everyone out.
     #
     # CAMERA_USERNAME/CAMERA_PASSWORD: the assumed-shared account for both
@@ -85,6 +89,10 @@ supported_containers:
         env:
           CAMERA_USERNAME: username
           CAMERA_PASSWORD: password
+      # Copied from Authentik by roles/applications/livecam/oidc_secret.yml.
+      - path: kv/data/livecam/oidc
+        env:
+          OIDC_CLIENT_SECRET: client_secret
     # Per-user permissions and camera wiring are config, not secrets, so
     # they live in git and are mounted read-only rather than baked into the
     # image -- editing who can see which camera, or adding a PTZ camera,
