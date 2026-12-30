@@ -389,10 +389,12 @@ entries:
       device_classes: [webauthn]
       # Skipped when a passkey was used within the last 12 hours.
       last_auth_threshold: hours=12
-      # An admin without a passkey must set one up first.
-      not_configured_action: configure
-      configuration_stages:
-        - !KeyOf passkey-setup
+      # Deny, not "configure": every account gets a passkey at sign-up, and
+      # "configure" sent an admin who has one to the set-up screen, where
+      # 1Password refused a second passkey ("error creating credential",
+      # 2026-12-30). An admin without one adds it under "Your account".
+      not_configured_action: deny
+      configuration_stages: []
       webauthn_user_verification: required
 
   - model: authentik_flows.flow
