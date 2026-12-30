@@ -51,6 +51,8 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 2. **They sign up.** They enter their name, email and a password, then create a passkey on their phone. Their email address becomes their username. The account lands in `pending` with no access.
 3. **You approve.** You get a "[Levantine Home]" email. Add them to `household`, `family` or `guests`, and remove them from `pending`.
 
+**Firefox + 1Password: "Error creating credential" after the PIN.** Don't accept the passkey from 1Password's notification banner. Choose "Use another passkey", pick the passkey for this site, then enter the PIN. The banner path returns an object Authentik's page rejects (console: "The returned assertion was not a PublicKeyCredential"); it is the same passkey either way. A 1Password extension update should fix the banner.
+
 **Lost passkey or new phone:** "Forgot password?" on the sign-in page sends an email link. They then set a new password and create a new passkey.
 
 ## Break-glass
