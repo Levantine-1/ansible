@@ -44,6 +44,23 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 - **Session length.** A sign-in lasts 90 days.
 - **Admin apps** (Vault, Proxmox, OPNsense, Semaphore and others) use the `levantine-admin-authorization` flow. It asks for the passkey again if one hasn't been used in the last 12 hours.
 
+## How each app signs in
+
+| App | How | Who | Set up by |
+|---|---|---|---|
+| service.levantine.io (home page + admin tools under it) | Authentik gate (forward auth via `ak-gate`): the page for every approved person, everything else admins only | admins, household, family, guests | `ops_dashboard/install.yml`, blueprint `40-apps.yaml` |
+| Grafana (`/grafana/`) | Signed in by the gate (auth proxy) | admins | `monitoring` |
+| Vault (https://vault.levantine.io, home) | OIDC, role `admin` (leave Role blank) | admins | `hashicorp_vault/configure_vault_oidc.yml` |
+| SSH | `vault-ssh.ps1` signs in to Vault with OIDC in the browser; `-BreakGlass` for userpass + TOTP | admins | `hashicorp_vault/files/vault-ssh.ps1` |
+| Proxmox (both nodes) | Realm "Authentik" (OpenID); `admins` -> Administrator | admins | `authentik/proxmox_sso.yml` |
+| Semaphore (:3000) | "Sign in with Levantine" (OIDC) | admins | `semaphore/install.yml` |
+| Zammad (:8080) | "Levantine" (OpenID Connect) | admins | `zammad/install.yml` |
+| OPNsense | **Not SSO.** Reach it through the passkey gate (OPNsense tile / `/opnsense/` on service.levantine.io, admins only), then OPNsense's own login from 1Password | admins | -- |
+
+Every admin app asks for a passkey again when the last one was over 12 hours ago (`levantine-admin-authorization`).
+
+**Why not OPNsense:** it has no OIDC. Through Authentik's LDAP outpost it accepted the password but never created the local user (26.1), so people landed with no pages; and filling in its login form from Authentik would mean storing the firewall password in another place plus fragile glue. Tried and removed 2026-12-30.
+
 ## Adding a person
 
 1. **Create an invitation.** Admin interface, then Directory, Invitations, Create. Set the flow to `levantine-enrollment`, leave single use **off**, and give it an expiry of a day or two. Send them the link, and delete the invitation once they've signed up.
