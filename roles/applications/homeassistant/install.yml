@@ -43,6 +43,13 @@
     # its sha256. Needs Home Assistant >= 2026.11.0 (its hacs.json).
     midea_ac_version: "2026.11.1"
     midea_ac_sha256: e9ec416a346bb7ec2a9c805fb8fd93d2be921fa9086a76faf884a2b1723f2f9e
+    # "Log in with Levantine" (cavefire/hass-openid, 2026-12-30): Authentik
+    # sign-in on HA's own login page, which the phone app uses too. Source
+    # archive pinned by sha256 like midea-ac-py. 1.4.4+ is needed for HA
+    # 2026.12's login page. Authentik's side: provider `homeassistant` in
+    # roles/applications/authentik/files/blueprints/40-apps.yaml.
+    hass_openid_version: "1.4.5"
+    hass_openid_sha256: 3595ff5d92feb3e8fb1606a30c674dc157e5f17cc7ad681eaadb99693bc239ad
 
     # --- the AC -----------------------------------------------------------
     # The Midea unit (config entry added 2026-12-19; token/key in
@@ -138,6 +145,68 @@
         include: ["midea-ac-py-{{ midea_ac_version }}/custom_components/midea_ac"]
         extra_opts: ["--strip-components=2"]
         creates: "{{ ha_config }}/custom_components/midea_ac/manifest.json"
+      notify: restart homeassistant
+
+    # --- sign-in through Authentik (hass-openid) -----------------------------
+    - name: Download hass-openid {{ hass_openid_version }}
+      get_url:
+        url: "https://codeload.github.com/cavefire/hass-openid/tar.gz/refs/tags/{{ hass_openid_version }}"
+        dest: "{{ ha_data }}/hass-openid-{{ hass_openid_version }}.tar.gz"
+        checksum: "sha256:{{ hass_openid_sha256 }}"
+        mode: "0644"
+
+    # A new version replaces the folder: the old one is removed first, so no
+    # stale files survive an upgrade.
+    - name: Which hass-openid is installed
+      slurp:
+        src: "{{ ha_config }}/custom_components/openid/manifest.json"
+      register: openid_manifest
+      failed_when: false
+
+    - name: Remove an older hass-openid
+      file:
+        path: "{{ ha_config }}/custom_components/openid"
+        state: absent
+      when: >-
+        openid_manifest.content is defined and
+        (openid_manifest.content | b64decode | from_json).version != hass_openid_version
+
+    - name: Install it as custom_components/openid
+      unarchive:
+        src: "{{ ha_data }}/hass-openid-{{ hass_openid_version }}.tar.gz"
+        dest: "{{ ha_config }}/custom_components"
+        remote_src: yes
+        include: ["hass-openid-{{ hass_openid_version }}/custom_components/openid"]
+        extra_opts: ["--strip-components=2"]
+        creates: "{{ ha_config }}/custom_components/openid/manifest.json"
+      notify: restart homeassistant
+
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: Find the homeassistant OIDC provider in Authentik
+      uri:
+        url: "https://auth.levantine.io/api/v3/providers/oauth2/?client_id=homeassistant"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      register: ak_ha
+      failed_when: ak_ha.json.results | length != 1
+      no_log: true
+
+    # HA's secrets file: only this role writes it (it didn't exist before).
+    - name: Deploy secrets.yaml
+      copy:
+        dest: "{{ ha_config }}/secrets.yaml"
+        mode: "0600"
+        content: |
+          # Managed by ansible (roles/applications/homeassistant). Do not edit.
+          openid_client_secret: "{{ ak_ha.json.results[0].client_secret }}"
+      no_log: true
       notify: restart homeassistant
 
     # --- configuration -------------------------------------------------------

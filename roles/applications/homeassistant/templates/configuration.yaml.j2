@@ -25,6 +25,22 @@ homeassistant:
     # Normal login everywhere else (https://ha.levantine.io).
     - type: homeassistant
 
+# "Log in with Levantine" (2026-12-30): Authentik sign-in on this login page,
+# which the phone app uses too (custom_components/openid, cavefire/hass-openid,
+# installed by the role). People are matched by their Authentik username and
+# created on first sign-in as ordinary users. block_login stays false: HA's
+# own login remains (the break-glass owner account).
+openid:
+  client_id: homeassistant
+  client_secret: !secret openid_client_secret
+  configure_url: "https://auth.levantine.io/application/o/homeassistant/.well-known/openid-configuration"
+  scope: "openid profile email"
+  username_field: preferred_username
+  displayname_field: name
+  create_user: true
+  block_login: false
+  openid_text: "Log in with Levantine"
+
 # The usual built-ins: frontend, history, logbook, mobile_app (the phone
 # app), person, etc.
 default_config:
