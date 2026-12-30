@@ -1,0 +1,130 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# LDAP, for apps that can't do OIDC: OPNsense (roles/applications/opnsense/
+# configure_ldap_auth.yml). LDAP carries a username and password, so
+# sign-in through it is your Authentik *password* (1Password fills it), not
+# the passkey.
+#
+#   - levantine-ldap-bind: the flow an LDAP bind runs: username or email,
+#     then password. No passkey stage (LDAP can't answer one).
+#   - provider `ldap` + application "OPNsense": only `admins` can bind.
+#   - ldap-opnsense: a service account OPNsense binds as to look people up.
+#     Its password is set by the authentik role from Vault
+#     (kv/authentik/ldap-opnsense); it may search the whole directory.
+#   - the LDAP outpost: a container next to the server (docker-compose.yml.j2,
+#     service `ldap`), on dockerhost2's lab address, ports 389/636.
+version: 1
+metadata:
+  name: Levantine - LDAP
+entries:
+  # --- bind flow ---------------------------------------------------------------
+  - model: authentik_stages_identification.identificationstage
+    id: ldap-identification
+    identifiers:
+      name: levantine-ldap-identification
+    attrs:
+      user_fields: [username, email]
+      case_insensitive_matching: true
+      show_matched_user: false
+
+  - model: authentik_stages_password.passwordstage
+    id: ldap-password
+    identifiers:
+      name: levantine-ldap-password
+    attrs:
+      backends:
+        - authentik.core.auth.InbuiltBackend
+      failed_attempts_before_cancel: 5
+
+  - model: authentik_stages_user_login.userloginstage
+    id: ldap-login
+    identifiers:
+      name: levantine-ldap-login
+    attrs:
+      session_duration: minutes=5
+
+  - model: authentik_flows.flow
+    id: flow-ldap-bind
+    identifiers:
+      slug: levantine-ldap-bind
+    attrs:
+      name: Levantine LDAP bind
+      title: LDAP bind
+      designation: authentication
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-ldap-bind
+      stage: !KeyOf ldap-identification
+      order: 10
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-ldap-bind
+      stage: !KeyOf ldap-password
+      order: 20
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-ldap-bind
+      stage: !KeyOf ldap-login
+      order: 30
+
+  # --- the service account OPNsense searches with -------------------------------
+  - model: authentik_core.user
+    id: user-ldap-opnsense
+    identifiers:
+      username: ldap-opnsense
+    attrs:
+      name: OPNsense LDAP lookups
+      type: service_account
+      path: services
+
+  # --- provider and application ----------------------------------------------------
+  - model: authentik_providers_ldap.ldapprovider
+    id: provider-ldap
+    identifiers:
+      name: ldap
+    attrs:
+      base_dn: dc=ldap,dc=levantine,dc=io
+      authorization_flow: !KeyOf flow-ldap-bind
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-invalidation-flow]]
+      bind_mode: cached
+      search_mode: cached
+      mfa_support: false
+    permissions:
+      - permission: search_full_directory
+        user: !KeyOf user-ldap-opnsense
+
+  - model: authentik_core.application
+    id: app-opnsense
+    identifiers:
+      slug: opnsense
+    attrs:
+      name: OPNsense
+      provider: !KeyOf provider-ldap
+      meta_launch_url: https://192.168.1.1/
+      meta_description: Firewall (admins; sign in with your Authentik password)
+
+  # Binding is allowed for admins, and for the lookup account itself.
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-opnsense
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-opnsense
+      user: !KeyOf user-ldap-opnsense
+    attrs: {order: 1}
+
+  # --- the LDAP outpost ------------------------------------------------------------
+  - model: authentik_outposts.outpost
+    identifiers:
+      name: ldap
+    attrs:
+      type: ldap
+      providers:
+        - !KeyOf provider-ldap
+      config:
+        authentik_host: https://auth.levantine.io
+        log_level: info

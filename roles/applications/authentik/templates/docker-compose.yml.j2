@@ -66,3 +66,21 @@ services:
       - {{ authentik_dir }}/blueprints:/blueprints/levantine:ro
     mem_limit: 1g
     shm_size: 512mb
+
+  # LDAP outpost (blueprints/50-ldap.yaml): OPNsense signs people in through
+  # it. Lab address only. Its token (ldap.env) is fetched from Authentik's
+  # API by install.yml once the blueprint has created the outpost.
+  ldap:
+    image: ghcr.io/goauthentik/ldap:{{ authentik_version }}
+    restart: unless-stopped
+    depends_on:
+      - server
+    env_file:
+      - ldap.env
+    environment:
+      AUTHENTIK_HOST: http://server:9000
+      AUTHENTIK_INSECURE: "true"
+    ports:
+      - "{{ ansible_default_ipv4.address }}:389:3389"
+      - "{{ ansible_default_ipv4.address }}:636:6636"
+    mem_limit: 256m
