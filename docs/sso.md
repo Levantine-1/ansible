@@ -77,6 +77,8 @@ Every admin app asks for a passkey again when the last one was over 12 hours ago
 
 - **`akadmin`** is Authentik's built-in admin. Its password is `bootstrap_password` in Vault `kv/authentik/app`; keep a copy in 1Password. Use it only if your own account is locked out.
 - **Each admin tool keeps a local admin login** (in 1Password) for when Authentik is down: Proxmox `root@pam`, OPNsense `root`, Vault userpass `admin`, and Grafana `admin`.
+- **Home router when service or Authentik is down:** LuCI's web ports accept only service, but SSH from any home device still works (keys: this PC's `~/.ssh/vault_ed25519`, the 1Password break-glass key; or root's password from 1Password / Vault `kv/openwrt/admin`). Tunnel the web UI over it -- the firewall rule doesn't apply to the router's own loopback:
+  `ssh -i ~/.ssh/vault_ed25519 -o CertificateFile=none -L 8080:127.0.0.1:80 root@10.69.69.1`, then open http://localhost:8080/cgi-bin/luci/ and sign in as root. Plain SSH (`uci`, `/etc/init.d/...`) works the same way. Last resort without the network: OpenWrt failsafe mode (reset button during boot) or a factory reset.
 - **Machine credentials never go through SSO:** `automation.pem`, the AppRoles, and the break-glass SSH key.
 
 ## Monitoring
