@@ -256,10 +256,12 @@
       delay: 15
 
     # --- server settings (admin API, so the web UI can still change them) --
-    # Video: every video above 720p or not H.264 gets a 720p H.264 playback
-    # copy ("optimal"; the default "required" let H.264 4K phone videos stream
-    # full-size), encoded with "medium" (~40% smaller than "ultrafast" at the
-    # same CRF). H.264 because Immich serves one copy to every device and old
+    # Video: every video above 2.5 Mbps or not H.264 gets a 720p H.264
+    # playback copy capped at 2.5 Mbps ("bitrate", 2026-12-30: "optimal" left
+    # high-bitrate videos of 720p or less playing their full-size original;
+    # the default "required" even let H.264 4K phone videos stream full-size).
+    # A video already under 2.5 Mbps in H.264 plays as it is -- it's small.
+    # Encoded with "medium" (~40% smaller than "ultrafast" at the same CRF). H.264 because Immich serves one copy to every device and old
     # phones, tablets and Firefox can't reliably play HEVC/AV1. Download
     # still gives the original. One conversion at a time on the 4-core VM.
     # externalDomain: share links use the public name.
@@ -327,7 +329,8 @@
       vars:
         immich_settings:
           ffmpeg:
-            transcode: optimal
+            transcode: bitrate
+            maxBitrate: 2500k
             preset: medium
             crf: 24
             targetResolution: "720"
