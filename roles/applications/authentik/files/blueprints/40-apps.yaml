@@ -105,6 +105,46 @@ entries:
       group: !Find [authentik_core.group, [name, admins]]
     attrs: {order: 0}
 
+  # --- Proxmox (OIDC) -----------------------------------------------------------
+  # Both nodes' "authentik" realm (roles/applications/authentik/
+  # proxmox_sso.yml). Proxmox sends the page's own origin as the redirect,
+  # so each way of opening the UI is listed: the node names and the bare
+  # home-LAN IPs.
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider-proxmox
+    identifiers:
+      name: proxmox
+    attrs:
+      client_type: confidential
+      client_id: proxmox
+      grant_types: [authorization_code, refresh_token]
+      authorization_flow: !Find [authentik_flows.flow, [slug, levantine-admin-authorization]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      redirect_uris:
+        - {matching_mode: regex, url: '^https://(3800xt|fx8200)\.internal\.levantine\.io:8006/?$'}
+        - {matching_mode: regex, url: '^https://10\.69\.69\.4[01]:8006/?$'}
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+
+  - model: authentik_core.application
+    id: app-proxmox
+    identifiers:
+      slug: proxmox
+    attrs:
+      name: Proxmox
+      provider: !KeyOf provider-proxmox
+      meta_launch_url: https://3800xt.internal.levantine.io:8006/
+      meta_description: Hypervisors (admins); the other node is fx8200
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-proxmox
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+
   # --- the embedded outpost serves every forward-auth provider ---------------
   # Keep this list complete: it replaces the outpost's provider list.
   - model: authentik_outposts.outpost

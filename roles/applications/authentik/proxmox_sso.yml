@@ -1,0 +1,93 @@
+# Proxmox sign-in through Authentik: an OpenID realm "authentik" on each node
+# (they're standalone, not a cluster, so each gets its own copy).
+#
+#   - Pick "Authentik" as the realm on the Proxmox login page; the browser
+#     goes to auth.levantine.io (passkey, re-checked every 12 hours) and back.
+#   - Users are created on first sign-in as <email>@authentik. Their groups
+#     come from Authentik on every sign-in (groups-overwrite): the
+#     `admins-authentik` group has Administrator on /, so leaving `admins` in
+#     Authentik removes Proxmox access at the next sign-in.
+#   - Break-glass, unchanged: root@pam (password per node in Vault,
+#     kv/proxmox/node_ssh and kv/proxmox/host2/node_ssh).
+#
+# Authentik's side is the `proxmox` provider in files/blueprints/40-apps.yaml;
+# its client secret is read from Authentik's API here.
+#
+# Usage (on service):
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/authentik/proxmox_sso.yml
+---
+- name: Proxmox sign-in through Authentik
+  hosts: ProxmoxHosts
+  become: yes
+  gather_facts: no
+
+  vars:
+    authentik_url: https://auth.levantine.io
+    pve_realm: authentik
+    pve_admin_group: admins-authentik   # Authentik `admins` + "-<realm>"
+
+  tasks:
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      delegate_to: localhost
+      become: no
+      run_once: true
+      register: ak_app
+      no_log: true
+
+    - name: Find the proxmox OIDC provider in Authentik
+      uri:
+        url: "{{ authentik_url }}/api/v3/providers/oauth2/?client_id=proxmox"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      delegate_to: localhost
+      become: no
+      run_once: true
+      register: ak_provider
+      no_log: true
+
+    - name: Fail unless the provider exists (apply the authentik role first)
+      assert:
+        that: ak_provider.json.results | length == 1
+        fail_msg: "No OIDC provider with client_id proxmox in Authentik"
+      run_once: true
+
+    - name: Which realms exist
+      command: pveum realm list --output-format json
+      register: pve_realms
+      changed_when: false
+
+    # add the first time, modify afterwards: same options either way.
+    - name: The authentik realm
+      command: >-
+        pveum realm {{ 'modify' if pve_realm in (pve_realms.stdout | from_json | map(attribute='realm')) else 'add' }}
+        {{ pve_realm }}
+        {{ '--type openid' if pve_realm not in (pve_realms.stdout | from_json | map(attribute='realm')) else '' }}
+        --issuer-url {{ authentik_url }}/application/o/proxmox/
+        --client-id proxmox
+        --client-key {{ ak_provider.json.results[0].client_secret }}
+        --username-claim email
+        --scopes "openid email profile"
+        --autocreate 1
+        --groups-claim groups
+        --groups-autocreate 1
+        --groups-overwrite 1
+        --comment "Authentik (auth.levantine.io)"
+      no_log: true
+
+    - name: Which groups exist
+      command: pveum group list --output-format json
+      register: pve_groups
+      changed_when: false
+
+    - name: The admins group (filled from Authentik at sign-in)
+      command: pveum group add {{ pve_admin_group }} --comment "Authentik admins (synced at sign-in)"
+      when: pve_admin_group not in (pve_groups.stdout | from_json | map(attribute='groupid'))
+
+    - name: Administrator on everything for that group
+      command: pveum acl modify / --groups {{ pve_admin_group }} --roles Administrator
+      changed_when: false
