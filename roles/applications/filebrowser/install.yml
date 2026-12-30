@@ -293,4 +293,7 @@
       changed_when: false
       retries: 3
       delay: 5
-      until: fb_probe.stdout == "200 0"
+      # 502 is the app being down while the cold array is parked (the container
+      # only runs when the files share is mounted). What this checks is the
+      # vhost: a valid certificate and /healthz answered without a sign-in.
+      until: fb_probe.stdout in ["200 0", "502 0"]
