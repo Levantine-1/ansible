@@ -283,6 +283,29 @@
       register: immich_login
       no_log: true
 
+    # Sign-in through Authentik (2026-12-30): "Sign in with Levantine" on the
+    # web page and in the phone app (roles/applications/authentik/files/
+    # blueprints/40-apps.yaml, provider `immich`). A first sign-in links to an
+    # existing account with the same email, else creates one. immich_role
+    # comes from Authentik's `immich` scope (admins -> Immich admin). Password
+    # login stays on for the break-glass admin (kv/immich/admin).
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: Find the immich OIDC provider in Authentik
+      uri:
+        url: "https://auth.levantine.io/api/v3/providers/oauth2/?client_id=immich"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      register: ak_immich
+      failed_when: ak_immich.json.results | length != 1
+      no_log: true
+
     - name: Read Immich's system config
       uri:
         url: http://127.0.0.1:2283/api/system-config
@@ -300,6 +323,7 @@
           Authorization: "Bearer {{ immich_login.json.accessToken }}"
       when: (immich_config.json | combine(immich_settings, recursive=True)) != immich_config.json
       changed_when: true
+      no_log: true
       vars:
         immich_settings:
           ffmpeg:
@@ -314,6 +338,20 @@
               concurrency: 1
           server:
             externalDomain: https://immich.levantine.io
+          oauth:
+            enabled: true
+            issuerUrl: https://auth.levantine.io/application/o/immich/
+            clientId: immich
+            clientSecret: "{{ ak_immich.json.results[0].client_secret }}"
+            scope: openid email profile immich
+            buttonText: Sign in with Levantine
+            autoRegister: true
+            autoLaunch: false
+            roleClaim: immich_role
+            # A claim Authentik doesn't send: new people get Immich's default
+            # (an id) as their upload folder, not their email address.
+            storageLabelClaim: immich_storage_label
+            mobileOverrideEnabled: false
 
     - name: Log out of Immich
       uri:
