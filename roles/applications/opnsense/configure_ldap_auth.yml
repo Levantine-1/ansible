@@ -1,0 +1,27 @@
+# OPNsense sign-in through Authentik (LDAP outpost). What it sets and why:
+# files/configure_ldap_auth.py. Run after roles/applications/authentik
+# (which creates the outpost and the lookup account's password in Vault).
+#
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/opnsense/configure_ldap_auth.yml [-e check=true]
+---
+- name: OPNsense sign-in through Authentik
+  hosts: service
+  gather_facts: no
+  vars:
+    vault_token_role: vault-admin
+    check: false
+  tasks:
+    - name: Configure the Authentik LDAP server and the sign-in order
+      command: >-
+        python3 {{ playbook_dir }}/files/configure_ldap_auth.py
+        {{ '--check' if check | bool else '' }}
+      environment:
+        VAULT_ADDR: "{{ hashicorp.vault.address }}"
+        VAULT_TOKEN: "{{ hashicorp_vault_token }}"
+      register: opn_ldap
+      changed_when: "'saving' in opn_ldap.stdout or 'setting' in opn_ldap.stdout"
+
+    - name: Result
+      debug:
+        var: opn_ldap.stdout_lines
