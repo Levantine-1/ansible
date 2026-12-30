@@ -8,7 +8,8 @@ page, so this drives the two legacy pages the way the GUI does, as root
   1. System > Access > Servers: an LDAP server "Authentik" pointing at the
      outpost on dockerhost2 (roles/applications/authentik, blueprints/
      50-ldap.yaml). It searches as the lookup account (kv/authentik/
-     ldap-opnsense), matches people by cn (their Authentik username), reads
+     ldap-opnsense), matches people by their opnsenseUsername attribute
+     (their email before the "@"; set by configure_ldap_auth.yml), reads
      memberOf, and maps only the `admins` group onto OPNsense's own `admins`
      group (all pages). People are created as local users on first sign-in.
   2. System > Settings > Administration: sign-in tries the Local Database
@@ -160,7 +161,11 @@ def main():
         "ldapauthcontainers": f"ou=users,{BASE_DN}",
         "ldap_extended_query": "",
         "ldap_tmpltype": "open",
-        "ldap_attr_user": "cn",
+        # Not cn: Authentik usernames are email addresses, and OPNsense can't
+        # create a local user with "@" in the name (it signed people in with
+        # no pages). configure_ldap_auth.yml gives every Authentik admin this
+        # attribute: the part of their email before the "@".
+        "ldap_attr_user": "opnsenseUsername",
         "ldap_read_properties": "yes",
         "sync_memberof": "yes",
         "ldap_attr_memberof": "memberOf",

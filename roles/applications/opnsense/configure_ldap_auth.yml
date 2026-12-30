@@ -12,6 +12,42 @@
     vault_token_role: vault-admin
     check: false
   tasks:
+    # The name people type on OPNsense's login page: their email before the
+    # "@" (OPNsense user names allow only letters, digits, . - _). Set on
+    # each Authentik admin who has none; an existing value is kept, so it
+    # can be changed by hand in Authentik (user > attributes).
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: The people in Authentik's admins group
+      uri:
+        url: "https://auth.levantine.io/api/v3/core/users/?groups_by_name=admins&is_active=true&page_size=100"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      register: ak_admins
+      no_log: true
+
+    - name: Give each an OPNsense username
+      uri:
+        url: "https://auth.levantine.io/api/v3/core/users/{{ item.pk }}/"
+        method: PATCH
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+        body_format: json
+        # PATCH replaces the whole attributes map: merge into the current one.
+        body:
+          attributes: "{{ item.attributes | combine({'opnsenseUsername': ((item.email or item.username).split('@')[0] | lower | regex_replace('[^a-z0-9._-]', ''))[:32]}) }}"
+      loop: "{{ ak_admins.json.results }}"
+      loop_control:
+        label: "{{ item.username }}"
+      when: not item.attributes.opnsenseUsername | default('')
+      no_log: true
+
     - name: Configure the Authentik LDAP server and the sign-in order
       command: >-
         python3 {{ playbook_dir }}/files/configure_ldap_auth.py
