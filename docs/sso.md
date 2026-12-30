@@ -46,7 +46,8 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 
 ## Adding a person
 
-1. **Create an invitation.** Admin interface, then Directory, Invitations, Create. Set the flow to `levantine-enrollment`, tick single use, and give it an expiry. Send them the link.
+1. **Create an invitation.** Admin interface, then Directory, Invitations, Create. Set the flow to `levantine-enrollment`, leave single use **off**, and give it an expiry of a day or two. Send them the link, and delete the invitation once they've signed up.
+   - **Why not single use:** a single-use invite is spent the moment the link is first opened, before any form is filled in. A chat app's link preview, a security scanner or an abandoned first attempt all use it up, and the person then sees "Invalid invite".
 2. **They sign up.** They enter their name, email and a password, then create a passkey on their phone. Their email address becomes their username. The account lands in `pending` with no access.
 3. **You approve.** You get a "[Levantine Home]" email. Add them to `household`, `family` or `guests`, and remove them from `pending`.
 
