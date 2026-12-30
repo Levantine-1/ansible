@@ -1,0 +1,144 @@
+# Vault sign-in through Authentik (OIDC), and Vault's home address.
+#
+#   - auth/oidc, role `admin`: people in Authentik's `admins` group get the
+#     vault-admin policy (12 h token, like the SSH certificate it is mostly
+#     used for). Authentik's side is the `vault` provider in
+#     roles/applications/authentik/files/blueprints/40-apps.yaml, which also
+#     asks for a passkey used within the last 12 hours.
+#   - https://vault.levantine.io at home: the router answers the name with
+#     service (group_vars/Router, router_local_names) and service's nginx
+#     relays to Vault on the lab network. In the lab the same name still
+#     goes straight to Vault on :8443.
+#
+# Break-glass, unchanged: userpass `admin` + TOTP (1Password), and the
+# AppRoles. Machine access never goes through Authentik.
+#
+# Usage (on service):
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/hashicorp_vault/configure_vault_oidc.yml
+---
+- name: Vault OIDC sign-in through Authentik
+  hosts: service
+  become: yes
+
+  vars:
+    vault_token_role: vault-admin
+    authentik_url: https://auth.levantine.io
+    vault_oidc_client_id: vault
+    vault_oidc_redirect_uris:
+      - https://vault.levantine.io/ui/vault/auth/oidc/oidc/callback
+      - https://vault.levantine.io:8443/ui/vault/auth/oidc/oidc/callback
+      - http://localhost:8250/oidc/callback
+    vault_headers:
+      X-Vault-Token: "{{ hashicorp_vault_token }}"
+
+  tasks:
+    # --- the client secret: Authentik generated it, read it from its API ----
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers: "{{ vault_headers }}"
+      register: ak_app
+      no_log: true
+
+    - name: Find the vault OIDC provider in Authentik
+      uri:
+        url: "{{ authentik_url }}/api/v3/providers/oauth2/?client_id={{ vault_oidc_client_id }}"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      register: ak_provider
+      no_log: true
+
+    - name: Fail unless the provider exists (apply the authentik role first)
+      assert:
+        that: ak_provider.json.results | length == 1
+        fail_msg: "No OIDC provider with client_id {{ vault_oidc_client_id }} in Authentik"
+
+    # --- Vault: the auth method, its config and the admin role ---------------
+    - name: Check which auth methods are enabled
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth"
+        headers: "{{ vault_headers }}"
+      register: vault_auth
+
+    - name: Enable the oidc auth method
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth/oidc"
+        method: POST
+        headers: "{{ vault_headers }}"
+        body_format: json
+        body:
+          type: oidc
+          description: People, through Authentik (auth.levantine.io)
+        status_code: 204
+      when: "'oidc/' not in vault_auth.json.data"
+
+    # Shown as a tab on Vault's sign-in page.
+    - name: List it on the sign-in page
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/sys/auth/oidc/tune"
+        method: POST
+        headers: "{{ vault_headers }}"
+        body_format: json
+        body:
+          listing_visibility: unauth
+        status_code: 204
+
+    - name: Point it at Authentik
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/oidc/config"
+        method: POST
+        headers: "{{ vault_headers }}"
+        body_format: json
+        body:
+          oidc_discovery_url: "{{ authentik_url }}/application/o/vault/"
+          oidc_client_id: "{{ vault_oidc_client_id }}"
+          oidc_client_secret: "{{ ak_provider.json.results[0].client_secret }}"
+          default_role: admin
+        status_code: 204
+      no_log: true
+
+    - name: The admin role
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/auth/oidc/role/admin"
+        method: POST
+        headers: "{{ vault_headers }}"
+        body_format: json
+        body:
+          role_type: oidc
+          user_claim: email
+          groups_claim: groups
+          # Authentik already refuses anyone outside `admins`; Vault checks
+          # it again.
+          bound_claims:
+            groups: [admins]
+          oidc_scopes: [openid, email, profile]
+          allowed_redirect_uris: "{{ vault_oidc_redirect_uris }}"
+          token_policies: [vault-admin]
+          token_ttl: 12h
+          token_max_ttl: 16h
+        status_code: 204
+
+- name: vault.levantine.io at home (service relays to Vault)
+  hosts: service
+  become: yes
+  tasks:
+    - name: Deploy the vault.levantine.io vhost
+      template:
+        src: templates/vault-home.conf.j2
+        dest: /etc/nginx/conf.d/vault-home.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: vault_vhost
+
+    - name: Test the nginx configuration
+      command: nginx -t
+      changed_when: false
+      when: vault_vhost.changed
+
+    - name: Reload nginx
+      systemd:
+        name: nginx
+        state: reloaded
+      when: vault_vhost.changed

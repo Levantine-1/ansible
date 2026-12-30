@@ -1,0 +1,34 @@
+# Managed by ansible (roles/applications/hashicorp_vault/configure_vault_oidc.yml).
+#
+# https://vault.levantine.io from the home network. The router answers the
+# name with service (group_vars/Router, router_local_names); this relays to
+# Vault on the lab network, where the same name resolves to Vault itself
+# (:8443). Vault does its own sign-in: "OIDC" (Authentik, admins) or the
+# break-glass userpass + TOTP. Replaces the old /vault/ sub-path on
+# service.levantine.io, which needed HTML rewriting and broke sign-in
+# callbacks.
+
+server {
+    listen 80;
+    server_name vault.levantine.io;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name vault.levantine.io;
+
+    ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
+
+    location / {
+        proxy_pass https://vault.levantine.io:8443;
+        proxy_ssl_server_name on;
+        proxy_ssl_name vault.levantine.io;
+        proxy_set_header Host vault.levantine.io;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 300s;
+    }
+}

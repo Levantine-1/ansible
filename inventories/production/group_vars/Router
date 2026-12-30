@@ -24,6 +24,7 @@ router_local_names:
   immich.levantine.io: 10.69.69.50
   livecam.levantine.io: 10.69.69.50
   auth.levantine.io: 10.69.69.50       # sign-in (roles/applications/authentik)
+  vault.levantine.io: 10.69.69.50      # Vault UI (hashicorp_vault/configure_vault_oidc.yml); lab uses :8443
 
 # Public names under this domain may point at home addresses (service, files,
 # clipboard, *-lan, the Proxmox hosts...). dnsmasq otherwise drops such
