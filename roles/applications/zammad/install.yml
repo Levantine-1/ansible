@@ -40,21 +40,80 @@
       args:
         chdir: /opt/zammad
 
-    # Header SSO, so home-LAN browsers skip the login (2026-11-10): host
-    # nginx sends X-Forwarded-User on /auth/sso, and only for LAN clients
-    # (ops_dashboard's ops-dashboard.conf.j2, "No-login access"). Safe to
-    # enable here even before ops_dashboard runs: until then nothing sends
-    # that header, and zammad-nginx (the only published path besides
-    # loopback 18081) strips it.
-    - name: Enable Zammad header SSO (auth_sso)
+    # --- sign-in through Authentik (2026-12-30) --------------------------------
+    # Zammad's built-in "OpenID Connect" login against Authentik's `zammad`
+    # provider (public client + PKCE, admins only; roles/applications/
+    # authentik/files/blueprints/40-apps.yaml). Replaces the home-LAN header
+    # SSO (auth_sso), which is switched off. `human-admin` and the API
+    # tokens stay as they are; human-admin is the break-glass login.
+    #
+    # fqdn/http_type: Zammad builds the sign-in callback URL (and links in
+    # emails) from them; they were still the installer's placeholder.
+    - name: Zammad's address, OpenID Connect on, header SSO off
       command: >-
-        docker compose exec -T zammad-railsserver bundle exec rails r
-        'if Setting.get("auth_sso") then puts "auth_sso unchanged" else Setting.set("auth_sso", true); puts "auth_sso enabled" end'
+        docker compose exec -T -e ZAMMAD_OIDC zammad-railsserver bundle exec rails r
+        'c = JSON.parse(ENV["ZAMMAD_OIDC"]);
+         want = {"fqdn" => c["fqdn"], "http_type" => "https", "auth_sso" => false,
+                 "auth_openid_connect" => true, "auth_openid_connect_credentials" => c["credentials"],
+                 "auth_third_party_auto_link_at_inital_login" => true};
+         want.each { |k, v| if Setting.get(k) != v then Setting.set(k, v); puts "changed #{k}" end }'
       args:
         chdir: /opt/zammad
-      register: zammad_auth_sso
-      changed_when: "'auth_sso enabled' in zammad_auth_sso.stdout"
+      environment:
+        ZAMMAD_OIDC: "{{ zammad_oidc | to_json }}"
+      vars:
+        zammad_oidc:
+          fqdn: service.levantine.io:8080
+          credentials:
+            display_name: Levantine
+            identifier: zammad
+            issuer: https://auth.levantine.io/application/o/zammad/
+            uid_field: sub
+            scope: openid email profile
+            pkce: true
+      register: zammad_oidc_settings
+      changed_when: "'changed' in zammad_oidc_settings.stdout"
       # The Rails server may still be booting right after `up -d`.
       retries: 12
       delay: 10
-      until: zammad_auth_sso.rc == 0
+      until: zammad_oidc_settings.rc == 0
+
+    # Someone signing in through OpenID Connect for the first time would be
+    # created as a customer. Authentik's admins are created here first as
+    # Admin + Agent; the first sign-in links to them by email
+    # (auth_third_party_auto_link_at_inital_login above).
+    - name: Read Authentik's API token from Vault
+      set_fact:
+        authentik_api_token: "{{ lookup('hashi_vault', 'secret=kv/data/authentik/app {{ vault_lookup_auth }} url={{ hashicorp.vault.address }}').bootstrap_token }}"
+      no_log: true
+
+    - name: The people in Authentik's admins group
+      uri:
+        url: "https://auth.levantine.io/api/v3/core/users/?groups_by_name=admins&is_active=true&page_size=100"
+        headers:
+          Authorization: "Bearer {{ authentik_api_token }}"
+      register: ak_admins
+      no_log: true
+
+    - name: Authentik admins are Zammad admins and agents
+      command: >-
+        docker compose exec -T -e ZAMMAD_ADMINS zammad-railsserver bundle exec rails r
+        'want_roles = Role.where(name: ["Admin", "Agent"]).pluck(:id);
+         JSON.parse(ENV["ZAMMAD_ADMINS"]).each do |p|;
+           email = p["email"].to_s.downcase; next if email.empty?;
+           u = User.find_by(email: email);
+           if u.nil?;
+             first, last = p["name"].to_s.split(" ", 2);
+             u = User.create!(login: email, email: email, firstname: first.to_s, lastname: last.to_s, active: true, role_ids: want_roles);
+             puts "updated #{email} (created)";
+           elsif (want_roles - u.role_ids).any?;
+             u.update!(role_ids: (u.role_ids + want_roles).uniq);
+             puts "updated #{email} (roles)";
+           end;
+         end'
+      args:
+        chdir: /opt/zammad
+      environment:
+        ZAMMAD_ADMINS: "{{ ak_admins.json.results | to_json }}"
+      register: zammad_admins
+      changed_when: "'updated' in zammad_admins.stdout"

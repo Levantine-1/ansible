@@ -145,6 +145,80 @@ entries:
       group: !Find [authentik_core.group, [name, admins]]
     attrs: {order: 0}
 
+  # --- Semaphore (OIDC) ---------------------------------------------------------
+  # SEMAPHORE_OIDC_PROVIDERS (roles/applications/semaphore); the secret is read
+  # from Authentik's API by that role.
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider-semaphore
+    identifiers:
+      name: semaphore
+    attrs:
+      client_type: confidential
+      client_id: semaphore
+      grant_types: [authorization_code, refresh_token]
+      authorization_flow: !Find [authentik_flows.flow, [slug, levantine-admin-authorization]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      redirect_uris:
+        - {matching_mode: strict, url: "https://service.levantine.io:3000/api/auth/oidc/authentik/redirect"}
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+
+  - model: authentik_core.application
+    id: app-semaphore
+    identifiers:
+      slug: semaphore
+    attrs:
+      name: Semaphore
+      provider: !KeyOf provider-semaphore
+      meta_launch_url: https://service.levantine.io:3000/
+      meta_description: Ansible job runner (admins)
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-semaphore
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+
+  # --- Zammad (OIDC) -------------------------------------------------------------
+  # Zammad's "OpenID Connect" login (roles/applications/zammad) is a public
+  # client with PKCE: no secret.
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider-zammad
+    identifiers:
+      name: zammad
+    attrs:
+      client_type: public
+      client_id: zammad
+      grant_types: [authorization_code, refresh_token]
+      authorization_flow: !Find [authentik_flows.flow, [slug, levantine-admin-authorization]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      redirect_uris:
+        - {matching_mode: strict, url: "https://service.levantine.io:8080/auth/openid_connect/callback"}
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+
+  - model: authentik_core.application
+    id: app-zammad
+    identifiers:
+      slug: zammad
+    attrs:
+      name: Zammad
+      provider: !KeyOf provider-zammad
+      meta_launch_url: https://service.levantine.io:8080/
+      meta_description: Tickets (admins)
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-zammad
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+
   # --- the embedded outpost serves every forward-auth provider ---------------
   # Keep this list complete: it replaces the outpost's provider list.
   - model: authentik_outposts.outpost

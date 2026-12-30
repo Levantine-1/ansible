@@ -40,6 +40,8 @@ services:
       SEMAPHORE_ADMIN_EMAIL: admin@levantine.io
       SEMAPHORE_ADMIN_PASSWORD: "{{ semaphore_secrets.admin_password }}"
       SEMAPHORE_ACCESS_KEY_ENCRYPTION: "{{ semaphore_secrets.access_key_encryption }}"
+      # "Sign in with Levantine" (Authentik, admins only; set by install.yml).
+      SEMAPHORE_OIDC_PROVIDERS: '{{ semaphore_oidc_providers | to_json }}'
     volumes:
       - semaphore-data:/etc/semaphore
 
