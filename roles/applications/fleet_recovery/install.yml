@@ -5,7 +5,7 @@
 # header for what it does and doesn't do.
 #
 # Runs on `service`, the control plane -- it boots 4th on 3800XT (after
-# opnsense, pi-hole, vault; terraform/proxmox startup blocks) and is the
+# opnsense, vault; terraform/proxmox startup blocks) and is the
 # only VM that can reach both hypervisors and every guest. A boot-time timer
 # fires 2 minutes after boot, then every 15 minutes; on a healthy fleet each
 # run exits within seconds and opens nothing.

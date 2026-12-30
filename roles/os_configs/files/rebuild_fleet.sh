@@ -10,7 +10,7 @@
 # `terraform state list` each run, so it stays in sync automatically as
 # VMs are added/removed from proxmox/vms.tf without editing this script.
 #
-# OPNsense, pi-hole, and vault ARE terraform-managed now (brought in to
+# OPNsense and vault ARE terraform-managed now (brought in to
 # close a real IaC gap), but they're still explicitly excluded below --
 # they're the fleet's critical tier (router/DNS for the whole internal
 # network, secrets, ad-blocking DNS) and none of them has a clean
@@ -54,7 +54,7 @@ TOKEN=$(get_vault_token)
 log "discovering VM resources to destroy (everything under module.proxmox_resources except service)"
 TARGETS=$(sudo terraform state list \
   | grep '^module\.proxmox_resources\.proxmox_virtual_environment_vm\.' \
-  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]|vms\["pi-hole"\]')
+  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]')
 if [ -z "$TARGETS" ]; then
   log "no proxmox VM resources found in state, aborting"
   exit 1
@@ -84,7 +84,7 @@ log "rebuilding fleet"
 # Reuses the SAME $TARGET_ARGS as the destroy above -- this used to be a
 # plain unscoped `terraform apply`, which is a real bug found the hard way:
 # an unscoped apply also picks up ANY other pending drift in the whole
-# config, including on `service`/`opnsense`/`vault`/`pi-hole` if any of
+# config, including on `service`/`opnsense`/`vault` if any of
 # them happen to differ from their live state at the time (e.g. a cpu-type
 # change committed but not yet live-applied) -- exactly the critical tier
 # this script exists to never touch. Re-targeting with the pre-destroy
@@ -110,7 +110,7 @@ sudo terraform apply -auto-approve -parallelism=3 \
 log "discovering current VM resources (post-apply, includes anything new this run)"
 CURRENT_TARGETS=$(sudo terraform state list \
   | grep '^module\.proxmox_resources\.proxmox_virtual_environment_vm\.' \
-  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]|vms\["pi-hole"\]')
+  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]')
 
 log "waiting for SSH on rebuilt hosts"
 HOSTS=$(echo "$CURRENT_TARGETS" \

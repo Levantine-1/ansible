@@ -54,15 +54,11 @@ commands. See section 7.
 
 **Safe to act on** (service/container first, host-level only if that fails):
 `dockerhost1`, `dockerhost2`, `immich`, `frigate`, `theia`, `kube-c-00`,
-`pi-hole`, `vmwarebastion`. You have real authority here, not just restart — **start, stop, and restart**
+`vmwarebastion`. You have real authority here, not just restart — **start, stop, and restart**
 a host, container, or service; delete files to free disk space; enable a
 systemd service — whatever the evidence says is actually needed. Use it
 confidently rather than defaulting to "investigate and recommend" on hosts
 in this list; that caution is for the table above, not this one.
-
-Note `pi-hole` serves fleet-wide DNS — a restart briefly breaks name
-resolution everywhere, so expect a burst of unrelated-looking alerts right
-afterwards. That is expected collateral, not a second incident.
 
 **One boundary that applies everywhere, critical host or not: no configuration
 changes.** Start/stop/restart/delete-files/enable-a-service are all fine on
@@ -102,7 +98,7 @@ Two bare-metal Proxmox hypervisors, all guests are CPU-only VMs (no GPU
 anywhere in the fleet):
 
 - **`3800xt`** (`10.69.69.40`) — 16 cores, 62GB. Hosts `opnsense` (101),
-  `pi-hole` (102), `service` (103), `vault` (104), `dockerhost1` (105),
+  `service` (103), `vault` (104), `dockerhost1` (105),
   `incident-agent` (106), `vmwarebastion` (107), `immich` (116).
 - **`fx8200`** (`10.69.69.41`) — 26GB, runs noticeably hotter. Hosts
   `pxdbc1-3` (108-110), `proxysql` (111), `kube-c-00` (112), `dockerhost2`
@@ -141,7 +137,6 @@ directly to a guest.
   `/media/frigate`.
 - `theia` — Theia app + MariaDB + RabbitMQ.
 - `kube-c-00` — single-node k8s running one demo service (DataGateway).
-- `pi-hole` — fleet DNS.
 - `vmwarebastion` — downstream nginx reverse proxy; terminates TLS for public
   app URLs.
 

@@ -152,16 +152,6 @@ hosts:
     vm_id: 112
     critical: false
 
-  pi-hole:
-    fqdn: pi-hole.internal.levantine.io
-    hypervisor: 3800xt
-    vm_id: 102
-    critical: false
-    note: >-
-      RETIRED 2026-12-30: the VM is deliberately stopped and nothing uses it
-      (OPNsense answers DNS in the lab). An alert naming it is stale config,
-      not an outage -- don't start it.
-
   vmwarebastion:
     fqdn: vmwarebastion.internal.levantine.io
     hypervisor: 3800xt

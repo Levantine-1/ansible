@@ -1,7 +1,5 @@
 # Disaster Recovery
 
-> **pi-hole is retired (2026-12-30):** VM 102 is kept but stopped and doesn't start at boot (`retired` in terraform `proxmox/vms.tf`); it's out of the inventory and `all.yml`. Nothing used it -- OPNsense answers DNS in the lab, the router at home. Skip every pi-hole step below; to bring it back, drop `retired`, apply, and restore the `[PiHole]` inventory group.
-
 Three scenarios, covering different amounts of loss: **A** (rebuild the
 non-critical tier), **B** (physical host gone), and **C** (power outage —
 nothing lost, just everything restarted at once; most common, and the one to
@@ -46,7 +44,6 @@ deliberately testing that the IaC still works).
 |---|---|
 | `opnsense` | Router/DHCP/DNS for all of `192.168.1.0/24`. Losing it cuts off access to everything else, including the ability to fix anything else. |
 | `vault` | Every other host's secrets come from here. No unattended-rebuild path — see Scenario B for why. |
-| `pi-hole` | Lower stakes than the other two, but still deliberately excluded — no reason to churn it in a "just rebuild the broken stuff" pass. |
 | `service` | Runs this rebuild — can't destroy itself mid-orchestration. Also hosts Semaphore, monitoring, the local Docker registry, and (as of 2026-08-22) the fleet's apt/Docker-Hub package cache (`roles/applications/apt_cache_mirror/`) — living here means the cache survives every soft-DR rebuild automatically, no separate exclusion-list entry needed. |
 
 **Non-critical tier — fair game:** `dockerhost1`, `dockerhost2`, `pxdbc1`, `pxdbc2`,
@@ -229,7 +226,7 @@ bootstrap-specific handling. Do not add it to `terraform/proxmox-bootstrap/`:
 that config's value is being minimal and Vault-free, and every VM added to it
 is another thing that must work during the worst possible moment.
 
-Vault, OPNsense, pi-hole, and `service` are the four hosts with no
+Vault, OPNsense, and `service` are the three hosts with no
 dependency on Vault already being up (everything else's terraform reads
 Vault-sourced credentials for AWS/Proxmox both) — `service` belongs in this
 set too, even though it's not "critical tier" in the OPNsense/Vault sense:
@@ -255,11 +252,11 @@ history for the full writeup.
 **The actual fix: `terraform/proxmox-bootstrap/`, a genuinely separate
 terraform configuration** — own directory, own provider block, own local
 state, zero references to Vault or AWS anywhere in it. It creates exactly
-the four VM shells (`vault`, `opnsense`, `pi-hole`, `service`), taking
+the three VM shells (`vault`, `opnsense`, `service`), taking
 Proxmox credentials as plain input variables supplied by hand from the
 fresh Proxmox install's own UI/CLI. See that directory's `README.md` for
 the apply command and, critically, the state-reconciliation step
-afterward (`terraform import` these four into the real `terraform/proxmox`
+afterward (`terraform import` these three into the real `terraform/proxmox`
 state once Vault is back up, so future operations go through the normal
 path again — this bootstrap config is meant to be used once per incident,
 not kept as an ongoing parallel state).
@@ -276,10 +273,6 @@ same as Scenario A needed two live passes before its bugs surfaced.
    ansible + the `community.hashi_vault`/`kubernetes.core` collections
    (see the ansible repo's own README for the exact package list). Every
    command in this stage runs from here.
-
-2. **pi-hole**: fully unattended, nothing bootstrap-specific —
-   `ansible-playbook -i inventories/production/production.ini
-   roles/applications/pi-hole/configure_pi-hole.yml`.
 
 3. **Vault**: install via ansible, then init/unseal by hand with the
    operator's retained keys (this repo never automates that step, on
@@ -423,7 +416,7 @@ Vault:
 
 Boot order within each host is now set too (`terraform/proxmox`, `startup`
 blocks):
-- **3800XT:** opnsense → pi-hole → vault → service → the rest.
+- **3800XT:** opnsense → vault → service → the rest.
 - **FX8200:** pxdbc1-3 → proxysql → kube-c-00 → the rest.
 
 The manual steps below are the **fallback** if `fleet-recovery` itself is
@@ -459,7 +452,7 @@ survive that:
 
 | Comes back by itself | Needs a human |
 |---|---|
-| OPNsense, pi-hole, dockerhost1 + dockerhost2 and all app containers, incident-agent, vmwarebastion, theia, frigate, proxysql, k8s control plane, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design) · **Percona/Galera** (all 3 nodes refuse to start) · DataGateway (crash-loops until Percona is up) · `service`'s home-LAN IP (see step 5) |
+| OPNsense, dockerhost1 + dockerhost2 and all app containers, incident-agent, vmwarebastion, theia, frigate, proxysql, k8s control plane, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design) · **Percona/Galera** (all 3 nodes refuse to start) · DataGateway (crash-loops until Percona is up) · `service`'s home-LAN IP (see step 5) |
 
 ### Steps
 
@@ -637,7 +630,7 @@ IPv6 too, or the TV gets around its DNS filter.
 ## Known gaps (not solved by either scenario)
 
 - **No VM startup ordering across hosts.** Within each host there is now a
-  Proxmox `startup` order (opnsense → pi-hole → vault → service → rest;
+  Proxmox `startup` order (opnsense → vault → service → rest;
   pxdbc → proxysql → kube-c-00 → rest), but the two hosts still boot
   independently. `fleet-recovery` covers the consequences (it waits for
   DNS, retries Galera and DataGateway). Anything else that resolves an

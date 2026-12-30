@@ -12,8 +12,8 @@
 # scope is ever revisited.
 #
 # Also NOT covered: raw curl/wget binary downloads (cri-dockerd,
-# node_exporter, cAdvisor, promtail, github-runner tarball, wireguard-ui,
-# pi-hole's installer) -- these deliberately bypass get_url already (an
+# node_exporter, cAdvisor, promtail, github-runner tarball, wireguard-ui)
+# -- these deliberately bypass get_url already (an
 # ansible-core/Python 3.12+ incompatibility on Proxmox 9/Trixie hosts, see
 # monitoring_agents.yml's comments), so there's no shared proxy mechanism
 # to hook into without much more bespoke per-download work. Measured at
