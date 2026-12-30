@@ -167,14 +167,6 @@
       no_log: true
       register: email_env
 
-    # The LDAP outpost's token, filled in after the first start (below).
-    - name: Placeholder ldap.env until the outpost token is known
-      copy:
-        dest: "{{ authentik_dir }}/ldap.env"
-        content: "# filled in by install.yml\n"
-        mode: "0600"
-        force: false
-
     - name: Deploy the blueprints
       copy:
         src: files/blueprints/
@@ -199,88 +191,6 @@
       until: ak_ready.status in [200, 204]
       retries: 40
       delay: 15
-
-    # --- LDAP outpost and its lookup account (blueprints/50-ldap.yaml) ---------
-    - name: Read the LDAP lookup account's password from Vault
-      uri:
-        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/ldap-opnsense"
-        headers:
-          X-Vault-Token: "{{ hashicorp_vault_token }}"
-        status_code: [200, 404]
-      register: ldap_secret
-      no_log: true
-
-    - name: Create it on first install
-      uri:
-        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/ldap-opnsense"
-        method: POST
-        headers:
-          X-Vault-Token: "{{ hashicorp_vault_token }}"
-        body_format: json
-        body:
-          data:
-            bind_dn: cn=ldap-opnsense,ou=users,dc=ldap,dc=levantine,dc=io
-            password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=40) }}"
-      when: ldap_secret.status == 404
-      no_log: true
-
-    - name: Read it back
-      uri:
-        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/ldap-opnsense"
-        headers:
-          X-Vault-Token: "{{ hashicorp_vault_token }}"
-      register: ldap_secret
-      no_log: true
-
-    # The worker applies blueprints shortly after a change: wait for its objects.
-    - name: Wait for the LDAP outpost and lookup account
-      uri:
-        url: "http://{{ ansible_default_ipv4.address }}:{{ authentik_port }}/api/v3/{{ item }}"
-        headers:
-          Authorization: "Bearer {{ authentik_secret.bootstrap_token }}"
-      register: ldap_objects
-      until: ldap_objects.json.results | length == 1
-      retries: 20
-      delay: 15
-      loop:
-        - outposts/instances/?name__iexact=ldap
-        - core/users/?username=ldap-opnsense
-      no_log: true
-
-    - name: Set the lookup account's password
-      uri:
-        url: "http://{{ ansible_default_ipv4.address }}:{{ authentik_port }}/api/v3/core/users/{{ ldap_objects.results[1].json.results[0].pk }}/set_password/"
-        method: POST
-        headers:
-          Authorization: "Bearer {{ authentik_secret.bootstrap_token }}"
-        body_format: json
-        body:
-          password: "{{ ldap_secret.json.data.data.password }}"
-        status_code: [200, 204]
-      changed_when: false
-      no_log: true
-
-    - name: The LDAP outpost's token
-      uri:
-        url: "http://{{ ansible_default_ipv4.address }}:{{ authentik_port }}/api/v3/core/tokens/ak-outpost-{{ ldap_objects.results[0].json.results[0].pk }}-api/view_key/"
-        headers:
-          Authorization: "Bearer {{ authentik_secret.bootstrap_token }}"
-      register: ldap_token
-      no_log: true
-
-    - name: Deploy ldap.env
-      copy:
-        dest: "{{ authentik_dir }}/ldap.env"
-        content: "AUTHENTIK_TOKEN={{ ldap_token.json.key }}\n"
-        mode: "0600"
-      register: ldap_env
-      no_log: true
-
-    - name: Start the LDAP outpost with its token
-      command: docker compose up -d --force-recreate ldap
-      args:
-        chdir: "{{ authentik_dir }}"
-      when: ldap_env.changed
 
 - name: Authentik entrance and SES key sync (service)
   hosts: service
