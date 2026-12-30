@@ -95,6 +95,16 @@ server {
         add_header Cache-Control "no-store";
     }
 
+    # OPNsense without its password (it has no SSO): ak-gate signs in to it as
+    # sso-proxy and hands over the session (ak_gate.py, opnsense_login).
+    # Admins only -- the gate's default for every path not open to all.
+    location = /__opnsense_login {
+        proxy_pass http://127.0.0.1:{{ ops_dashboard_ak_gate_port }}/opnsense-login;
+        proxy_set_header X-AK-User $ak_user;
+        proxy_set_header X-AK-Groups $ak_groups;
+        add_header Cache-Control "no-store";
+    }
+
     location / {
         try_files $uri $uri/ =404;
         # Revalidate every load: the page holds the app links, and a stale

@@ -99,6 +99,66 @@ c.request("GET", "/whoami", headers={"X-AK-User": "kevin@x", "X-AK-Name": 'K "Q"
 import json  # noqa: E402
 check("whoami JSON", json.loads(c.getresponse().read()), {"user": "kevin@x", "name": 'K "Q"', "groups": ["admins", "family"]})
 
+# --- /opnsense-login against a fake OPNsense login form ------------------------
+class FakeOpnsense(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = b'<form><input type="hidden" name="RndName123" value="tok456" autocomplete="new-password"><input name="usernamefld"></form>'
+        self.send_response(200)
+        self.send_header("Set-Cookie", "PHPSESSID=before; path=/")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        import urllib.parse
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        ok = (form.get("usernamefld") == ["sso-proxy"] and form.get("passwordfld") == ["right"]
+              and form.get("RndName123") == ["tok456"] and "PHPSESSID=before" in (self.headers.get("Cookie") or ""))
+        if ok:
+            self.send_response(302)
+            self.send_header("Set-Cookie", "PHPSESSID=signedin; path=/")
+            self.send_header("Location", "/ui/core/dashboard")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            body = b'<input name="usernamefld">wrong'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+opn = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpnsense)
+threading.Thread(target=opn.serve_forever, daemon=True).start()
+g.OPNSENSE_URL = f"http://127.0.0.1:{opn.server_port}"
+
+
+def opn_login(groups):
+    c = http.client.HTTPConnection("127.0.0.1", gate.server_port, timeout=10)
+    h = {"X-AK-User": "kevin@x", "X-AK-Groups": groups} if groups is not None else {}
+    c.request("GET", "/opnsense-login", headers=h)
+    r = c.getresponse()
+    r.read()
+    return r.status, {k.lower(): v for k, v in r.getheaders()}
+
+
+os.environ["OPNSENSE_SSO_PASSWORD"] = "right"
+st, h = opn_login("household|admins")
+check("opnsense: admin -> 302", st, 302)
+check("opnsense: lands on dashboard", h.get("location"), "/ui/core/dashboard")
+check("opnsense: hands over the signed-in session", (h.get("set-cookie") or "").split(";")[0], "PHPSESSID=signedin")
+check("opnsense: family refused", opn_login("family")[0], 403)
+check("opnsense: no gate headers refused", opn_login(None)[0], 403)
+os.environ["OPNSENSE_SSO_PASSWORD"] = "wrong"
+st, h = opn_login("admins")
+check("opnsense: bad password -> 502", st, 502)
+check("opnsense: no cookie on failure", "set-cookie" in h, False)
+os.environ["OPNSENSE_SSO_PASSWORD"] = ""
+check("opnsense: no password configured -> 502", opn_login("admins")[0], 502)
+
 g.OUTPOST_PORT = 1  # nothing listens there
 check("outpost unreachable -> 502", ask("admin", "/grafana/")[0], 502)
 

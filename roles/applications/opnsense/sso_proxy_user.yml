@@ -1,0 +1,95 @@
+# The OPNsense account service signs in as on behalf of Authentik admins
+# (2026-12-30). OPNsense Community Edition has no SSO, so the OPNsense tile on
+# service.levantine.io goes through the Authentik gate (passkey + admins) and
+# then ak-gate signs in to OPNsense as this account and hands the browser
+# that session (roles/applications/ops_dashboard/files/ak_gate.py,
+# /__opnsense_login). Nobody types this password; it lives only in Vault
+# (kv/opnsense/sso-proxy) and in ak-gate's root-only env file.
+#
+# OPNsense's own log shows changes made this way as `sso-proxy`; who it was
+# is in Authentik's log and service's nginx log. root stays the break-glass
+# login at https://192.168.1.1.
+#
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/opnsense/sso_proxy_user.yml
+# then roles/applications/ops_dashboard/install.yml (it reads the password).
+---
+- name: OPNsense account for the Authentik sign-in proxy
+  hosts: service
+  gather_facts: no
+  vars:
+    vault_token_role: vault-admin
+    opnsense_url: https://192.168.1.1
+    sso_user: sso-proxy
+    vault_headers:
+      X-Vault-Token: "{{ hashicorp_vault_token }}"
+  tasks:
+    - name: Read the proxy account's password from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/opnsense/sso-proxy"
+        headers: "{{ vault_headers }}"
+        status_code: [200, 404]
+      register: sso_secret
+      no_log: true
+
+    - name: Create it on first run
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/opnsense/sso-proxy"
+        method: POST
+        headers: "{{ vault_headers }}"
+        body_format: json
+        body:
+          data:
+            username: "{{ sso_user }}"
+            password: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=40) }}"
+      when: sso_secret.status == 404
+      no_log: true
+
+    - name: Read it back
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/opnsense/sso-proxy"
+        headers: "{{ vault_headers }}"
+      register: sso_secret
+      no_log: true
+
+    - name: OPNsense's API key
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/opnsense/api"
+        headers: "{{ vault_headers }}"
+      register: opn_api
+      no_log: true
+
+    - name: Is the account there already?
+      uri:
+        url: "{{ opnsense_url }}/api/auth/user/search?searchPhrase={{ sso_user }}"
+        url_username: "{{ opn_api.json.data.data.api_key }}"
+        url_password: "{{ opn_api.json.data.data.api_secret }}"
+        force_basic_auth: true
+        validate_certs: false
+      register: opn_users
+      no_log: true
+
+    # add, or set on the existing one: same fields either way. The password
+    # is always (re)set to Vault's copy.
+    - name: The account, in admins, landing on the dashboard
+      uri:
+        url: "{{ opnsense_url }}/api/auth/user/{{ ('set/' ~ existing[0].uuid) if existing else 'add' }}"
+        method: POST
+        url_username: "{{ opn_api.json.data.data.api_key }}"
+        url_password: "{{ opn_api.json.data.data.api_secret }}"
+        force_basic_auth: true
+        validate_certs: false
+        body_format: json
+        body:
+          user:
+            name: "{{ sso_user }}"
+            password: "{{ sso_secret.json.data.data.password }}"
+            group_memberships: "1999"
+            descr: "Authentik sign-in proxy (service.levantine.io); password in Vault kv/opnsense/sso-proxy"
+            landing_page: /ui/core/dashboard
+            disabled: "0"
+      vars:
+        existing: "{{ opn_users.json.rows | selectattr('name', 'equalto', sso_user) | list }}"
+      register: opn_user_saved
+      failed_when: opn_user_saved.json.result | default('') != 'saved'
+      no_log: true

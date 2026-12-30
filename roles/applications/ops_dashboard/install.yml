@@ -136,6 +136,32 @@
         mode: "0755"
       register: ak_gate_script
 
+    # The OPNsense sign-in proxy's password (roles/applications/opnsense/
+    # sso_proxy_user.yml creates it). Without it /__opnsense_login says it
+    # can't sign in and links to OPNsense's own login page.
+    - name: Read the OPNsense sign-in proxy's password from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/opnsense/sso-proxy"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: opn_sso_secret
+      no_log: true
+
+    - name: Deploy the Authentik gate's environment file
+      copy:
+        dest: /etc/ops-dashboard-ak-gate.env
+        owner: root
+        group: www-data
+        mode: "0640"
+        content: |
+          # Managed by ansible (roles/applications/ops_dashboard). Secret.
+          OPNSENSE_URL=https://192.168.1.1
+          OPNSENSE_SSO_USER=sso-proxy
+          OPNSENSE_SSO_PASSWORD={{ opn_sso_secret.json.data.data.password if opn_sso_secret.status == 200 else '' }}
+      register: ak_gate_env
+      no_log: true
+
     - name: Deploy the Authentik gate systemd unit
       copy:
         dest: /etc/systemd/system/ops-dashboard-ak-gate.service
@@ -150,6 +176,7 @@
           Environment=AK_GATE_PORT={{ ops_dashboard_ak_gate_port }}
           Environment=AK_OUTPOST_HOST={{ ops_dashboard_ak_outpost.split(':')[0] }}
           Environment=AK_OUTPOST_PORT={{ ops_dashboard_ak_outpost.split(':')[1] }}
+          EnvironmentFile=/etc/ops-dashboard-ak-gate.env
           ExecStart=/usr/bin/python3 /usr/local/bin/ops_dashboard_ak_gate.py
           Restart=always
           RestartSec=2
@@ -170,7 +197,7 @@
       systemd:
         name: ops-dashboard-ak-gate
         enabled: yes
-        state: "{{ 'restarted' if (ak_gate_script.changed or ak_gate_unit.changed) else 'started' }}"
+        state: "{{ 'restarted' if (ak_gate_script.changed or ak_gate_unit.changed or ak_gate_env.changed) else 'started' }}"
         daemon_reload: "{{ ak_gate_unit.changed }}"
 
     - name: Deploy ops-dashboard nginx site config
