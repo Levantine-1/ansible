@@ -148,6 +148,15 @@
       register: opn_sso_secret
       no_log: true
 
+    - name: Read the router's root login from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/openwrt/admin"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: router_secret
+      no_log: true
+
     - name: Deploy the Authentik gate's environment file
       copy:
         dest: /etc/ops-dashboard-ak-gate.env
@@ -159,6 +168,8 @@
           OPNSENSE_URL=https://192.168.1.1
           OPNSENSE_SSO_USER=sso-proxy
           OPNSENSE_SSO_PASSWORD={{ opn_sso_secret.json.data.data.password if opn_sso_secret.status == 200 else '' }}
+          ROUTER_URL=http://10.69.69.1
+          ROUTER_PASSWORD={{ router_secret.json.data.data.password if router_secret.status == 200 else '' }}
       register: ak_gate_env
       no_log: true
 

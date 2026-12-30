@@ -31,6 +31,10 @@ router_local_names:
 # answers as DNS rebinding.
 router_private_dns_domain: levantine.io
 
+# The only LAN address allowed to reach LuCI (templates/firewall.j2):
+# service, which proxies it behind the Authentik gate.
+router_luci_allowed_ip: 10.69.69.50
+
 router_dhcp_start: 100
 router_dhcp_limit: 50      # .100-.149
 router_dhcp_leasetime: 24h

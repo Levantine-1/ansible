@@ -65,3 +65,28 @@ config rule 'tv_no_dot'
 	option src_mac '{{ router_tv.mac }}'
 	option dest_port '853'
 	option target 'REJECT'
+
+# LuCI only through service (2026-12-30): people open the router from the
+# "Home router" tile on https://service.levantine.io, behind the Authentik
+# passkey gate (admins), which proxies LuCI and signs in for them
+# (roles/applications/ops_dashboard). Everyone else on the LAN is refused
+# on the web ports. SSH (dropbear, keys only) is untouched: it is how Ansible
+# and recovery get in.
+config rule 'luci_only_service'
+	option name 'LuCI-only-from-service'
+	option src 'lan'
+	option proto 'tcp'
+	option family 'ipv4'
+	option src_ip '!{{ router_luci_allowed_ip }}'
+	list dest_port '80'
+	list dest_port '443'
+	option target 'REJECT'
+
+config rule 'luci_no_ipv6'
+	option name 'LuCI-not-over-IPv6'
+	option src 'lan'
+	option proto 'tcp'
+	option family 'ipv6'
+	list dest_port '80'
+	list dest_port '443'
+	option target 'REJECT'

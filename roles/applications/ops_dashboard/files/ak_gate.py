@@ -45,6 +45,9 @@ LISTEN_PORT = int(os.environ.get("AK_GATE_PORT", "5058"))
 OPNSENSE_URL = os.environ.get("OPNSENSE_URL", "https://192.168.1.1")
 OPNSENSE_USER = os.environ.get("OPNSENSE_SSO_USER", "sso-proxy")
 OPNSENSE_LANDING = "/ui/core/dashboard"
+ROUTER_URL = os.environ.get("ROUTER_URL", "http://10.69.69.1")
+ROUTER_USER = os.environ.get("ROUTER_USER", "root")
+ROUTER_LANDING = "/cgi-bin/luci/"
 ADMIN_GROUP = "admins"
 
 # Exact paths open to every signed-in, approved person.
@@ -88,6 +91,8 @@ class Gate(BaseHTTPRequestHandler):
             return self.whoami()
         if self.path == "/opnsense-login":
             return self.opnsense_login()
+        if self.path == "/router-login":
+            return self.router_login()
         headers = {h: self.headers[h] for h in FORWARD_REQUEST if self.headers.get(h)}
         try:
             conn = http.client.HTTPConnection(OUTPOST_HOST, OUTPOST_PORT, timeout=5)
@@ -128,21 +133,33 @@ class Gate(BaseHTTPRequestHandler):
     def opnsense_login(self):
         """GET /__opnsense_login: sign in to OPNsense for an admin the gate let
         through, and hand over the session."""
+        self.hand_over("OPNsense", "/opnsense/", lambda: (
+            "PHPSESSID=" + opnsense_session(OPNSENSE_URL, OPNSENSE_USER,
+                                            os.environ.get("OPNSENSE_SSO_PASSWORD", ""))
+            + "; Path=/", OPNSENSE_LANDING))
+
+    def router_login(self):
+        """GET /__router_login: the same for the router's LuCI."""
+        self.hand_over("the router", "/cgi-bin/luci/", lambda: (
+            "sysauth_http=" + luci_session(ROUTER_URL, ROUTER_USER,
+                                           os.environ.get("ROUTER_PASSWORD", ""))
+            + "; Path=/cgi-bin/luci/", ROUTER_LANDING))
+
+    def hand_over(self, what, own_login, sign_in):
         # nginx fills these from the gate's answer; the gate already required
-        # admins for this path. Checked again so a direct call gets nothing.
+        # admins for these paths. Checked again so a direct call gets nothing.
         if not in_group(self.headers.get("X-AK-Groups", ""), ADMIN_GROUP):
-            return self.page(403, "Only admins can open OPNsense this way.")
+            return self.page(403, f"Only admins can open {what} this way.")
         try:
-            cookie = opnsense_session(OPNSENSE_URL, OPNSENSE_USER,
-                                      os.environ.get("OPNSENSE_SSO_PASSWORD", ""))
+            cookie, landing = sign_in()
         except Exception as exc:  # noqa: BLE001 -- any failure: say so, fall back
-            print(f"opnsense sign-in failed: {exc}", file=sys.stderr, flush=True)
-            return self.page(502, "Couldn't sign in to OPNsense for you. "
-                             '<a href="/opnsense/">Open its own login page</a> instead.')
-        print(f"opnsense session for {self.headers.get('X-AK-User', '?')}", flush=True)
+            print(f"{what} sign-in failed: {exc}", file=sys.stderr, flush=True)
+            return self.page(502, f"Couldn't sign in to {what} for you. "
+                             f'<a href="{own_login}">Open its own login page</a> instead.')
+        print(f"{what} session for {self.headers.get('X-AK-User', '?')}", flush=True)
         self.send_response(302)
-        self.send_header("Location", OPNSENSE_LANDING)
-        self.send_header("Set-Cookie", f"PHPSESSID={cookie}; Path=/; HttpOnly; Secure; SameSite=Lax")
+        self.send_header("Location", landing)
+        self.send_header("Set-Cookie", f"{cookie}; HttpOnly; Secure; SameSite=Lax")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -181,6 +198,20 @@ def opnsense_session(base, username, password):
     if not cookie:
         raise RuntimeError("OPNsense set no session cookie")
     return cookie
+
+
+def luci_session(base, username, password):
+    """Sign in to OpenWrt's LuCI; return the session id (cookie sysauth_http,
+    since service talks plain HTTP to the router). Raises on failure."""
+    import requests
+    if not password:
+        raise RuntimeError("no ROUTER_PASSWORD")
+    r = requests.post(base + "/cgi-bin/luci/", data={"luci_username": username, "luci_password": password},
+                      timeout=10, allow_redirects=False)
+    sid = r.cookies.get("sysauth_http")
+    if r.status_code != 302 or not sid:
+        raise RuntimeError(f"LuCI refused the sign-in (HTTP {r.status_code})")
+    return sid
 
 
 def main():

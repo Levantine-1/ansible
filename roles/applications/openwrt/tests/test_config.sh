@@ -83,8 +83,11 @@ t "router resolves names" '44.1.2.3' $R nslookup example.com 127.0.0.1
 t "exporter has wan counters" 'node_network_receive_bytes_total\{device="wan"\} [0-9]' $PC wget -T 5 -qO- http://10.69.69.1:9100/metrics
 WIP=$($R ip -4 -o a show wan | awk '{print $4}' | cut -d/ -f1)
 for p in 22 53 80 9100; do 
-  t "from the LAN: port $p open" OPEN tcp rt-pc 10.69.69.1 $p
   t "from the internet: port $p closed" TIMEOUT tcp rt-wan "$WIP" $p; done
+for p in 22 53 9100; do t "from the LAN: port $p open" OPEN tcp rt-pc 10.69.69.1 $p; done
+# LuCI only from service (firewall.j2 luci_only_service).
+t "LuCI refused from a LAN client" 'refused' tcp rt-pc 10.69.69.1 80
+t "LuCI open from service" OPEN tcp rt-svc 10.69.69.1 80
 t "no IPv6 announcements" '^0$' $R sh -c 'ps w | grep -c "[o]dhcp"'
 t "sqm upload shaper" 'cake .*bandwidth 100Mbit.*dual-srchost nat' $R tc qdisc show dev wan
 t "sqm download shaper" 'cake .*bandwidth 600Mbit.*dual-dsthost nat.*ingress' $R tc qdisc show dev ifb4wan

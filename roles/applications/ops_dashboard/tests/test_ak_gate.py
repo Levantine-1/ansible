@@ -150,6 +150,7 @@ st, h = opn_login("household|admins")
 check("opnsense: admin -> 302", st, 302)
 check("opnsense: lands on dashboard", h.get("location"), "/ui/core/dashboard")
 check("opnsense: hands over the signed-in session", (h.get("set-cookie") or "").split(";")[0], "PHPSESSID=signedin")
+check("opnsense: cookie for the whole site", "Path=/;" in (h.get("set-cookie") or ""), True)
 check("opnsense: family refused", opn_login("family")[0], 403)
 check("opnsense: no gate headers refused", opn_login(None)[0], 403)
 os.environ["OPNSENSE_SSO_PASSWORD"] = "wrong"
@@ -158,6 +159,46 @@ check("opnsense: bad password -> 502", st, 502)
 check("opnsense: no cookie on failure", "set-cookie" in h, False)
 os.environ["OPNSENSE_SSO_PASSWORD"] = ""
 check("opnsense: no password configured -> 502", opn_login("admins")[0], 502)
+
+# --- /router-login against a fake LuCI -------------------------------------------
+class FakeLuci(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        import urllib.parse
+        form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if form.get("luci_username") == ["root"] and form.get("luci_password") == ["r00t"]:
+            self.send_response(302)
+            self.send_header("Set-Cookie", "sysauth_http=abc123; path=/cgi-bin/luci/; SameSite=strict; HttpOnly")
+            self.send_header("Location", "/cgi-bin/luci/")
+        else:
+            self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+luci = ThreadingHTTPServer(("127.0.0.1", 0), FakeLuci)
+threading.Thread(target=luci.serve_forever, daemon=True).start()
+g.ROUTER_URL = f"http://127.0.0.1:{luci.server_port}"
+
+
+def router_login(groups):
+    c = http.client.HTTPConnection("127.0.0.1", gate.server_port, timeout=10)
+    c.request("GET", "/router-login", headers={"X-AK-User": "kevin@x", "X-AK-Groups": groups})
+    r = c.getresponse()
+    r.read()
+    return r.status, {k.lower(): v for k, v in r.getheaders()}
+
+
+os.environ["ROUTER_PASSWORD"] = "r00t"
+st, h = router_login("admins")
+check("router: admin -> 302 to LuCI", (st, h.get("location")), (302, "/cgi-bin/luci/"))
+check("router: hands over the session", (h.get("set-cookie") or "").split(";")[0], "sysauth_http=abc123")
+check("router: cookie scoped to LuCI", "Path=/cgi-bin/luci/;" in (h.get("set-cookie") or ""), True)
+check("router: guests refused", router_login("guests")[0], 403)
+os.environ["ROUTER_PASSWORD"] = "nope"
+check("router: bad password -> 502", router_login("admins")[0], 502)
 
 g.OUTPOST_PORT = 1  # nothing listens there
 check("outpost unreachable -> 502", ask("admin", "/grafana/")[0], 502)
