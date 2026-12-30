@@ -134,7 +134,7 @@ entries:
     identifiers:
       slug: proxmox
     attrs:
-      name: Proxmox
+      name: Proxmox 3800XT
       provider: !KeyOf provider-proxmox
       meta_launch_url: https://3800xt.internal.levantine.io:8006/
       meta_description: Hypervisors (admins); the other node is fx8200

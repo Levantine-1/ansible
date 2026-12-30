@@ -1,0 +1,74 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# The "My apps" page at https://auth.levantine.io: every person's launcher.
+#   - Sections: `group` on each application -- Home (everyday apps) and
+#     Admin (tools for the admins group).
+#   - Admin tools that sign in through the service page's gate (or have no
+#     login of their own) are plain links here: an application with no
+#     provider, visible only to `admins`. Opening one still goes through the
+#     gate (passkey within 12 hours, admins only), so a link grants nothing.
+# Apps with a sign-in of their own are defined in 40-apps.yaml; this file
+# only places them in a section.
+version: 1
+metadata:
+  name: Levantine - launcher
+entries:
+  # --- sections for the apps defined in 40-apps.yaml --------------------------
+  - {model: authentik_core.application, identifiers: {slug: immich}, attrs: {group: Home}}
+  - {model: authentik_core.application, identifiers: {slug: livecam}, attrs: {group: Home}}
+  - {model: authentik_core.application, identifiers: {slug: files}, attrs: {group: Home}}
+  - {model: authentik_core.application, identifiers: {slug: homeassistant}, attrs: {group: Home}}
+  - {model: authentik_core.application, identifiers: {slug: service-page}, attrs: {group: Home}}
+  - {model: authentik_core.application, identifiers: {slug: vault}, attrs: {group: Admin}}
+  - {model: authentik_core.application, identifiers: {slug: semaphore}, attrs: {group: Admin}}
+  - {model: authentik_core.application, identifiers: {slug: zammad}, attrs: {group: Admin}}
+  - {model: authentik_core.application, identifiers: {slug: proxmox}, attrs: {group: Admin}}
+
+  # --- admin links (no provider; admins only) -----------------------------------
+  - model: authentik_core.application
+    id: link-proxmox-fx8200
+    identifiers: {slug: proxmox-fx8200}
+    attrs: {name: Proxmox FX8200, group: Admin, meta_launch_url: "https://fx8200.internal.levantine.io:8006/", meta_description: "The second hypervisor (sign in: realm Authentik)"}
+  - model: authentik_core.application
+    id: link-grafana
+    identifiers: {slug: grafana}
+    attrs: {name: Grafana, group: Admin, meta_launch_url: "https://service.levantine.io/grafana/", meta_description: "Dashboards: storage, security, network, logs"}
+  - model: authentik_core.application
+    id: link-prometheus
+    identifiers: {slug: prometheus}
+    attrs: {name: Prometheus, group: Admin, meta_launch_url: "https://service.levantine.io/prometheus/", meta_description: "Metrics and scrape targets"}
+  - model: authentik_core.application
+    id: link-alertmanager
+    identifiers: {slug: alertmanager}
+    attrs: {name: Alertmanager, group: Admin, meta_launch_url: "https://service.levantine.io/alertmanager/", meta_description: "Active alerts and silences"}
+  - model: authentik_core.application
+    id: link-chat
+    identifiers: {slug: chat}
+    attrs: {name: Chat, group: Admin, meta_launch_url: "https://service.levantine.io/chat/", meta_description: "Talk to the fleet's local LLM"}
+  - model: authentik_core.application
+    id: link-incidents
+    identifiers: {slug: incidents}
+    attrs: {name: Incident Agent, group: Admin, meta_launch_url: "https://service.levantine.io/incidents/", meta_description: "Status, current ticket and tier toggles"}
+  - model: authentik_core.application
+    id: link-timelapse
+    identifiers: {slug: timelapse}
+    attrs: {name: Timelapse, group: Admin, meta_launch_url: "https://service.levantine.io/timelapse/", meta_description: "Choose cameras and review frames"}
+  - model: authentik_core.application
+    id: link-opnsense
+    identifiers: {slug: opnsense}
+    attrs: {name: OPNsense, group: Admin, meta_launch_url: "https://service.levantine.io/__opnsense_login", meta_description: "Lab firewall (signed in for you)"}
+  - model: authentik_core.application
+    id: link-router
+    identifiers: {slug: home-router}
+    attrs: {name: Home router, group: Admin, meta_launch_url: "https://service.levantine.io/__router_login", meta_description: "OpenWrt / LuCI (signed in for you)"}
+
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-proxmox-fx8200, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-grafana, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-prometheus, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-alertmanager, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-chat, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-incidents, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-timelapse, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-opnsense, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
+  - {model: authentik_policies.policybinding, identifiers: {target: !KeyOf link-router, group: !Find [authentik_core.group, [name, admins]]}, attrs: {order: 0}}
