@@ -62,7 +62,7 @@
     - name: Pick the containers to act on
       set_fact:
         existing_containers: "{{ docker_host.containers | map(attribute='Names') | flatten | map('regex_replace', '^/', '') | list }}"
-        running_containers: "{{ docker_host.containers | selectattr('State', 'equalto', 'running') | map(attribute='Names') | flatten | map('regex_replace', '^/', '') | list }}"
+        running_containers: "{{ docker_host.containers | selectattr('Status', 'match', 'Up ') | map(attribute='Names') | flatten | map('regex_replace', '^/', '') | list }}"
 
     - name: Set the action list
       set_fact:
