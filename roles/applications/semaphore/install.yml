@@ -153,18 +153,30 @@
       register: sem_users
       no_log: true
 
+    - name: Each project's members
+      uri:
+        url: "{{ semaphore_url }}/api/project/{{ item.id }}/users"
+        headers:
+          Cookie: "{{ sem_login.cookies_string }}"
+      loop: "{{ sem_lists.results[1].json }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: sem_members
+      no_log: true
+
+    # The body is built as JSON text so user_id stays a number: a templated
+    # value would be sent as a string, which Semaphore rejects (400).
     - name: Each Authentik admin owns every project
       uri:
-        url: "{{ semaphore_url }}/api/project/{{ item.1.id }}/users"
+        url: "{{ semaphore_url }}/api/project/{{ item.0.item.id }}/users"
         method: POST
         headers:
           Cookie: "{{ sem_login.cookies_string }}"
-        body_format: json
-        body:
-          user_id: "{{ (sem_users.json | selectattr('username', 'equalto', item.0.username) | first).id }}"
-          role: owner
-        status_code: [200, 201, 204, 400, 409]
-      loop: "{{ ak_admins.json.results | product(sem_lists.results[1].json) | list }}"
+          Content-Type: application/json
+        body: "{{ {'user_id': (sem_users.json | selectattr('username', 'equalto', item.1.username) | first).id, 'role': 'owner'} | to_json }}"
+        status_code: [200, 201, 204]
+      loop: "{{ sem_members.results | product(ak_admins.json.results) | list }}"
       loop_control:
-        label: "{{ item.0.username }} -> {{ item.1.name }}"
+        label: "{{ item.1.username }} -> {{ item.0.item.name }}"
+      when: item.1.username not in (item.0.json | map(attribute='username'))
       no_log: true
