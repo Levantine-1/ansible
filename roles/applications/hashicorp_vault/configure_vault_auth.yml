@@ -11,6 +11,9 @@
 #   immich-archive  /etc/immich-archive-approle.env ON THE IMMICH VM (written
 #                 by roles/applications/immich): reads aws/static-creds/
 #                 immich_archive and nothing else
+#   frigate-archive /etc/frigate-archive-approle.env ON THE FRIGATE VM
+#                 (roles/applications/frigate): reads aws/static-creds/
+#                 frigate_archive and nothing else
 # Plus userpass user `admin` (vault-admin policy) for a human login; its
 # password is in 1Password only.
 # Each holder's secret_id is generated only when it has none -- running this
@@ -46,6 +49,10 @@
       # No env_file: its credentials live on the immich VM, not here.
       - name: immich-archive
         policy: immich-archive
+      # Same, for the Frigate export archive: its credentials live on the
+      # frigate VM (written by roles/applications/frigate).
+      - name: frigate-archive
+        policy: frigate-archive
 
   tasks:
     - name: Check which auth methods are already enabled

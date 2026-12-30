@@ -48,6 +48,10 @@
           # each run by immich-s3-archive on the immich VM through the
           # immich-archive AppRole (configure_vault_auth.yml).
           - {name: immich_archive, username: immich_archive}
+          # Upload-only Frigate export archive key (2026-12-30), fetched at
+          # each run by frigate-s3-archive on the frigate VM through the
+          # frigate-archive AppRole (configure_vault_auth.yml).
+          - {name: frigate_archive, username: frigate_archive}
           # SES sender for Authentik's email (2026-12-29). The authentik
           # role turns the current key into an SMTP password; its daily
           # authentik-ses-sync run on service follows Vault's rotations.
