@@ -684,6 +684,19 @@ groups:
             does. Check `journalctl -u immich-s3-archive` there (Vault sealed?
             the immich_archive key? network?).
 
+      - alert: FrigateArchiveStale
+        expr: (time() - frigate_archive_last_success_timestamp > 6 * 3600) or frigate_archive_backlog_bytes > 1e9
+        labels:
+          severity: warning
+        annotations:
+          summary: "Frigate exports' S3 Deep Archive copy is behind"
+          description: >-
+            frigate-s3-archive on the frigate VM hasn't caught up in 6 hours (or
+            over 1 GB is waiting). New exports exist only on Frigate's
+            run-to-failure disk until it does (the cold array copies them
+            nightly). Check `journalctl -u frigate-s3-archive` there (Vault
+            sealed? the frigate_archive key? network?).
+
   # AWS egress (2026-12-29): egress-tracker.py on service accumulates the
   # bastion's ens5 transmit counter per UTC month. The first 100 GiB a month
   # are free; past that it's about $0.09/GB. Dashboard: /grafana/d/network.
