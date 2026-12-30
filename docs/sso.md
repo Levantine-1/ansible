@@ -56,6 +56,7 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 | Semaphore (:3000) | "Sign in with Levantine" (OIDC) | admins | `semaphore/install.yml` |
 | Zammad (:8080) | "Levantine" (OpenID Connect) | admins | `zammad/install.yml` |
 | OPNsense | **Sign-in proxy**: the OPNsense tile (`/__opnsense_login` on service.levantine.io, admins only through the gate) signs in to OPNsense as the local admin `sso-proxy` (password only in Vault, `kv/opnsense/sso-proxy`) and hands you that session. OPNsense's own log shows `sso-proxy`; Authentik and nginx show who. Direct https://192.168.1.1 keeps its normal login (root = break-glass) | admins | `opnsense/sso_proxy_user.yml`, `ops_dashboard` (`ak_gate.py`) |
+| Home router (LuCI) | **Sign-in proxy**: "Home router" tile (`/__router_login`, admins only through the gate) signs in to LuCI as root (password in Vault `kv/openwrt/admin`); LuCI is proxied at `/cgi-bin/luci`, `/luci-static`, `/ubus` on service.levantine.io. The router's firewall allows its web ports only from service (IPv4) and not at all over IPv6. Break-glass: SSH to the router with the automation key from service | admins | `ops_dashboard`, `openwrt/templates/firewall.j2` |
 
 Every admin app asks for a passkey again when the last one was over 12 hours ago (`levantine-admin-authorization`).
 
