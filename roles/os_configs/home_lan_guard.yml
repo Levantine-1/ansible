@@ -1,4 +1,5 @@
-# What the home network may open on `service` and on the Proxmox hosts
+# What the home network may open on `service` and on the Proxmox hosts, and
+# what other lab machines may open on frigate and incident-agent
 # (files/home-lan-guard has the why and the rules; the tasks are in
 # tasks/home_lan_guard.yml). Use --limit to do one host at a time. Two steps, so a mistake can't lock the house out:
 #
@@ -60,5 +61,52 @@
       - 10.69.69.41
       - 10.69.69.50
       - 10.69.69.102
+  tasks:
+    - import_tasks: tasks/home_lan_guard.yml
+
+# Lab-side holes (2026-12-30): admin pages with no login of their own --
+# Frigate's port 5000, go2rtc (1984, sees and changes every camera stream),
+# the incident agent's status/toggles (9098) and the local AI (11434) --
+# were open to every machine on the lab network. Only the machines that use
+# them keep access; everyone else gets SSH (and Frigate's own login on 8971).
+# The same guard script, here with the whole address range in scope.
+- name: Lab guard on frigate
+  hosts: Frigate
+  become: yes
+  gather_facts: no
+  vars:
+    confirm: false
+    home_lan_guard_undo_seconds: 120
+    home_lan_guard_iface: eth0
+    home_lan_guard_net: 0.0.0.0/0
+    home_lan_guard_ports: [22, 8971]
+    # livecam (dockerhost1: Frigate API, go2rtc), service (Prometheus scrapes,
+    # the timelapse capture's go2rtc snapshots), incident-agent (health
+    # checks), the 3800XT's lab bridge (cold-array NFS server, which may call
+    # back) and OPNsense (gateway, DNS).
+    home_lan_guard_trusted:
+      - 192.168.1.1
+      - 192.168.1.31
+      - 192.168.1.50
+      - 192.168.1.51
+      - 192.168.1.253
+  tasks:
+    - import_tasks: tasks/home_lan_guard.yml
+
+- name: Lab guard on incident-agent
+  hosts: IncidentAgent
+  become: yes
+  gather_facts: no
+  vars:
+    confirm: false
+    home_lan_guard_undo_seconds: 120
+    home_lan_guard_iface: eth0
+    home_lan_guard_net: 0.0.0.0/0
+    home_lan_guard_ports: [22]
+    # service (the incidents page and zammad-relay on 9098, Chat on 11434,
+    # Prometheus scrapes) and OPNsense (gateway, DNS).
+    home_lan_guard_trusted:
+      - 192.168.1.1
+      - 192.168.1.50
   tasks:
     - import_tasks: tasks/home_lan_guard.yml
