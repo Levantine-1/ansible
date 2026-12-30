@@ -157,13 +157,10 @@ hosts:
     hypervisor: 3800xt
     vm_id: 102
     critical: false
-    # Not critical in the "never touch" sense -- restarting pi-hole is in fact
-    # the normal fix when it wedges -- but worth knowing during triage that
-    # fleet-wide DNS is down while it is restarting, so a burst of unrelated
-    # resolution failures right afterwards is expected, not a second incident.
     note: >-
-      Fleet DNS. A restart briefly breaks name resolution fleet-wide; expect
-      transient collateral alerts immediately after.
+      RETIRED 2026-12-30: the VM is deliberately stopped and nothing uses it
+      (OPNsense answers DNS in the lab). An alert naming it is stale config,
+      not an outage -- don't start it.
 
   vmwarebastion:
     fqdn: vmwarebastion.internal.levantine.io

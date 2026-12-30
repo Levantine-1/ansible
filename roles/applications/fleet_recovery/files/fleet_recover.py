@@ -343,7 +343,7 @@ class Recovery:
     # ---- phase 0 ---------------------------------------------------------
     def phase_preconditions(self):
         if not self.ops.resolves(self.cfg["dns_probe_name"]):
-            self.note(f"Internal DNS isn't answering yet ({self.cfg['dns_probe_name']}); waiting for OPNsense/pi-hole.")
+            self.note(f"Internal DNS isn't answering yet ({self.cfg['dns_probe_name']}); waiting for OPNsense.")
             return WAIT
         iface, want = self.cfg.get("lan_iface"), self.cfg.get("lan_ip")
         if iface and want:

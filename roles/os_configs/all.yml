@@ -60,7 +60,8 @@
 - import_playbook: ../applications/nginx-proxyContainers/configure-jwilder-nginx-proxy-container.yml
 - import_playbook: ../applications/perconaXtraDbCluster/configure_percona_wrapper.yml
 - import_playbook: ../applications/perconaXtraDbCluster/configure_proxysql.yml
-- import_playbook: ../applications/pi-hole/configure_pi-hole.yml
+# pi-hole retired 2026-12-30 (see inventories/production/production.ini):
+# - import_playbook: ../applications/pi-hole/configure_pi-hole.yml
 # incident-agent belongs here, unlike monitoring/ and zammad/ which are only
 # ever run standalone: `incident-agent` is in the non-critical tier, so
 # rebuild_fleet.sh destroys and recreates it during a soft DR, and soft DR

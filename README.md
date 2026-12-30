@@ -63,6 +63,8 @@ This is deliberately the same pattern a future automation/incident-response agen
 
 ### The critical tier: OPNsense, Vault, pi-hole, `service`
 
+> **pi-hole is retired (2026-12-30):** VM 102 is kept but stopped and doesn't start at boot (`retired` in terraform `proxmox/vms.tf`); it's out of the inventory and `all.yml`. Nothing used it -- OPNsense answers DNS in the lab, the router at home. Skip every pi-hole step below; to bring it back, drop `retired`, apply, and restore the `[PiHole]` inventory group.
+
 `opnsense`, `vault`, and `pi-hole` are all terraform-managed now (previously hand-built, imported later to close a real IaC gap), but — along with `service` — they're deliberately never touched by `rebuild-fleet.service`. OPNsense is the router/DHCP/DNS for the whole internal network; Vault holds every other credential in the fleet with no data backup on the VM itself; pi-hole is lower stakes but still excluded on principle; `service` runs the rebuild and can't destroy itself. None of the first three has a clean unattended rebuild path even now that they're declared in terraform — OPNsense in particular still needs a manual ISO install (no cloud-init support, no unattended-install mechanism exists for it).
 
 Vault's secrets and OPNsense's config each have automated daily backups (`vault-secrets-backup.service`/`.timer` and `opnsense-config-backup.service`/`.timer`, same job-scheduler convention as above, both encrypted and uploaded to a private S3 bucket, never to this public repo) with matching restore scripts for actually using them. See **`docs/disaster-recovery.md`** for the full runbooks — both a partial rebuild (non-critical tier only) and a from-scratch rebuild after total physical host loss.

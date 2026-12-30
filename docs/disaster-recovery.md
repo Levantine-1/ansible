@@ -1,5 +1,7 @@
 # Disaster Recovery
 
+> **pi-hole is retired (2026-12-30):** VM 102 is kept but stopped and doesn't start at boot (`retired` in terraform `proxmox/vms.tf`); it's out of the inventory and `all.yml`. Nothing used it -- OPNsense answers DNS in the lab, the router at home. Skip every pi-hole step below; to bring it back, drop `retired`, apply, and restore the `[PiHole]` inventory group.
+
 Three scenarios, covering different amounts of loss: **A** (rebuild the
 non-critical tier), **B** (physical host gone), and **C** (power outage —
 nothing lost, just everything restarted at once; most common, and the one to
