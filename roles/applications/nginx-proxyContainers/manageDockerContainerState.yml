@@ -48,12 +48,42 @@
       loop: "{{ stray_containers }}"
       when: container_action == 'remove_strays'
 
+    # Act only on containers that exist, and on a restart only on those that
+    # are running. Some are stopped on purpose (the file browser while the cold
+    # array is parked; array-client starts it again on attach), and one that
+    # is missing made the stop fail on 2026-12-30, which ended the play before
+    # the start half and left livecam and Home Assistant down all night.
+    - name: Which containers exist on this host
+      community.docker.docker_host_info:
+        containers: true
+        containers_all: true
+      register: docker_host
+
+    - name: Pick the containers to act on
+      set_fact:
+        existing_containers: "{{ docker_host.containers | map(attribute='Names') | flatten | map('regex_replace', '^/', '') | list }}"
+        running_containers: "{{ docker_host.containers | selectattr('State', 'equalto', 'running') | map(attribute='Names') | flatten | map('regex_replace', '^/', '') | list }}"
+
+    - name: Set the action list
+      set_fact:
+        act_on: "{{ container_names | select('in', running_containers if container_action == 'restart' else existing_containers) | list }}"
+        skipped_containers: "{{ container_names | reject('in', running_containers if container_action == 'restart' else existing_containers) | list }}"
+
+    - name: Containers left alone (missing, or stopped on purpose)
+      debug:
+        msg: "{{ skipped_containers }}"
+      when: skipped_containers | length > 0
+
+    # ignore_errors: a failed stop must never skip the start below; the play
+    # still fails at the end so the run shows red.
     - name: Stop Docker containers
       docker_container:
         name: "{{ item }}"
         state: stopped
-      with_items: "{{ container_names }}"
+      loop: "{{ act_on }}"
       when: container_action in ['stop', 'restart']
+      register: stop_result
+      ignore_errors: true
 
       # This is a special container that needs to be started before any other containers, it also needs special treatment
     - name: Start nginx-proxy container
@@ -79,7 +109,11 @@
           '*': ignore
       when:
         - container_action in ['start', 'restart']
-        - "'nginx-proxy' in container_names"
+        # A plain start may create nginx-proxy from scratch; a restart only
+        # brings back the one it stopped.
+        - "'nginx-proxy' in (container_names if container_action == 'start' else act_on)"
+      register: nginx_start_result
+      ignore_errors: true
 
     - name: Start Docker containers
       docker_container:
@@ -98,8 +132,18 @@
         # Changing a container's config is the deploy playbook's job.
         comparisons:
           '*': ignore
-      loop: "{{ container_names }}"
+      loop: "{{ act_on }}"
       when:
         - container_action in ['start', 'restart']
         - item != 'nginx-proxy'
+      register: start_result
+      ignore_errors: true
+
+    - name: Fail if any stop or start failed
+      assert:
+        that:
+          - not (stop_result.failed | default(false))
+          - not (nginx_start_result.failed | default(false))
+          - not (start_result.failed | default(false))
+        fail_msg: "A container failed to stop or start; see the tasks above."
 

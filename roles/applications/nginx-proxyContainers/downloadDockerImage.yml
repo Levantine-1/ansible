@@ -92,5 +92,7 @@
     # `prune -a` deletes it. That happened on 2026-10-25: a livecam deploy
     # removed it and timelapse capture failed for ~22 hours. Images labelled
     # org.levantine.keep=true are exempt.
-    - name: Prune Docker
-      command: docker system prune -af --filter "label!=org.levantine.keep=true"
+    # Images and build cache only: `system prune` would also delete stopped
+    # containers (see deployDockerImage.yml).
+    - name: Prune Docker images and build cache
+      shell: docker image prune -af --filter "label!=org.levantine.keep=true" && docker builder prune -af

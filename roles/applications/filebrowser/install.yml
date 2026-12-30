@@ -79,15 +79,21 @@
       when: fb_secret.status == 200
       no_log: true
 
-    - name: Fail unless the files share is mounted
+    # Parked array (the usual state outside the nightly window): the container
+    # is still created, but left stopped -- the cold array's attach step only
+    # runs `docker start filebrowser`, so the container must exist for it.
+    - name: Is the files share mounted?
       command: mountpoint -q /mnt/array-files
+      register: fb_share
       changed_when: false
+      failed_when: false
 
     - name: The shared folder on the files share
       file:
         path: /mnt/array-files/shared
         state: directory
         mode: "0777"
+      when: fb_share.rc == 0
 
     - name: Pull the image
       community.docker.docker_image:
@@ -143,7 +149,7 @@
       community.docker.docker_container:
         name: filebrowser
         image: "{{ fb_image }}"
-        state: started
+        state: "{{ 'started' if fb_share.rc == 0 else 'present' }}"
         restart_policy: unless-stopped
         user: "{{ fb_uid }}:{{ fb_uid }}"
         command: >-
@@ -170,6 +176,7 @@
       until: fb_up.status == 200
       retries: 20
       delay: 3
+      when: fb_share.rc == 0
 
 
 - name: File browser LAN relay (service)

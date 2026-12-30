@@ -109,5 +109,11 @@
         comparisons:
           env: strict
 
-    - name: Prune Docker
-      command: docker system prune -af
+    # Images and build cache only -- never `docker system prune`, which also
+    # deletes STOPPED containers. Containers that are stopped on purpose (the
+    # file browser while the cold array is parked) were wiped by it on
+    # 2026-12-29, and the nightly restart then failed on the missing one and
+    # left livecam and Home Assistant down. `image prune -a` keeps any image a
+    # container still uses, running or stopped.
+    - name: Prune Docker images and build cache
+      shell: docker image prune -af && docker builder prune -af
