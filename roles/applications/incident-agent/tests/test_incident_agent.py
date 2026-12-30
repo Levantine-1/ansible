@@ -1286,9 +1286,9 @@ print("\n== same-host multi-alert clustering (2026-08-25) ==")
 # specifically to make this testable in isolation.
 _hc_window = config.storm_config().get("window_seconds", 600)
 
-id_hc_parent, _ = store.enqueue(make_alert("hc0001", alertname="InstanceDown", instance="proxysql.internal.levantine.io:9100"), 400, "400", "proxysql", None, past)
+id_hc_parent, _ = store.enqueue(make_alert("hc0001", alertname="InstanceDown", instance="vmwarebastion.internal.levantine.io:9100"), 400, "400", "vmwarebastion", None, past)
 parent_hc_incident = store.claim_next(limit_running=5)
-id_hc_child, _ = store.enqueue(make_alert("hc0002", alertname="ProbeFailed", instance="proxysql.internal.levantine.io:9100"), 401, "401", "proxysql", None, past)
+id_hc_child, _ = store.enqueue(make_alert("hc0002", alertname="ProbeFailed", instance="vmwarebastion.internal.levantine.io:9100"), 401, "401", "vmwarebastion", None, past)
 child_hc_incident = store.claim_next(limit_running=5)
 
 _link_calls = []
@@ -1300,7 +1300,7 @@ zammad.add_article = lambda ticket_id, subject, body, internal=True, author="scr
     _article_calls.append((subject, author, body)) or {}
 )
 try:
-    was_child = triage._try_host_cluster_child(child_hc_incident, "proxysql", "ProbeFailed", _hc_window)
+    was_child = triage._try_host_cluster_child(child_hc_incident, "vmwarebastion", "ProbeFailed", _hc_window)
     check("second same-host incident within the window is treated as a child", was_child is True)
     check("child links to the parent ticket", _link_calls == [("401", 400)], str(_link_calls))
     check("child gets the redirect note, attributed to the host-cluster detector",
@@ -1322,9 +1322,9 @@ finally:
 
 # A peer OUTSIDE the window is not clustered -- back-date the parent's
 # received_at so it falls outside the same-host window. Distinct host from
-# the scenario above ("hc-window-host" not "proxysql"): store.finish() only
+# the scenario above ("hc-window-host" not "vmwarebastion"): store.finish() only
 # changes state/outcome, not received_at, so id_hc_parent above is still
-# "recent" on proxysql and would otherwise leak in as an eligible parent here.
+# "recent" on vmwarebastion and would otherwise leak in as an eligible parent here.
 id_hc_old, _ = store.enqueue(make_alert("hc0003", alertname="InstanceDown", instance="hc-window-host.internal.levantine.io:9100"), 402, "402", "hc-window-host", None, past)
 old_hc_incident = store.claim_next(limit_running=5)
 conn = store.connect()
@@ -1371,7 +1371,7 @@ finally:
 
 
 print("\n== resume on reassignment (2026-08-25) ==")
-id_resume, _ = store.enqueue(make_alert("resume001", instance="proxysql.internal.levantine.io:9100"), 500, "500", "proxysql", None, past)
+id_resume, _ = store.enqueue(make_alert("resume001", instance="vmwarebastion.internal.levantine.io:9100"), 500, "500", "vmwarebastion", None, past)
 store.finish(id_resume, "unfixable_remotely", "no external connectivity")
 resumed_id = store.requeue_by_ticket_id(500)
 check("requeue_by_ticket_id finds and re-queues the right incident", resumed_id == id_resume, str(resumed_id))
@@ -1387,7 +1387,7 @@ store.finish(id_resume, "test")
 
 # listener.resume() end to end: re-queues, clears the needs-human/
 # physical-intervention tags, posts a confirmation note.
-id_resume2, _ = store.enqueue(make_alert("resume002", instance="proxysql.internal.levantine.io:9100"), 501, "501", "proxysql", None, past)
+id_resume2, _ = store.enqueue(make_alert("resume002", instance="vmwarebastion.internal.levantine.io:9100"), 501, "501", "vmwarebastion", None, past)
 store.finish(id_resume2, "unfixable_remotely", "no external connectivity")
 _remove_tag_calls = []
 _real_remove_tag = zammad.remove_tag
