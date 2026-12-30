@@ -30,6 +30,10 @@
     fb_port: 9099
     fb_uid: 1000
     fb_vault_secret: kv/data/filebrowser/admin
+    # The only host allowed to reach the file browser's port: service, whose
+    # nginx puts the Authentik sign-in in front of it and sets the username
+    # header filebrowser trusts (proxy auth).
+    fb_allowed_source: 192.168.1.50
 
   tasks:
     - name: Skip docker hosts that don't run the file browser
@@ -126,6 +130,8 @@
         --signup=false --branding.name "Home files" --branding.disableExternal
         --disableThumbnails --disableExec --perm.execute=false
         --root /srv --address 0.0.0.0 --port 8080
+        --auth.method=proxy --auth.header=X-Authentik-Username
+        --auth.logoutPage=https://files.levantine.io/outpost.goauthentik.io/sign_out
       changed_when: false
 
     - name: Create or update the admin user
@@ -140,6 +146,74 @@
         FB_PW: "{{ fb_password }}"
       changed_when: false
       no_log: true
+
+    # Sign-in is Authentik's (2026-12-30): filebrowser takes the username from
+    # X-Authentik-Username, which service's nginx sets after the Authentik gate
+    # (templates/files-lan.conf.j2), and creates the user on first visit as a
+    # plain user. Authentik's admins are created here first as filebrowser
+    # admins. The `admin` account above is break-glass: to use it, switch the
+    # login back with `filebrowser config set --auth.method=json` (docs/sso.md).
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: The people in Authentik's admins group
+      uri:
+        url: "https://auth.levantine.io/api/v3/core/users/?groups_by_name=admins&is_active=true&page_size=100"
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      register: ak_admins
+      no_log: true
+
+    - name: Authentik admins are filebrowser admins
+      shell: >-
+        docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} users update "$FB_USER" --perm.admin
+        --database /database/filebrowser.db >/dev/null 2>&1
+        || docker run --rm --user {{ fb_uid }}:{{ fb_uid }} -v {{ fb_dir }}/database:/database
+        --entrypoint filebrowser {{ fb_image }} users add "$FB_USER" "$(head -c 24 /dev/urandom | base64)" --perm.admin
+        --database /database/filebrowser.db
+      environment:
+        FB_USER: "{{ item.username }}"
+      loop: "{{ ak_admins.json.results }}"
+      loop_control:
+        label: "{{ item.username }}"
+      changed_when: false
+
+    # Only service may reach the port: anyone else could send their own
+    # X-Authentik-Username. Docker's published ports bypass INPUT, so this is
+    # a DOCKER-USER rule, kept across reboots and Docker restarts by a unit.
+    - name: Port guard unit (only service reaches the file browser)
+      copy:
+        dest: /etc/systemd/system/filebrowser-port-guard.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Only {{ fb_allowed_source }} (service) may reach the file browser (roles/applications/filebrowser)
+          After=docker.service
+          Requires=docker.service
+          PartOf=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP'
+          ExecStop=/bin/sh -c 'while iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null; do :; done'
+
+          [Install]
+          WantedBy=multi-user.target docker.service
+      register: fb_guard_unit
+
+    - name: Start the port guard
+      systemd:
+        name: filebrowser-port-guard
+        enabled: true
+        state: "{{ 'restarted' if fb_guard_unit.changed else 'started' }}"
+        daemon_reload: "{{ fb_guard_unit.changed }}"
 
     # --- the server -------------------------------------------------------------
     # --disableThumbnails: listing a folder must not read every photo in it

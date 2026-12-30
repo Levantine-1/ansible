@@ -1,0 +1,53 @@
+# Managed by ansible (roles/applications/authentik/install.yml). Do not edit.
+#
+# The Authentik sign-in in front of a vhost on `service` (forward auth).
+# `include /etc/nginx/snippets/authentik-gate.conf;` inside a server block
+# puts every location of it behind auth.levantine.io. Who may enter is
+# Authentik's decision: the host's forward-auth application and its group
+# bindings (files/blueprints/40-apps.yaml). A location that must stay open
+# (an uptime probe) says `auth_request off;`.
+#
+# After the gate: $ak_user (Authentik username), $ak_groups ("a|b"),
+# $ak_email, $ak_name -- set them as upstream headers where an app wants
+# them; nginx always overwrites a client's own copy.
+#
+# service.levantine.io has its own variant (ops_dashboard, ak-gate) because
+# it also checks admin-only paths.
+
+auth_request     /outpost.goauthentik.io/auth/nginx;
+auth_request_set $ak_user   $upstream_http_x_authentik_username;
+auth_request_set $ak_groups $upstream_http_x_authentik_groups;
+auth_request_set $ak_email  $upstream_http_x_authentik_email;
+auth_request_set $ak_name   $upstream_http_x_authentik_name;
+auth_request_set $ak_cookie $upstream_http_set_cookie;
+error_page 401 = @ak_signin;
+
+# The check itself (a subrequest; never reached by browsers).
+location = /outpost.goauthentik.io/auth/nginx {
+    internal;
+    auth_request off;
+    proxy_pass              http://{{ authentik_upstream }}/outpost.goauthentik.io/auth/nginx;
+    proxy_pass_request_body off;
+    proxy_set_header        Content-Length "";
+    proxy_set_header        Host $host;
+    proxy_set_header        X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header        X-Forwarded-For $remote_addr;
+    proxy_set_header        X-Forwarded-Proto $scheme;
+}
+
+# Sign-in start, callback and sign-out.
+location /outpost.goauthentik.io {
+    auth_request off;
+    proxy_pass       http://{{ authentik_upstream }}/outpost.goauthentik.io;
+    proxy_set_header Host $host;
+    proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    add_header       Set-Cookie $ak_cookie;
+}
+
+location @ak_signin {
+    internal;
+    add_header Set-Cookie $ak_cookie;
+    return 302 /outpost.goauthentik.io/start?rd=$scheme://$http_host$request_uri;
+}

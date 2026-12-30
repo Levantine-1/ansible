@@ -230,6 +230,14 @@
     authentik_listen_address: 10.69.69.50
 
   tasks:
+    # The sign-in for other vhosts on this host (Files, ...): they include it.
+    - name: Deploy the Authentik gate snippet
+      template:
+        src: templates/authentik-gate.conf.j2
+        dest: /etc/nginx/snippets/authentik-gate.conf
+        mode: "0644"
+      register: gate_snippet
+
     - name: Deploy the auth.levantine.io vhost
       template:
         src: templates/auth.conf.j2
@@ -245,7 +253,7 @@
       systemd:
         name: nginx
         state: reloaded
-      when: auth_conf.changed
+      when: auth_conf.changed or gate_snippet.changed
 
     - name: Check the vhost reaches Authentik
       command: >-

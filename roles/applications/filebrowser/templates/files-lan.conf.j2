@@ -4,7 +4,12 @@
 # pattern as clipboard-lan / livecam-lan. The app runs on dockerhost1 and
 # browses the cold array; nothing is stored here.
 #
-# Home network only:
+# Signed in through Authentik (2026-12-30): the gate below sends people to
+# auth.levantine.io (household and admins), and filebrowser takes the
+# username from X-Authentik-Username (proxy auth, install.yml), so each person
+# is their own filebrowser user. nginx always sets that header itself.
+#
+# Home network only, as well:
 #   * allows only 10.69.69.0/24, minus OPNsense's NAT address (lab hosts
 #     arrive as 10.69.69.102 and have no business here). The listen lines
 #     stay unbound like every other vhost here (an address-specific listen
@@ -30,12 +35,15 @@ server {
     allow 127.0.0.1;
     deny  all;
 
+    include /etc/nginx/snippets/authentik-gate.conf;
+
     # Uploads arrive in chunks (tus), but allow big single requests too.
     client_max_body_size 5g;
 
     # Uptime probe (blackbox exporter, in a docker network on this host).
     location = /healthz {
         allow all;
+        auth_request off;
         proxy_pass http://{{ fb_upstream }}/health;
     }
 
@@ -45,6 +53,7 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Authentik-Username $ak_user;
         proxy_http_version      1.1;
         proxy_request_buffering off;
         proxy_buffering         off;

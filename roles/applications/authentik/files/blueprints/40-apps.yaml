@@ -219,6 +219,43 @@ entries:
       group: !Find [authentik_core.group, [name, admins]]
     attrs: {order: 0}
 
+  # --- Files (forward auth) --------------------------------------------------------
+  # files.levantine.io on service includes the Authentik gate
+  # (templates/authentik-gate.conf.j2); filebrowser signs people in from the
+  # username the gate passes on (proxy auth, roles/applications/filebrowser).
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider-files
+    identifiers:
+      name: files
+    attrs:
+      mode: forward_single
+      external_host: https://files.levantine.io
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      access_token_validity: days=90
+
+  - model: authentik_core.application
+    id: app-files
+    identifiers:
+      slug: files
+    attrs:
+      name: Files
+      provider: !KeyOf provider-files
+      meta_launch_url: https://files.levantine.io/
+      meta_description: Backups and Frigate exports on the cold array (at home)
+      policy_engine_mode: any
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-files
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-files
+      group: !Find [authentik_core.group, [name, household]]
+    attrs: {order: 1}
+
   # --- the embedded outpost serves every forward-auth provider ---------------
   # Keep this list complete: it replaces the outpost's provider list.
   - model: authentik_outposts.outpost
@@ -227,3 +264,4 @@ entries:
     attrs:
       providers:
         - !KeyOf provider-service
+        - !KeyOf provider-files
