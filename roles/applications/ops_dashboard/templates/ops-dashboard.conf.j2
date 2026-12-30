@@ -1,35 +1,37 @@
-# All the actual proxy rules (Grafana/Prometheus/Alertmanager/chat/OPNsense/
-# Vault) live in the shared, non-templated ops-dashboard-locations.conf,
-# included below by both server blocks that serve this dashboard -- so
-# direct-IP/plain-HTTP access and the HTTPS service.levantine.io vhost stay
-# identical without duplicating that hard-won config twice.
-
+# service.levantine.io: the home page and the admin tools under it, all
+# behind the Authentik sign-in (2026-12-30).
+#
+# How the gate works:
+#   - every request first goes to ak-gate (files/ak_gate.py, 127.0.0.1:{{ ops_dashboard_ak_gate_port }})
+#     through nginx's auth_request. ak-gate asks Authentik's embedded outpost
+#     whether the visitor is signed in, then checks the path: the page itself
+#     is open to every approved person, everything else needs `admins`;
+#   - not signed in: the browser is sent to auth.levantine.io, and back;
+#   - signed in but not allowed: 403;
+#   - Authentik down: 502 for everyone. The break-glass logins are on each
+#     tool's own address (Proxmox, OPNsense on 192.168.1.1, Vault on :8443).
+# Exceptions, outside the gate: /outpost.goauthentik.io (the sign-in
+# callback itself) and /v1/ (Vault's API, which checks its own tokens).
+#
+# Plain HTTP (port 80, any name or the bare IP) only redirects here, plus
+# /v1/ for anything that still calls Vault over HTTP.
 server {
     listen 80 default_server;
     server_name _;
 
-    root /var/www/ops-dashboard;
-    index index.html;
-
     location / {
-        try_files $uri $uri/ =404;
-        # Revalidate every load: the page holds the app links, and a stale
-        # cached copy kept sending browsers to old URLs (2026-11-09).
-        add_header Cache-Control "no-cache";
+        return 301 https://service.levantine.io$request_uri;
     }
 
-    include /etc/nginx/snippets/ops-dashboard-locations.conf;
-}
-
-# service.levantine.io -- a Route53 A record pointing at this host's LAN IP
-# (terraform/route53/hosted_zones/levantine.io.tf), not intended to be
-# reachable outside the house. Scoped to this specific server_name, not
-# default_server, so it doesn't change behavior for direct-IP access or any
-# other hostname someone might use to reach this box on port 80.
-server {
-    listen 80;
-    server_name service.levantine.io;
-    return 301 https://$host$request_uri;
+    location /v1/ {
+        proxy_pass https://vault.levantine.io:8443/v1/;
+        proxy_set_header Host vault.levantine.io;
+        proxy_ssl_server_name on;
+        proxy_ssl_name vault.levantine.io;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
 }
 
 server {
@@ -37,19 +39,68 @@ server {
     server_name service.levantine.io;
 
     # The same wildcard cert every other nginx vhost in the fleet uses
-    # (roles/os_configs/deploySSLCerts.yml already targets this host --
-    # `hosts: Nginx:service` -- so no new cert issuance needed here).
+    # (roles/os_configs/deploySSLCerts.yml already targets this host).
     ssl_certificate     /etc/nginx/certs/levantine.io/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/levantine.io/privkey.pem;
 
     root /var/www/ops-dashboard;
     index index.html;
 
+    # --- the Authentik gate, for every location below unless it opts out ---
+    auth_request /__ak_gate;
+    auth_request_set $ak_user   $upstream_http_x_authentik_username;
+    auth_request_set $ak_groups $upstream_http_x_authentik_groups;
+    auth_request_set $ak_email  $upstream_http_x_authentik_email;
+    auth_request_set $ak_name   $upstream_http_x_authentik_name;
+    auth_request_set $ak_cookie $upstream_http_set_cookie;
+    error_page 401 = @ak_signin;
+
+    location = /__ak_gate {
+        internal;
+        auth_request off;
+        proxy_pass http://127.0.0.1:{{ ops_dashboard_ak_gate_port }}/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+        proxy_set_header X-Original-Method $request_method;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # The outpost's own endpoints: sign-in start, callback, sign-out.
+    location /outpost.goauthentik.io {
+        auth_request off;
+        proxy_pass http://{{ ops_dashboard_ak_outpost }}/outpost.goauthentik.io;
+        proxy_set_header Host $host;
+        proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location @ak_signin {
+        internal;
+        add_header Set-Cookie $ak_cookie;
+        return 302 /outpost.goauthentik.io/start?rd=$scheme://$http_host$request_uri;
+    }
+
+    # Who is signed in, for the page's per-person tiles (index.html.j2).
+    # Proxied, not `return`: return runs before auth_request, when these
+    # variables are still empty (and before the gate has checked anything).
+    location = /__whoami {
+        proxy_pass http://127.0.0.1:{{ ops_dashboard_ak_gate_port }}/whoami;
+        proxy_set_header X-AK-User $ak_user;
+        proxy_set_header X-AK-Name $ak_name;
+        proxy_set_header X-AK-Groups $ak_groups;
+        add_header Cache-Control "no-store";
+    }
+
     location / {
         try_files $uri $uri/ =404;
         # Revalidate every load: the page holds the app links, and a stale
         # cached copy kept sending browsers to old URLs (2026-11-09).
         add_header Cache-Control "no-cache";
+        add_header Set-Cookie $ak_cookie;
     }
 
     include /etc/nginx/snippets/ops-dashboard-locations.conf;
@@ -85,9 +136,10 @@ map $http_upgrade $ops_direct_connection_upgrade {
 
 # No-login access for the home LAN (2026-11-10).
 #
-# Zammad, Semaphore and Grafana sign home-LAN visitors in automatically:
-# nginx supplies the credential (Zammad: its SSO header, on /auth/sso
-# only; Semaphore: an admin API token; Grafana: its auth-proxy header).
+# Zammad and Semaphore sign home-LAN visitors in automatically: nginx
+# supplies the credential (Zammad: its SSO header, on /auth/sso only;
+# Semaphore: an admin API token). Being replaced by Authentik sign-in
+# (docs/sso.md); Grafana's went 2026-12-30.
 # $ops_autologin decides when, and all three conditions must hold:
 #
 #   - the client is on the home LAN (ops_dashboard_autologin_networks) --
@@ -126,12 +178,6 @@ map "$ops_lan_client$ops_own_host$ops_own_origin" $ops_autologin {
     default 0;
 }
 
-# Used by /grafana/ in ops-dashboard-locations.conf. Grafana trusts the
-# header only from 127.0.0.1 (GF_AUTH_PROXY_WHITELIST), i.e. from here.
-map $ops_autologin $ops_grafana_user {
-    1       "{{ ops_dashboard_grafana_autologin_user }}";
-    default "";
-}
 {% macro direct_proxy(app, proto) %}
 {% if app.autologin | default('') == 'zammad_sso' %}
         # A LAN visit to the bare app URL signs in via SSO first.

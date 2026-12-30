@@ -17,7 +17,7 @@ services:
       - --storage.tsdb.retention.size=8GB
       - --web.listen-address=:9090
       - --web.route-prefix=/prometheus/
-      - --web.external-url=http://service.internal.levantine.io/prometheus/
+      - --web.external-url=https://service.levantine.io/prometheus/
 
   alertmanager:
     image: prom/alertmanager:latest
@@ -31,7 +31,7 @@ services:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --web.listen-address=:9093
       - --web.route-prefix=/alertmanager/
-      - --web.external-url=http://service.internal.levantine.io/alertmanager/
+      - --web.external-url=https://service.levantine.io/alertmanager/
 
   blackbox-exporter:
     image: prom/blackbox-exporter:latest
@@ -55,25 +55,23 @@ services:
       GF_SERVER_SERVE_FROM_SUB_PATH: "true"
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: "{{ monitoring_secrets.grafana_admin_password }}"
-      # No login needed (2026-11-07), matching everything else on this
-      # LAN-only ops dashboard (Prometheus, Alertmanager, incidents,
-      # timelapse are all unauthenticated). Anonymous visitors are Editors:
-      # dashboards and Explore work without signing in. The admin account
-      # above is kept for the rare admin-only change (data sources, users)
-      # -- sign in at /grafana/login for those.
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_NAME: "Main Org."
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
-      # Home-LAN visitors through the dashboard's /grafana/ are signed in
-      # as admin, no login (2026-11-10): nginx sets X-WEBAUTH-USER only
-      # for them (ops_dashboard's ops-dashboard.conf.j2, "No-login
-      # access"). The header is honoured only from 127.0.0.1, i.e. that
-      # nginx -- sent straight to :3001 from anywhere else, it's refused.
+      # Loopback only: people reach Grafana through service.levantine.io/grafana/,
+      # behind the Authentik sign-in (ops_dashboard's ak-gate, admins only).
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      # Signed in by the gate (2026-12-30, replacing the home-LAN autologin and
+      # anonymous Editor access): nginx sets X-WEBAUTH-USER to the Authentik
+      # username for requests the gate let through, and only admins get past
+      # the gate on /grafana/. The header is honoured only from 127.0.0.1.
+      # New people are created on first visit as org Admins. The local
+      # `admin` above is the break-glass login (/grafana/login).
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_AUTH_PROXY_ENABLED: "true"
       GF_AUTH_PROXY_HEADER_NAME: X-WEBAUTH-USER
       GF_AUTH_PROXY_HEADER_PROPERTY: username
-      GF_AUTH_PROXY_AUTO_SIGN_UP: "false"
+      GF_AUTH_PROXY_HEADERS: "Email:X-WEBAUTH-EMAIL Name:X-WEBAUTH-NAME"
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
       GF_AUTH_PROXY_WHITELIST: 127.0.0.1
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Admin
       GF_INSTALL_PLUGINS: ""
     volumes:
       - grafana-data:/var/lib/grafana

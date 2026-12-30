@@ -56,6 +56,11 @@
     ops_dashboard_semaphore_autologin_user: admin
     ops_dashboard_grafana_autologin_user: admin
     ops_dashboard_semaphore_token_file: /etc/nginx/ops-secrets/semaphore-token.conf
+    # The Authentik gate in front of service.levantine.io (files/ak_gate.py;
+    # how it works: ops-dashboard.conf.j2). The outpost is Authentik's
+    # embedded one, in the server container (roles/applications/authentik).
+    ops_dashboard_ak_gate_port: 5058
+    ops_dashboard_ak_outpost: dockerhost2.internal.levantine.io:9000
 
   tasks:
     - name: Install nginx
@@ -106,8 +111,7 @@
     - name: Deploy the shared proxy-locations snippet
       # Not templated -- every value in this file is a hardcoded internal
       # address, none of it varies per environment, so a plain copy keeps it
-      # simple. Included by both the HTTP and HTTPS server blocks in
-      # ops-dashboard.conf.j2, so it exists exactly once.
+      # simple. Included by the HTTPS server block in ops-dashboard.conf.j2.
       copy:
         src: files/ops-dashboard-locations.conf
         dest: /etc/nginx/snippets/ops-dashboard-locations.conf
@@ -214,6 +218,53 @@
           }
       notify: reload nginx
       no_log: true
+
+    # --- the Authentik gate: running before nginx starts sending to it ------
+    - name: Deploy the Authentik gate
+      copy:
+        src: files/ak_gate.py
+        dest: /usr/local/bin/ops_dashboard_ak_gate.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: ak_gate_script
+
+    - name: Deploy the Authentik gate systemd unit
+      copy:
+        dest: /etc/systemd/system/ops-dashboard-ak-gate.service
+        content: |
+          [Unit]
+          Description=Ops dashboard: Authentik sign-in and admin check for service.levantine.io
+          After=network.target
+          Before=nginx.service
+
+          [Service]
+          Environment=PYTHONUNBUFFERED=1
+          Environment=AK_GATE_PORT={{ ops_dashboard_ak_gate_port }}
+          Environment=AK_OUTPOST_HOST={{ ops_dashboard_ak_outpost.split(':')[0] }}
+          Environment=AK_OUTPOST_PORT={{ ops_dashboard_ak_outpost.split(':')[1] }}
+          ExecStart=/usr/bin/python3 /usr/local/bin/ops_dashboard_ak_gate.py
+          Restart=always
+          RestartSec=2
+          User=www-data
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+      register: ak_gate_unit
+
+    - name: Start the Authentik gate
+      systemd:
+        name: ops-dashboard-ak-gate
+        enabled: yes
+        state: "{{ 'restarted' if (ak_gate_script.changed or ak_gate_unit.changed) else 'started' }}"
+        daemon_reload: "{{ ak_gate_unit.changed }}"
 
     - name: Deploy ops-dashboard nginx site config
       template:

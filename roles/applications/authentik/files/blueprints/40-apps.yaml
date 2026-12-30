@@ -1,0 +1,71 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# Applications people sign in to through Authentik. Two kinds:
+#   - forward auth (a "proxy provider" in forward_single mode): for apps with
+#     no sign-in of their own. nginx on `service` asks the embedded outpost
+#     whether the visitor is signed in (roles/os_configs/nginx_reverse_proxy/
+#     files/authentik-gate.conf and the ak-gate helper);
+#   - OIDC: for apps that can sign in with OpenID Connect themselves.
+# Who may open an app: its group bindings below (any one group is enough).
+# Every application also shows up on "My apps" at https://auth.levantine.io.
+version: 1
+metadata:
+  name: Levantine - applications
+entries:
+  # --- the service home page (service.levantine.io) --------------------------
+  # Every signed-in, approved person sees the page and their own tiles. The
+  # admin tools under it (Grafana, Prometheus, OPNsense ...) are admins-only;
+  # ak-gate enforces that per path. The 12-hour authorization flow asks for a
+  # passkey again when the last one was used over 12 hours ago.
+  - model: authentik_providers_proxy.proxyprovider
+    id: provider-service
+    identifiers:
+      name: service-page
+    attrs:
+      mode: forward_single
+      external_host: https://service.levantine.io
+      authorization_flow: !Find [authentik_flows.flow, [slug, levantine-admin-authorization]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      access_token_validity: hours=12
+
+  - model: authentik_core.application
+    id: app-service
+    identifiers:
+      slug: service-page
+    attrs:
+      name: Home page
+      provider: !KeyOf provider-service
+      meta_launch_url: https://service.levantine.io/
+      meta_description: Your apps, and the admin tools for admins
+      policy_engine_mode: any
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-service
+      group: !Find [authentik_core.group, [name, admins]]
+    attrs: {order: 0}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-service
+      group: !Find [authentik_core.group, [name, household]]
+    attrs: {order: 1}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-service
+      group: !Find [authentik_core.group, [name, family]]
+    attrs: {order: 2}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-service
+      group: !Find [authentik_core.group, [name, guests]]
+    attrs: {order: 3}
+
+  # --- the embedded outpost serves every forward-auth provider ---------------
+  # Keep this list complete: it replaces the outpost's provider list.
+  - model: authentik_outposts.outpost
+    identifiers:
+      name: authentik Embedded Outpost
+    attrs:
+      providers:
+        - !KeyOf provider-service

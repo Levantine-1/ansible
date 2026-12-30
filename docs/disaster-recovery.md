@@ -192,7 +192,7 @@ lines across, since nothing does it automatically.
   `dockerhost2` the other 8 apps + nginx-proxy, all `Up`. The edge routing
   on `vmwarebastion` (`/etc/nginx/conf.d/00-docker-upstreams.conf`) maps
   each hostname to its host.
-- Prometheus `probe_success` (`http://service.internal.levantine.io/prometheus`):
+- Prometheus `probe_success` (`http://service.internal.levantine.io:9090/prometheus`):
   all blackbox HTTP targets green.
 - `GET /amIAGoodMouse` against DataGateway's NodePort, with thisper's
   token from Vault as `Authorization`, returns `200`.

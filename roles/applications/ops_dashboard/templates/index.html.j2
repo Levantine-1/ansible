@@ -69,18 +69,24 @@
 <body>
 <div class="wrap">
   <h1>{{ ops_dashboard_title | default('Homelab Ops') }}</h1>
-  <p class="subtitle">Jump straight in -- no ports to remember.</p>
+  <p class="subtitle"><span id="who">Jump straight in -- no ports to remember.</span>
+    &middot; <a href="https://auth.levantine.io/if/user/">Your account</a>
+    &middot; <a href="/outpost.goauthentik.io/sign_out">Sign out</a></p>
 
+  <div id="home-section" hidden>
   <div class="section-label">Home services</div>
-  <p class="subtitle" style="margin-top: -0.5rem; font-size: 0.8rem;">The apps for everyone at home. These open on the home network (the LAN names don't work from outside).</p>
+  <p class="subtitle" style="margin-top: -0.5rem; font-size: 0.8rem;">These open on the home network (the LAN names don't work from outside).</p>
   <div class="grid" id="home"></div>
+  </div>
 
+  <div id="admin-section" hidden>
   <div class="section-label">Ops &amp; automation</div>
   <div class="grid" id="proxied"></div>
 
   <div class="section-label">Direct-port links</div>
   <p class="subtitle" style="margin-top: -0.5rem; font-size: 0.8rem;">These apps don't support subpath proxying cleanly, so these open the app directly on its own port.</p>
   <div class="grid" id="direct"></div>
+  </div>
 </div>
 
 <script>
@@ -88,12 +94,14 @@
 
   // Home-network apps on their own names (each relayed by this host's nginx,
   // LAN only). Keep in sync with lan_only_hosts in group_vars/Nginx.
+  // groups: whose page shows the tile (Authentik groups; admins see all).
+  // Only a convenience -- each app checks access itself.
   const home = [
-    { name: "Photos", desc: "Immich: photo and video library", url: "https://immich.levantine.io/" },
-    { name: "Files", desc: "File browser: backups and Frigate exports on the cold array", url: "https://files.levantine.io/" },
-    { name: "Clipboard", desc: "Paste or drop text, photos and files between devices", url: "https://clipboard.levantine.io/" },
-    { name: "Live cameras", desc: "Livecam: watch the cameras", url: "https://livecam.levantine.io/" },
-    { name: "Home Assistant", desc: "The AC and other home controls", url: "https://ha-lan.levantine.io/" },
+    { name: "Photos", desc: "Immich: photo and video library", url: "https://immich.levantine.io/", groups: ["household", "family"] },
+    { name: "Files", desc: "File browser: backups and Frigate exports on the cold array", url: "https://files.levantine.io/", groups: ["household"] },
+    { name: "Clipboard", desc: "Paste or drop text, photos and files between devices", url: "https://clipboard.levantine.io/", groups: ["household"] },
+    { name: "Live cameras", desc: "Livecam: watch the cameras", url: "https://livecam.levantine.io/", groups: ["household", "family"] },
+    { name: "Home Assistant", desc: "The AC and other home controls", url: "https://ha-lan.levantine.io/", groups: ["household"] },
   ];
 
   const proxied = [
@@ -129,15 +137,35 @@
     return a;
   }
 
-  const homeEl = document.getElementById("home");
-  home.forEach(item => homeEl.appendChild(card(item, item.url)));
+  // Who is signed in (the Authentik gate in front of this page; /__whoami
+  // in ops-dashboard.conf.j2). Admins get everything; others their tiles.
+  fetch("/__whoami", { cache: "no-store" })
+    .then(r => r.ok ? r.json() : Promise.reject(r.status))
+    .then(me => {
+      const isAdmin = me.groups.includes("admins");
+      document.getElementById("who").textContent = `Signed in as ${me.name || me.user}`;
 
-  const proxiedEl = document.getElementById("proxied");
-  proxied.forEach(item => proxiedEl.appendChild(card(item, item.path)));
+      const homeEl = document.getElementById("home");
+      const mine = home.filter(i => isAdmin || i.groups.some(g => me.groups.includes(g)));
+      mine.forEach(item => homeEl.appendChild(card(item, item.url)));
+      document.getElementById("home-section").hidden = mine.length === 0;
 
-  const directEl = document.getElementById("direct");
-  direct.forEach(item => directEl.appendChild(card(item,
-    `${window.location.protocol}//${host}:${item.port}`)));
+      if (isAdmin) {
+        const proxiedEl = document.getElementById("proxied");
+        proxied.forEach(item => proxiedEl.appendChild(card(item, item.path)));
+        const directEl = document.getElementById("direct");
+        direct.forEach(item => directEl.appendChild(card(item,
+          `${window.location.protocol}//${host}:${item.port}`)));
+        document.getElementById("admin-section").hidden = false;
+      }
+      if (!isAdmin && mine.length === 0) {
+        document.getElementById("who").textContent +=
+          " -- nothing here for you yet; your apps are also on https://auth.levantine.io";
+      }
+    })
+    .catch(() => {
+      document.getElementById("who").textContent = "Couldn't tell who is signed in; reload the page.";
+    });
 </script>
 </body>
 </html>
