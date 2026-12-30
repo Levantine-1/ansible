@@ -187,6 +187,10 @@
     # Only service may reach the port: anyone else could send their own
     # X-Authentik-Username. Docker's published ports bypass INPUT, so this is
     # a DOCKER-USER rule, kept across reboots and Docker restarts by a unit.
+    # NEW connections only: the replies of an allowed connection come from the
+    # container's address and also carry the original port 9099 -- without
+    # --ctstate NEW they were dropped too (2026-12-30, Files unreachable).
+    # The unit's ExecStop also removes the first version of the rule.
     - name: Port guard unit (only service reaches the file browser)
       copy:
         dest: /etc/systemd/system/filebrowser-port-guard.service
@@ -201,8 +205,8 @@
           [Service]
           Type=oneshot
           RemainAfterExit=yes
-          ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP'
-          ExecStop=/bin/sh -c 'while iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null; do :; done'
+          ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP'
+          ExecStop=/bin/sh -c 'while iptables -D DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null; do :; done; while iptables -D DOCKER-USER -p tcp -m conntrack --ctorigdstport {{ fb_port }} ! -s {{ fb_allowed_source }} -j DROP 2>/dev/null; do :; done'
 
           [Install]
           WantedBy=multi-user.target docker.service
