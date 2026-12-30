@@ -1,5 +1,6 @@
-# What the home network may open on `service` (files/home-lan-guard has the
-# why and the rules). Two steps, so a mistake can't lock the house out:
+# What the home network may open on `service` and on the Proxmox hosts
+# (files/home-lan-guard has the why and the rules; the tasks are in
+# tasks/home_lan_guard.yml). Use --limit to do one host at a time. Two steps, so a mistake can't lock the house out:
 #
 #   1. apply, with the automatic undo running (home_lan_guard_undo_seconds):
 #        ansible-playbook -i inventories/production/production.ini \
@@ -28,77 +29,36 @@
     # the router (syslog/exporter), the Proxmox hosts (promtail, the cold
     # array's Alertmanager call on :9093) and OPNsense's outside address.
     home_lan_guard_trusted:
-      - "{{ router_lan_ip | default('10.69.69.1') }}"
+      - 10.69.69.1
       - 10.69.69.40
       - 10.69.69.41
       - 10.69.69.102
-
   tasks:
-    - name: The guard script
-      copy:
-        src: files/home-lan-guard
-        dest: /usr/local/sbin/home-lan-guard
-        mode: "0755"
+    - import_tasks: tasks/home_lan_guard.yml
 
-    - name: Its settings
-      copy:
-        dest: /etc/default/home-lan-guard
-        mode: "0644"
-        content: |
-          # Managed by ansible (roles/os_configs/home_lan_guard.yml).
-          HLG_IFACE={{ home_lan_guard_iface }}
-          HLG_NET={{ home_lan_guard_net }}
-          HLG_PORTS={{ home_lan_guard_ports | join(',') }}
-          HLG_TRUSTED="{{ home_lan_guard_trusted | join(' ') }}"
-      register: hlg_settings
-
-    - name: Boot unit (enabled only once confirmed)
-      copy:
-        dest: /etc/systemd/system/home-lan-guard.service
-        mode: "0644"
-        content: |
-          [Unit]
-          Description=Home-LAN guard: which service ports the home network may open
-          After=network-online.target docker.service
-          Wants=network-online.target
-
-          [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStart=/usr/local/sbin/home-lan-guard apply
-          ExecStop=/usr/local/sbin/home-lan-guard remove
-
-          [Install]
-          WantedBy=multi-user.target
-      register: hlg_unit
-
-    - name: Reload systemd
-      systemd:
-        daemon_reload: true
-      when: hlg_unit.changed
-
-    - name: Apply, with the automatic undo running
-      command: /usr/local/sbin/home-lan-guard apply {{ home_lan_guard_undo_seconds }}
-      when: not confirm | bool
-
-    - name: How to keep it
-      debug:
-        msg: >-
-          Applied; it removes itself in {{ home_lan_guard_undo_seconds }}s. Check from a
-          home device, then rerun with -e confirm=true.
-      when: not confirm | bool
-
-    - name: Keep it (cancel the undo), and apply at boot
-      command: /usr/local/sbin/home-lan-guard confirm
-      when: confirm | bool
-
-    - name: Start at boot
-      systemd:
-        name: home-lan-guard
-        enabled: true
-      when: confirm | bool
-
-    - name: Start the unit (apply is idempotent)
-      command: systemctl start home-lan-guard
-      when: confirm | bool
-      changed_when: false
+# The Proxmox hosts' home side (vmbr0). The 3800XT's NFS shares for the cold
+# array are served on its lab bridge (vmbr1, 192.168.1.253): not affected.
+- name: Home-LAN guard on the Proxmox hosts
+  hosts: ProxmoxHosts
+  become: yes
+  gather_facts: no
+  vars:
+    confirm: false
+    home_lan_guard_undo_seconds: 120
+    home_lan_guard_iface: vmbr0
+    home_lan_guard_net: 10.69.69.0/24
+    # SSH, and the Proxmox UI (signs in through Authentik; its noVNC console
+    # rides on 8006 too). SPICE (3128), the exporters, promtail and rpcbind
+    # close.
+    home_lan_guard_ports: [22, 8006]
+    # service (Prometheus scrapes, Ansible, Terraform), OPNsense's outside
+    # address (lab machines reach the home LAN through it, NATed), the
+    # router, and the two hosts themselves.
+    home_lan_guard_trusted:
+      - 10.69.69.1
+      - 10.69.69.40
+      - 10.69.69.41
+      - 10.69.69.50
+      - 10.69.69.102
+  tasks:
+    - import_tasks: tasks/home_lan_guard.yml

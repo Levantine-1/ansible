@@ -1,0 +1,72 @@
+# Shared by both plays in ../home_lan_guard.yml. Needs: confirm,
+# home_lan_guard_undo_seconds, home_lan_guard_iface, home_lan_guard_net,
+# home_lan_guard_ports, home_lan_guard_trusted.
+---
+- name: The guard script
+  copy:
+    src: "{{ playbook_dir }}/files/home-lan-guard"
+    dest: /usr/local/sbin/home-lan-guard
+    mode: "0755"
+
+- name: Its settings
+  copy:
+    dest: /etc/default/home-lan-guard
+    mode: "0644"
+    content: |
+      # Managed by ansible (roles/os_configs/home_lan_guard.yml).
+      HLG_IFACE={{ home_lan_guard_iface }}
+      HLG_NET={{ home_lan_guard_net }}
+      HLG_PORTS={{ home_lan_guard_ports | join(',') }}
+      HLG_TRUSTED="{{ home_lan_guard_trusted | join(' ') }}"
+  register: hlg_settings
+
+- name: Boot unit (enabled only once confirmed)
+  copy:
+    dest: /etc/systemd/system/home-lan-guard.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Home-LAN guard: which service ports the home network may open
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/home-lan-guard apply
+      ExecStop=/usr/local/sbin/home-lan-guard remove
+
+      [Install]
+      WantedBy=multi-user.target
+  register: hlg_unit
+
+- name: Reload systemd
+  systemd:
+    daemon_reload: true
+  when: hlg_unit.changed
+
+- name: Apply, with the automatic undo running
+  command: /usr/local/sbin/home-lan-guard apply {{ home_lan_guard_undo_seconds }}
+  when: not confirm | bool
+
+- name: How to keep it
+  debug:
+    msg: >-
+      Applied; it removes itself in {{ home_lan_guard_undo_seconds }}s. Check from a
+      home device, then rerun with -e confirm=true.
+  when: not confirm | bool
+
+- name: Keep it (cancel the undo), and apply at boot
+  command: /usr/local/sbin/home-lan-guard confirm
+  when: confirm | bool
+
+- name: Start at boot
+  systemd:
+    name: home-lan-guard
+    enabled: true
+  when: confirm | bool
+
+- name: Start the unit (apply is idempotent)
+  command: systemctl start home-lan-guard
+  when: confirm | bool
+  changed_when: false

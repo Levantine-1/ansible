@@ -1,0 +1,39 @@
+# The Proxmox hosts' DNS: the home router first, then a public resolver
+# (2026-12-30). They used only 1.1.1.1, so names the router answers locally
+# -- auth.levantine.io above all (Proxmox's "Authentik" sign-in realm) --
+# went out through the AWS bastion instead of staying in the house. The
+# router answers everything else from the same public DNS; 1.1.1.1 is used
+# only when the router doesn't answer.
+#
+# Set through Proxmox itself (Node > System > DNS), which writes
+# /etc/resolv.conf. The search domain is left as it is.
+#
+#   ansible-playbook -i inventories/production/production.ini roles/os_configs/proxmox_dns.yml
+---
+- name: Proxmox hosts use the router for DNS
+  hosts: ProxmoxHosts
+  become: yes
+  gather_facts: no
+  vars:
+    proxmox_dns_servers: ["10.69.69.1", "1.1.1.1"]
+  tasks:
+    - name: Current DNS settings
+      command: pvesh get /nodes/localhost/dns --output-format json
+      register: pve_dns_cmd
+      changed_when: false
+
+    - name: Set them
+      command: >-
+        pvesh set /nodes/localhost/dns
+        --search {{ (pve_dns_cmd.stdout | from_json).search }}
+        --dns1 {{ proxmox_dns_servers[0] }}
+        --dns2 {{ proxmox_dns_servers[1] }}
+      when: >-
+        [(pve_dns_cmd.stdout | from_json).dns1 | default(''), (pve_dns_cmd.stdout | from_json).dns2 | default('')]
+        != proxmox_dns_servers
+
+    - name: auth.levantine.io now resolves to service
+      command: getent hosts auth.levantine.io
+      register: auth_lookup
+      changed_when: false
+      failed_when: "'10.69.69.50' not in auth_lookup.stdout"
