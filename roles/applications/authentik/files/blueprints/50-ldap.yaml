@@ -92,7 +92,7 @@ entries:
       search_mode: cached
       mfa_support: false
     permissions:
-      - permission: search_full_directory
+      - permission: authentik_providers_ldap.search_full_directory
         user: !KeyOf user-ldap-opnsense
 
   - model: authentik_core.application
