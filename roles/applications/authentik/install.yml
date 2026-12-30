@@ -90,7 +90,30 @@
         authentik_secret: "{{ authentik_secret_read.json.data.data }}"
       no_log: true
 
-    # --- SES SMTP credentials (refreshed daily from service) ----------------
+    # --- outgoing mail --------------------------------------------------------
+    # Google Workspace's SMTP relay (smtp-relay.gmail.com) once its login is in
+    # Vault at kv/authentik/smtp ({username, password}: a Workspace account and
+    # its app password; the relay allows any @levantine.io sender). SES stays
+    # as the fallback while that secret doesn't exist: SES was still in its
+    # sandbox (it could only mail @levantine.io), so Workspace replaces it.
+    - name: Read the Google Workspace relay login from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/smtp"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: google_smtp
+      no_log: true
+
+    - name: Use Google Workspace's relay
+      set_fact:
+        authentik_smtp_host: smtp-relay.gmail.com
+        authentik_smtp_username: "{{ google_smtp.json.data.data.username }}"
+        authentik_smtp_password: "{{ google_smtp.json.data.data.password }}"
+      when: google_smtp.status == 200
+      no_log: true
+
+    # --- SES SMTP credentials (fallback; refreshed daily from service) --------
     - name: Read the current ses_smtp key from Vault
       uri:
         url: "{{ hashicorp.vault.address }}/v1/aws/static-creds/ses_smtp"
@@ -98,12 +121,14 @@
           X-Vault-Token: "{{ hashicorp_vault_token }}"
       register: ses_key
       no_log: true
+      when: google_smtp.status != 200
 
     - name: Install the SMTP password helper
       copy:
         src: files/ses_smtp_password.py
         dest: /usr/local/lib/ses_smtp_password.py
         mode: "0755"
+      when: google_smtp.status != 200
 
     - name: Derive the SES SMTP password
       command: /usr/local/lib/ses_smtp_password.py {{ authentik_ses_region }}
@@ -111,13 +136,16 @@
         stdin: "{{ ses_key.json.data.secret_key }}"
       register: ses_smtp_pw
       changed_when: false
+      when: google_smtp.status != 200
       no_log: true
 
     - name: Keep the SMTP login for the template
       set_fact:
+        authentik_smtp_host: "email-smtp.{{ authentik_ses_region }}.amazonaws.com"
         authentik_smtp_username: "{{ ses_key.json.data.access_key }}"
         authentik_smtp_password: "{{ ses_smtp_pw.stdout | trim }}"
       no_log: true
+      when: google_smtp.status != 200
 
     # --- files ----------------------------------------------------------------
     - name: Create the Authentik directories
