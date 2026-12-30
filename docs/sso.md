@@ -31,11 +31,12 @@ Apps are attached to groups as each one moves to SSO (phases 2 and 3).
 
 ## Pages open on the home network without signing in
 
-Some pages are deliberately open to anyone on the home Wi-Fi, without signing in. Each one is read-only, and signing in still gives the full access. They are added one at a time, each by the owner's decision.
+Some pages are deliberately open to anyone on the home Wi-Fi, without signing in. Most are read-only, and signing in still gives the full access; the clipboard is the exception (it is a shared scratch space, with no accounts at all). They are added one at a time, each by the owner's decision.
 
 | Page | What's open at home | How "home" is decided | Off switch |
 |---|---|---|---|
 | livecam (2026-12-29) | live video of every camera: no audio, PTZ, talk, recordings or audit | `X-Homelab-Route: home`, set only by `service`'s nginx; the AWS route overwrites it with `external` | delete `_home_viewer` from `roles/applications/livecam/files/permissions.yml` |
+| clipboard (2026-12-30) | the whole app: paste and drop text and files between devices. Plain HTTP too, for old smart TVs and e-readers that can't sign in (or do modern TLS) | nginx `allow 10.69.69.0/24` (minus OPNsense's NAT address `.102`) on `service`; the AWS bastion refuses the name (`lan_only_hosts`) | put `include /etc/nginx/snippets/authentik-gate.conf;` in `roles/applications/clipboard/templates/clipboard-lan.conf.j2` (old devices then lose access) |
 
 ## Signing in
 
