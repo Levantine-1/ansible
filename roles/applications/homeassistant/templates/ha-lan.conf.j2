@@ -4,9 +4,10 @@
 # pattern: the home LAN can't route to 192.168.1.0/24, service is on both.
 #
 # X-Forwarded-For carries the real home-LAN client address through to HA,
-# which trusts this hop (192.168.1.50) and so skips the login for
-# 10.69.69.0/24 (trusted_networks). Set, not appended, so nothing a client
-# sends in that header survives this hop.
+# which trusts this hop (192.168.1.50), so its logs and login bans see the
+# real device. Set, not appended, so nothing a client sends in that header
+# survives this hop. (Until 2026-12-30 it also let the home LAN skip the
+# login; everyone signs in now.)
 
 server {
     listen 80;

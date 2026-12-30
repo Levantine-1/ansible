@@ -13,16 +13,11 @@ homeassistant:
   # The AC logic lives in packages/ (helpers, scripts, automations together).
   packages: !include_dir_named packages
   auth_providers:
-    # No login from the home network (10.69.69.0/24 -- the user's choice:
-    # any device on the home Wi-Fi gets in). Only works because HA trusts
-    # X-Forwarded-For from exactly the real proxies (.storage/http, written
-    # by the role), so the client IP HA sees is the true one and can't be
-    # forged from outside.
-    - type: trusted_networks
-      trusted_networks:
-        - 10.69.69.0/24
-      allow_bypass_login: true
-    # Normal login everywhere else (https://ha.levantine.io).
+    # A login everywhere, the home network included (2026-12-30, the owner's
+    # decision: the AC is in the baby's room). The home-Wi-Fi bypass
+    # (trusted_networks) is gone. People use "Log in with Levantine" (the
+    # openid block below); HA's own login stays for the owner account
+    # (break-glass, password in Vault kv/homeassistant/admin).
     - type: homeassistant
 
 # "Log in with Levantine" (2026-12-30): Authentik sign-in on this login page,

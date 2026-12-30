@@ -14,8 +14,8 @@
 #
 # Networking: HA sits on a small dedicated docker network (ha_proxy) with
 # nginx-proxy at a fixed address, and trusts X-Forwarded-For from exactly
-# that address (plus the outer proxies). That keeps the login-free home
-# network (trusted_networks) unforgeable -- see configuration.yaml.j2.
+# that address (plus the outer proxies), so HA logs and bans the real client
+# address. Everyone signs in, at home too (configuration.yaml.j2).
 #
 # Usage:
 #   ansible-playbook -i inventories/production/production.ini \
