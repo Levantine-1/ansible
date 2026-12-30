@@ -54,6 +54,16 @@ services:
   zammad-nginx:
     <<: *zammad-service
     command: ["zammad-nginx"]
+    environment:
+      # Everything shared, plus the one below (a plain `environment:` here
+      # would replace the shared map, not extend it).
+      <<: *zammad-environment
+      # Pass on the scheme service's nginx reports (https for browsers on
+      # :8080, http for in-fleet plain callers) instead of this container's
+      # own, which is always http. With http, Rails saw the HTTPS page's
+      # Origin as foreign and rejected the OpenID Connect sign-in POST
+      # (InvalidAuthenticityToken, 2026-12-30). $$ = a literal $ for compose.
+      NGINX_SERVER_SCHEME: "$$http_x_forwarded_proto"
     # Loopback only: nginx on the host owns :8080 and answers it over both
     # HTTP and HTTPS (ops_dashboard's ops-dashboard.conf.j2, upstream_port).
     ports:
