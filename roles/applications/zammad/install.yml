@@ -98,7 +98,8 @@
     - name: Authentik admins are Zammad admins and agents
       command: >-
         docker compose exec -T -e ZAMMAD_ADMINS zammad-railsserver bundle exec rails r
-        'want_roles = Role.where(name: ["Admin", "Agent"]).pluck(:id);
+        'UserInfo.current_user_id = 1;
+         want_roles = Role.where(name: ["Admin", "Agent"]).pluck(:id);
          JSON.parse(ENV["ZAMMAD_ADMINS"]).each do |p|;
            email = p["email"].to_s.downcase; next if email.empty?;
            u = User.find_by(email: email);
