@@ -1,0 +1,90 @@
+#!/bin/sh
+# home-lan-guard: what the home network may open on `service` (2026-12-30).
+# Managed by ansible (roles/os_configs/home_lan_guard.yml); settings in
+# /etc/default/home-lan-guard.
+#
+# Everything with a login lives behind nginx (ports 80/443, the Authentik
+# gate) or signs in itself (Semaphore/Zammad on 3000/3443/8080/8443, SSH with
+# Vault certificates). The monitoring stack, registry, apt cache and the
+# rest listened on every address with no login at all. This closes them to
+# new connections from the home LAN, except from the infrastructure hosts in
+# HLG_TRUSTED (router, Proxmox hosts, OPNsense's outside address).
+#
+# Untouched: the lab network (eth1), WireGuard, localhost, anything arriving
+# from the internet, and traffic service routes between networks -- only
+# connections TO service and to its own Docker containers are filtered.
+#
+#   home-lan-guard apply [SECONDS]  apply; with SECONDS, undo by itself after
+#                                   that long unless `confirm` runs first
+#   home-lan-guard confirm          keep the applied rules (cancel the undo)
+#   home-lan-guard remove           take the rules out
+#   home-lan-guard status           show them
+set -eu
+
+. /etc/default/home-lan-guard   # HLG_IFACE HLG_NET HLG_PORTS HLG_TRUSTED
+CHAIN=HOME-LAN-GUARD
+UNDO_UNIT=home-lan-guard-undo
+
+rules() {  # $1 = iptables or ip6tables, $2 = source match for the jump
+    ipt=$1 src=$2
+    $ipt -N $CHAIN 2>/dev/null || $ipt -F $CHAIN
+    $ipt -A $CHAIN -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+    if [ "$ipt" = iptables ]; then
+        for ip in $HLG_TRUSTED; do $ipt -A $CHAIN -s "$ip" -j RETURN; done
+        $ipt -A $CHAIN -p icmp -j RETURN
+    else
+        $ipt -A $CHAIN -p ipv6-icmp -j RETURN
+    fi
+    $ipt -A $CHAIN -p tcp -m multiport --dports "$HLG_PORTS" -j RETURN
+    $ipt -A $CHAIN -j DROP
+    # INPUT: connections to service itself.
+    $ipt -C INPUT -i "$HLG_IFACE" $src -j $CHAIN 2>/dev/null ||
+        $ipt -I INPUT 1 -i "$HLG_IFACE" $src -j $CHAIN
+    # DOCKER-USER (IPv4 only, where Docker has it): new connections from the
+    # home LAN into containers' published ports (the registry). Only towards
+    # Docker's own bridges, so routed traffic is never touched.
+    if [ "$ipt" = iptables ] && $ipt -L DOCKER-USER -n >/dev/null 2>&1; then
+        for out in docker0 br-+; do
+            $ipt -C DOCKER-USER -i "$HLG_IFACE" $src -o "$out" -j $CHAIN 2>/dev/null ||
+                $ipt -I DOCKER-USER 1 -i "$HLG_IFACE" $src -o "$out" -j $CHAIN
+        done
+    fi
+}
+
+unrules() {
+    ipt=$1 src=$2
+    while $ipt -D INPUT -i "$HLG_IFACE" $src -j $CHAIN 2>/dev/null; do :; done
+    for out in docker0 br-+; do
+        while $ipt -D DOCKER-USER -i "$HLG_IFACE" $src -o "$out" -j $CHAIN 2>/dev/null; do :; done
+    done
+    $ipt -F $CHAIN 2>/dev/null || true
+    $ipt -X $CHAIN 2>/dev/null || true
+}
+
+case "${1:-}" in
+    apply)
+        rules iptables "-s $HLG_NET"
+        rules ip6tables ""
+        if [ -n "${2:-}" ]; then
+            systemctl stop "$UNDO_UNIT.timer" 2>/dev/null || true
+            systemd-run --quiet --unit="$UNDO_UNIT" --on-active="${2}s" /usr/local/sbin/home-lan-guard remove
+            echo "applied; undone in ${2}s unless confirmed"
+        else
+            echo applied
+        fi ;;
+    confirm)
+        systemctl stop "$UNDO_UNIT.timer" 2>/dev/null || true
+        echo confirmed ;;
+    remove)
+        unrules iptables "-s $HLG_NET"
+        unrules ip6tables ""
+        echo removed ;;
+    status)
+        iptables -S $CHAIN 2>/dev/null || echo "not applied (IPv4)"
+        ip6tables -S $CHAIN 2>/dev/null || echo "not applied (IPv6)"
+        iptables -S INPUT | grep $CHAIN || true
+        iptables -S DOCKER-USER 2>/dev/null | grep $CHAIN || true
+        systemctl list-timers --all --no-legend "$UNDO_UNIT.timer" 2>/dev/null || true ;;
+    *)
+        echo "usage: $0 apply [SECONDS]|confirm|remove|status" >&2; exit 2 ;;
+esac
