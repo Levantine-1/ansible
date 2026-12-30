@@ -74,6 +74,9 @@ entries:
     attrs:
       client_type: confidential
       client_id: vault
+      # Authentik 2026.x allows only the grant types listed here; empty means
+      # none ("Invalid grant_type for provider", 2026-12-30).
+      grant_types: [authorization_code, refresh_token]
       authorization_flow: !Find [authentik_flows.flow, [slug, levantine-admin-authorization]]
       invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
