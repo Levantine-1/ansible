@@ -1,0 +1,97 @@
+# Disaster recovery: load Immich's database back from the dump restored out
+# of S3 (2026-12-31). Only for a FRESH, empty Immich -- after Terraform made
+# a new VM and install.yml set Immich up with no photos. It refuses to run
+# against a database that already holds assets.
+#
+# Order (docs/disaster-recovery.md, "Immich from S3"):
+#   1. terraform builds the VM, roles/applications/immich/install.yml sets
+#      Immich up (empty).
+#   2. On the Immich VM, with read credentials (the owner's SSO role, or the
+#      terraform_admin key from Vault) in the AWS environment variables:
+#        immich-s3-restore plan
+#        immich-s3-restore request            # Bulk thaw, up to ~48 h
+#        immich-s3-restore status             # until everything is ready
+#        immich-s3-restore download --dest /mnt/photos
+#   3. This playbook, which loads the newest dump in /mnt/photos/backups:
+#        ansible-playbook -i inventories/production/production.ini \
+#          roles/applications/immich/restore_from_s3.yml -e confirm=restore-immich
+#   4. Sign in and spot-check: the asset count it prints, albums, faces.
+#
+# Untested end to end on purpose: running it needs an empty Immich, i.e. a
+# real disaster or a scratch VM. The download half is tested (2026-12-31).
+- name: Restore Immich's database from the S3 dump
+  hosts: Immich
+  become: yes
+  vars:
+    immich_dir: /opt/immich
+    immich_upload_location: /mnt/photos
+
+  tasks:
+    - name: Only with confirm=restore-immich
+      assert:
+        that: confirm | default('') == 'restore-immich'
+        fail_msg: "This replaces Immich's database. Re-run with -e confirm=restore-immich."
+
+    - name: Find the newest restored dump
+      shell: ls -t {{ immich_upload_location }}/backups/*.sql.gz | head -n 1
+      register: dump
+      changed_when: false
+      failed_when: dump.stdout == ''
+
+    - name: Count assets in the current database
+      command: docker exec immich_postgres psql -U postgres -d immich -tAc "SELECT count(*) FROM asset"
+      register: current_assets
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse to overwrite a database that already has photos
+      assert:
+        that: current_assets.rc != 0 or (current_assets.stdout | trim | int) == 0
+        fail_msg: >-
+          Immich's database already holds {{ current_assets.stdout | trim }} assets.
+          This playbook is only for an empty, freshly installed Immich.
+
+    - name: Stop Immich and remove its (empty) database
+      shell: |
+        set -e
+        docker compose down
+        rm -rf {{ immich_dir }}/postgres
+        docker compose create
+        docker start immich_postgres
+      args:
+        chdir: "{{ immich_dir }}"
+
+    - name: Wait for Postgres
+      command: docker exec immich_postgres pg_isready -U postgres
+      register: ready
+      retries: 30
+      delay: 5
+      until: ready.rc == 0
+      changed_when: false
+
+    # Immich's documented restore: the dump runs against the `postgres`
+    # database, with the search_path fix from Immich's backup docs.
+    - name: Load the dump ({{ dump.stdout }})
+      shell: |
+        set -o pipefail
+        gunzip --stdout "{{ dump.stdout }}" \
+          | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
+          | docker exec -i immich_postgres psql -v ON_ERROR_STOP=0 --dbname=postgres --username=postgres
+      args:
+        executable: /bin/bash
+      register: load
+      changed_when: true
+
+    - name: Start Immich
+      command: docker compose up -d
+      args:
+        chdir: "{{ immich_dir }}"
+
+    - name: Count restored assets
+      command: docker exec immich_postgres psql -U postgres -d immich -tAc "SELECT count(*) FROM asset"
+      register: restored
+      changed_when: false
+
+    - name: Report
+      debug:
+        msg: "Restored {{ restored.stdout | trim }} assets from {{ dump.stdout }}. Sign in and spot-check albums and faces."

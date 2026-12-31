@@ -523,12 +523,15 @@
       command: setfattr -n user.mergerfs.moveonenospc -v ff {{ immich_upload_location }}/.mergerfs
       when: live_mos.stdout | trim != 'ff'
 
-    - name: Install the tier mover and the S3 archiver
+    # immich-s3-restore is the disaster path back from S3 (run by hand, with
+    # read credentials; docs/disaster-recovery.md). Installed everywhere so a
+    # rebuilt Immich VM has it.
+    - name: Install the tier mover, the S3 archiver and the S3 restore tool
       copy:
         src: "files/{{ item }}.py"
         dest: "/usr/local/bin/{{ item }}"
         mode: "0755"
-      loop: [immich-tier-mover, immich-s3-archive]
+      loop: [immich-tier-mover, immich-s3-archive, immich-s3-restore]
 
     # --- S3 Deep Archive: credentials ----------------------------------------
     # The immich-archive AppRole (hashicorp_vault/configure_vault_auth.yml)
