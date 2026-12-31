@@ -101,7 +101,7 @@
     { name: "Files", desc: "File browser: backups and Frigate exports on the cold array", url: "https://files.levantine.io/", groups: ["household"] },
     { name: "Clipboard", desc: "Paste or drop text, photos and files between devices", url: "https://clipboard.levantine.io/", groups: ["household"] },
     { name: "Live cameras", desc: "Livecam: watch the cameras", url: "https://livecam.levantine.io/", groups: ["household", "family"] },
-    { name: "Home Assistant", desc: "The AC and other home controls", url: "https://ha-lan.levantine.io/", groups: ["household"] },
+    { name: "Home Assistant", desc: "The AC and other home controls", url: "https://ha.levantine.io/", groups: ["household"] },
   ];
 
   const proxied = [
@@ -117,6 +117,7 @@
     { name: "Alertmanager", desc: "Active alerts", path: "/alertmanager/" },
     { name: "OPNsense", desc: "Lab firewall admin (signed in for you)", path: "/__opnsense_login" },
     { name: "Home router", desc: "OpenWrt / LuCI (signed in for you)", path: "/__router_login" },
+    { name: "Authentik admin", desc: "Users, groups, invites and who can open which app", path: "https://auth.levantine.io/if/admin/" },
     { name: "Vault", desc: "Secrets management (sign in with OIDC)", path: "https://vault.levantine.io/ui/" },
   ];
 
