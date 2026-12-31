@@ -106,7 +106,26 @@ entries:
         nxt = (http.session.get("authentik/flows/get", {}) or {}).get("next", "")
         if nxt and nxt.rstrip("/") not in ("", "/if/user"):
             return True
-        plan.context["redirect"] = "https://service.levantine.io/"
+        who = plan.context.get("pending_user") or (request.user if request.user.is_authenticated else None)
+        # Where to land (2026-12-31): the service page only works at home
+        # (its public DNS record is the home-LAN address 10.69.69.50, so from
+        # outside the browser just spins). Outside: admins and household get
+        # Authentik's app list (everything there works from anywhere), everyone
+        # else Photos, straight into "Sign in with Levantine".
+        from ipaddress import ip_address, ip_network
+        try:
+            ip = ip_address(str(ak_client_ip))
+        except ValueError:
+            ip = None
+        home = ip is not None and any(ip in ip_network(n) for n in
+                                      ("10.69.69.0/24", "192.168.1.0/24", "76.133.223.238/32"))
+        if home:
+            land = "https://service.levantine.io/"
+        elif who is not None and (ak_is_group_member(who, name="admins") or ak_is_group_member(who, name="household")):
+            land = "https://auth.levantine.io/if/user/"
+        else:
+            land = "https://immich.levantine.io/auth/login?autoLaunch=1"
+        plan.context["redirect"] = land
         return True
 
   # -------------------------------------------------------- login flow ------
@@ -1159,8 +1178,26 @@ entries:
             return False
         user = User.objects.get(pk=pk)
         plan.context["pending_user"] = user
-        # Lands on the service page, like everyone (levantine-landing).
-        plan.context["redirect"] = "https://service.levantine.io/"
+        who = user
+        # Where to land (2026-12-31): the service page only works at home
+        # (its public DNS record is the home-LAN address 10.69.69.50, so from
+        # outside the browser just spins). Outside: admins and household get
+        # Authentik's app list (everything there works from anywhere), everyone
+        # else Photos, straight into "Sign in with Levantine".
+        from ipaddress import ip_address, ip_network
+        try:
+            ip = ip_address(str(ak_client_ip))
+        except ValueError:
+            ip = None
+        home = ip is not None and any(ip in ip_network(n) for n in
+                                      ("10.69.69.0/24", "192.168.1.0/24", "76.133.223.238/32"))
+        if home:
+            land = "https://service.levantine.io/"
+        elif who is not None and (ak_is_group_member(who, name="admins") or ak_is_group_member(who, name="household")):
+            land = "https://auth.levantine.io/if/user/"
+        else:
+            land = "https://immich.levantine.io/auth/login?autoLaunch=1"
+        plan.context["redirect"] = land
         return True
 
   - model: authentik_stages_user_login.userloginstage
