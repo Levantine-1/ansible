@@ -540,6 +540,17 @@ IPv6 too, or the TV gets around its DNS filter.
 
 ## Known gaps (not solved by either scenario)
 
+- **TODO for the DR drill: settle the Terraform drift** (`terraform plan`
+  is not clean on purpose; never run an unscoped `apply` until this is done).
+  Both VMs were hand-built before Terraform described them:
+  - `vault` (VM 104): real CPU type `qemu64`, declared `host`. Apply it as a
+    scheduled stop/start (`qm set 104 --cpu host`, then stop and start); the
+    unseal watchdog unseals Vault within a minute. Optional for Vault itself.
+  - `opnsense` (VM 101): the boot disk is on `sata1`, declared `sata0`; the
+    installer ISO, CD drive and boot order were removed after setup; agent,
+    VGA and OS type differ only cosmetically. Fix the **declaration** in
+    `terraform/proxmox/opnsense.tf` to match the running VM (don't move the
+    router's disk), keeping the ISO as what a fresh rebuild needs.
 - **No VM startup ordering across hosts.** Each host has a Proxmox
   `startup` order (3800XT: opnsense → vault → service → rest), but the two
   hosts boot independently. `fleet-recovery` covers the consequences (it
