@@ -270,7 +270,15 @@
     # No footer links (2026-12-31: three links under the form confused
     # people). "Need an account? Sign up." on the sign-in page leads to the
     # code page, which links to "ask for access".
-    - name: Footer links on the sign-in pages
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: No footer links on the sign-in pages
       uri:
         url: "https://{{ authentik_hostname }}/api/v3/admin/settings/"
         method: PATCH
