@@ -12,6 +12,8 @@
   if (!window.XMLHttpRequest || !document.querySelector || !window.JSON) { return; }
 
   var body = document.body;
+  // "/private" on someone's own clipboard (signed in), "" on the open one.
+  var BASE = location.pathname.indexOf("/private/") === 0 ? "/private" : "";
   var list = document.querySelector(".items");
   var addForm = document.querySelector(".add");
   var textarea = addForm.querySelector("textarea");
@@ -138,7 +140,7 @@
     if (polling) { return; }
     if (!force && document.hidden) { return; }
     polling = true;
-    xhr("GET", "/api/items?rev=" + encodeURIComponent(force ? "" : rev), null, {}, function (status, json) {
+    xhr("GET", BASE + "/api/items?rev=" + encodeURIComponent(force ? "" : rev), null, {}, function (status, json) {
       polling = false;
       if (status === 200 && json) { apply(json); }
       tickLabels();
@@ -166,7 +168,7 @@
     var name = file.name || "file";
     var label = name + (queue.length ? " (+" + queue.length + " more)" : "");
     setProgress(0, file.size, "Uploading " + label);
-    xhr("PUT", "/api/upload", file, {
+    xhr("PUT", BASE + "/api/upload", file, {
       "X-Filename": encodeURIComponent(name),
       "Content-Type": file.type || "application/octet-stream"
     }, function (status, json, text) {
@@ -197,7 +199,7 @@
 
   function addText(text, cb) {
     if (!text || !/\S/.test(text)) { if (cb) { cb(false); } return; }
-    xhr("POST", "/api/text", "text=" + encodeURIComponent(text),
+    xhr("POST", BASE + "/api/text", "text=" + encodeURIComponent(text),
       { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
       function (status, json, t) {
         if (status !== 200) { showError(failure(status, json, t)); }
@@ -334,8 +336,8 @@
     var form = el.form;
     if (!form || form === addForm) { return; }
     var action = form.getAttribute("action");
-    if (/\/delete$/.test(action) || action === "/api/clear") {
-      if (action === "/api/clear" && !window.confirm("Delete everything that isn't pinned?")) {
+    if (/\/delete$/.test(action) || /\/api\/clear$/.test(action)) {
+      if (/\/api\/clear$/.test(action) && !window.confirm("Delete everything that isn't pinned?")) {
         e.preventDefault(); return;
       }
     }

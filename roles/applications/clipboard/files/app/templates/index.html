@@ -14,6 +14,7 @@
     <span class="usage-text">{{used}} of {{cap}}</span>
   </div>
 </header>
+{{nav}}
 
 <main>
   <form class="add" method="post" action="/upload" enctype="multipart/form-data">
@@ -27,12 +28,15 @@
     <div class="error" hidden></div>
   </form>
 
+  <form class="clear top" method="post" action="/api/clear">
+    <button class="del">Delete all unpinned</button>
+  </form>
+
   <ul class="items">{{items}}</ul>
 
   <form class="clear" method="post" action="/api/clear">
     <button class="del">Delete all unpinned</button>
-    <p class="note">Home network only, no login: anyone at home can see this page.
-    Items expire 24 hours after upload unless pinned. When the 5 GB disk fills up, the oldest unpinned items go first.</p>
+    <p class="note">{{note}}</p>
   </form>
 </main>
 

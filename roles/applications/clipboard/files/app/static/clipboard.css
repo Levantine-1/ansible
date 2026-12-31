@@ -87,6 +87,9 @@ button:hover, .btn:hover, .pick:hover { background: #eee; }
 .empty { color: #777; padding: 30px; text-align: center; }
 
 .clear { text-align: center; margin: 24px 0; }
+.clear.top { margin: 4px 0 12px; text-align: right; }
+.space { margin: 0 0 8px; font-size: 14px; color: #777; text-align: right; }
+.space .btn { margin-left: 4px; }
 .note { font-size: 13px; color: #777; }
 
 .drop {

@@ -112,7 +112,9 @@ entries:
             return True
         direct = {"immich": "https://immich.levantine.io/auth/login?autoLaunch=1"}
         urls = []
-        for app in Application.objects.exclude(slug="service-page"):
+        # Not counted: the service page itself, and the private clipboard (a
+        # home-only utility, reached from the clipboard page).
+        for app in Application.objects.exclude(slug__in=["service-page", "clipboard-private"]):
             url = app.get_launch_url(user)
             if not url:
                 continue

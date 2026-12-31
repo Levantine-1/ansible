@@ -36,6 +36,8 @@
     clipboard_data: /opt/clipboard
     clipboard_build: /opt/clipboard-build
     clipboard_port: 9098
+    # Only service may reach the app port (port guard below).
+    clipboard_allowed_source: 192.168.1.50
     clipboard_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi2
 
   tasks:
@@ -190,6 +192,38 @@
         env:
           DATA_DIR: /data
           LISTEN: "0.0.0.0:8080"
+
+    # Only service may reach the port (2026-12-31): the private clipboard
+    # trusts the X-Authentik-Username header service's nginx sets, and anyone
+    # else on the lab network could send their own. Same DOCKER-USER rule as
+    # the file browser (roles/applications/filebrowser): NEW connections only.
+    - name: Port guard unit (only service reaches the clipboard)
+      copy:
+        dest: /etc/systemd/system/clipboard-port-guard.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Only {{ clipboard_allowed_source }} (service) may reach the clipboard (roles/applications/clipboard)
+          After=docker.service
+          Requires=docker.service
+          PartOf=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ clipboard_port }} ! -s {{ clipboard_allowed_source }} -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ clipboard_port }} ! -s {{ clipboard_allowed_source }} -j DROP'
+          ExecStop=/bin/sh -c 'while iptables -D DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ clipboard_port }} ! -s {{ clipboard_allowed_source }} -j DROP 2>/dev/null; do :; done'
+
+          [Install]
+          WantedBy=multi-user.target docker.service
+      register: clipboard_guard_unit
+
+    - name: Start the port guard
+      systemd:
+        name: clipboard-port-guard
+        enabled: true
+        state: "{{ 'restarted' if clipboard_guard_unit.changed else 'started' }}"
+        daemon_reload: "{{ clipboard_guard_unit.changed }}"
 
     # --- converter runner --------------------------------------------------------
     - name: Install the converter runner

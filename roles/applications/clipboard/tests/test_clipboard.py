@@ -611,3 +611,114 @@ def test_converter_docx_odt_xlsx(tmp_path):
     shutil.rmtree(str(tmp_path / "work"))
     p, state, _ = _convert(tmp_path, lambda path: open(path, "wb").write(b"not a zip"), ".docx", "file", "inspect")
     assert p.returncode == 1 and "Not a valid docx" in state["error"]
+
+
+# --- private clipboards (/private/, per signed-in person) ---------------------------
+
+ALICE = dict(XHR, **{"X-Authentik-Username": "alice@example.com"})
+BOB = dict(XHR, **{"X-Authentik-Username": "bob@example.com"})
+
+
+def test_private_spaces_are_separate(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            await c.post("/api/text", data={"text": "open note"}, headers=XHR)
+            r = await c.post("/private/api/text", data={"text": "alice secret"}, headers=ALICE)
+            secret = (await r.json())["id"]
+
+            open_page = await (await c.get("/")).text()
+            assert "open note" in open_page and "alice secret" not in open_page
+
+            alice = await (await c.get("/private/", headers=ALICE)).text()
+            assert "alice secret" in alice and "open note" not in alice
+            assert 'action="/private/api/clear"' in alice and 'href="/static/' in alice
+
+            bob = await (await c.get("/private/", headers=BOB)).text()
+            assert "alice secret" not in bob and "open note" not in bob
+
+            items = await (await c.get("/private/api/items", headers=ALICE)).json()
+            assert len(items["items"]) == 1 and "/private/f/" in items["items"][0]
+
+            # Someone else's item: not through the open space, not as Bob.
+            assert (await c.get("/f/%s/x" % secret)).status == 404
+            assert (await c.get("/private/f/%s/x" % secret, headers=BOB)).status == 404
+            assert (await c.post("/api/items/%s/delete" % secret, headers=XHR)).status == 404
+            assert (await c.post("/private/api/items/%s/delete" % secret, headers=BOB)).status == 404
+            assert store.meta(secret) is not None
+            assert (await c.get("/private/f/%s/x" % secret, headers=ALICE)).status == 200
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_private_needs_the_signed_in_user(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            assert (await c.get("/private/")).status == 403
+            assert (await c.post("/private/api/text", data={"text": "x"}, headers=XHR)).status == 403
+            r = await c.get("/private", allow_redirects=False)
+            assert r.status == 301 and r.headers["Location"] == "/private/"
+            assert store.all() == []
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_clear_stays_in_its_space(tmp_path):
+    store, _ = make_store(tmp_path)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            o = store.add_text("open")
+            a = store.add_text("mine", owner=clipboard.owner_for("alice@example.com"))
+            await c.post("/private/api/clear", headers=ALICE)
+            assert store.meta(a["id"]) is None and store.meta(o["id"]) is not None
+            b = store.add_text("mine again", owner=clipboard.owner_for("alice@example.com"))
+            await c.post("/api/clear", headers=XHR)
+            assert store.meta(o["id"]) is None and store.meta(b["id"]) is not None
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_eviction_stays_within_the_owner(tmp_path):
+    store, clock = make_store(tmp_path, cap=120_000)
+
+    async def go():
+        c = await client_for(store)
+        try:
+            theirs = (await (await put(c, "open.bin", b"x" * 60_000)).json())["id"]
+            clock.t += 10
+            r = await c.put("/private/api/upload", data=b"y" * 40_000, headers=dict(ALICE, **{
+                "X-Filename": "a.bin", "Content-Type": "application/octet-stream"}))
+            mine = (await r.json())["id"]
+            clock.t += 10
+            # Alice needs more room: only her own old item may go.
+            r = await c.put("/private/api/upload", data=b"z" * 50_000, headers=dict(ALICE, **{
+                "X-Filename": "b.bin", "Content-Type": "application/octet-stream"}))
+            assert r.status == 200
+            assert store.meta(theirs) is not None, "someone else's item was evicted"
+            assert store.meta(mine) is None
+            # Bigger than her share can ever free: refused, nothing else deleted.
+            r = await c.put("/private/api/upload", data=b"w" * 100_000, headers=dict(ALICE, **{
+                "X-Filename": "c.bin", "Content-Type": "application/octet-stream"}))
+            assert r.status == 507 and store.meta(theirs) is not None
+        finally:
+            await c.close()
+    run(go())
+
+
+def test_old_items_without_owner_stay_open(tmp_path):
+    store, _ = make_store(tmp_path)
+    m = store.add_text("from before")
+    m.pop("owner")
+    store.write_meta(m)
+    assert [x["id"] for x in store.all(None)] == [m["id"]]
+    assert store.all(clipboard.owner_for("alice@example.com")) == []

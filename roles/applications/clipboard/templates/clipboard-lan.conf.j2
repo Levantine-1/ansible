@@ -17,6 +17,12 @@
 #
 # Plain HTTP is served as-is, no redirect: old smart TVs and e-readers whose
 # TLS is too old must still work. Modern browsers can use https://.
+#
+# /private/ (2026-12-31): each signed-in person's own clipboard, behind the
+# Authentik gate (authentik-gate.conf: auth_request at server level, turned
+# off for the open locations). Only that location passes
+# X-Authentik-Username; every other one clears it, so it can't be forged
+# through the open page. HTTPS only (the sign-in cookie needs it).
 
 server {
     listen 80;
@@ -37,15 +43,48 @@ server {
     # The whole 5 GB disk in one file is allowed; the app checks free space.
     client_max_body_size 5g;
 
+    include /etc/nginx/snippets/authentik-gate.conf;
+
     # Uptime probe (blackbox exporter, which runs in a docker network on this
     # host and so isn't on the home LAN). Answers "ok" and nothing else.
     location = /healthz {
         allow all;
+        auth_request off;
         proxy_pass http://{{ clipboard_upstream }};
     }
 
-    location / {
+    location /private/ {
+        if ($scheme = http) {
+            return 301 https://$host$request_uri;
+        }
         proxy_pass http://{{ clipboard_upstream }};
+        proxy_set_header X-Authentik-Username $ak_user;
+        proxy_set_header X-Authentik-Name     $ak_name;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Stream uploads and downloads straight through, never spooling
+        # multi-GB files on service's disk.
+        proxy_http_version      1.1;
+        proxy_request_buffering off;
+        proxy_buffering         off;
+        proxy_read_timeout      3600s;
+        proxy_send_timeout      3600s;
+        send_timeout            3600s;
+    }
+
+    location = /private {
+        auth_request off;
+        return 301 https://$host/private/;
+    }
+
+    location / {
+        auth_request off;
+        proxy_pass http://{{ clipboard_upstream }};
+        proxy_set_header X-Authentik-Username "";
+        proxy_set_header X-Authentik-Name     "";
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;

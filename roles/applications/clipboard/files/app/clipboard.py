@@ -24,10 +24,20 @@ Layout under DATA_DIR:
 
 Reachable only from the home LAN, through a relay vhost on `service`
 (roles/applications/clipboard/templates/clipboard-lan.conf.j2).
+
+Two spaces on the same disk (2026-12-31):
+  /           the open clipboard: no login, anyone at home;
+  /private/   each signed-in person's own clipboard. service's nginx puts it
+              behind the Authentik sign-in and passes X-Authentik-Username;
+              items carry meta "owner" = sha256(username)[:32] (open items
+              have none). Only service can reach this container (a
+              DOCKER-USER rule, install.yml), so the header can't be forged.
+Every item route checks the item belongs to the space it was asked through.
 """
 
 import asyncio
 import csv
+import hashlib
 import html
 import io
 import itertools
@@ -171,6 +181,15 @@ class Full(Exception):
     pass
 
 
+ANY = object()  # Store.all(owner=ANY): every item, for maintenance.
+PRIVATE = "/private"
+
+
+def owner_for(username):
+    """The owner tag for a signed-in person (the username itself is not stored)."""
+    return hashlib.sha256(username.strip().lower().encode()).hexdigest()[:32]
+
+
 class Store:
     def __init__(self, root, cap=0, expire=86400, margin=16 * MiB, clock=time.time,
                  text_max=1 * MiB):
@@ -216,12 +235,14 @@ class Store:
             json.dump(m, f)
         os.replace(tmp, p)
 
-    def all(self):
+    def all(self, owner=ANY):
+        """Items, newest first: one space's (owner None = the open clipboard)
+        or, with ANY, every item."""
         out = []
         for entry in os.scandir(self.items):
             if entry.is_dir() and ID_RE.match(entry.name):
                 m = self.meta(entry.name)
-                if m:
+                if m and (owner is ANY or m.get("owner") == owner):
                     out.append(m)
         out.sort(key=lambda m: m["created"], reverse=True)
         return out
@@ -252,15 +273,18 @@ class Store:
         free = min(fs_free, self.cap - used) if self.cap else fs_free
         return free - self.reserved
 
-    def make_room(self, need, keep=()):
-        """Delete the oldest unpinned items until `need` bytes fit, or raise Full."""
+    def make_room(self, need, keep=(), owner=ANY):
+        """Delete the oldest unpinned items until `need` bytes fit, or raise Full.
+        With an owner, only that space's items are given up: one person's
+        upload never deletes someone else's things."""
         items = self.all()
-        protected = sum(self.dir_size(m["id"]) for m in items
-                        if m.get("pinned") or m["id"] in keep)
+        victims = sorted((m for m in items if not m.get("pinned") and m["id"] not in keep
+                          and (owner is ANY or m.get("owner") == owner)),
+                         key=lambda m: m["created"])
+        ids = {m["id"] for m in victims}
+        protected = sum(self.dir_size(m["id"]) for m in items if m["id"] not in ids)
         if need > self.capacity() - protected - self.reserved:
             raise Full("Clipboard full: unpin or delete something")
-        victims = sorted((m for m in items if not m.get("pinned") and m["id"] not in keep),
-                         key=lambda m: m["created"])
         while self.free() < need:
             if not victims:
                 raise Full("Clipboard full: unpin or delete something")
@@ -280,13 +304,13 @@ class Store:
     def new_id(self):
         return secrets.token_hex(16)
 
-    def add_text(self, text):
+    def add_text(self, text, owner=None):
         data = text.encode("utf-8")
         if not text.strip():
             raise web.HTTPBadRequest(text="Empty text")
         if len(data) > self.text_max:
             raise web.HTTPRequestEntityTooLarge(self.text_max, len(data))
-        self.make_room(len(data) + 4096)
+        self.make_room(len(data) + 4096, owner=owner)
         item_id = self.new_id()
         os.makedirs(self.path(item_id))
         with open(self.path(item_id, "blob"), "wb") as f:
@@ -294,16 +318,16 @@ class Store:
         first = text.strip().splitlines()[0][:60]
         m = {"id": item_id, "kind": "text", "name": first, "ext": ".txt",
              "mime": "text/plain; charset=utf-8", "size": len(data),
-             "created": self.clock(), "pinned": False}
+             "created": self.clock(), "pinned": False, "owner": owner}
         self.write_meta(m)
         self.bump()
         return m
 
-    async def add_stream(self, name, content_type, length, chunks):
+    async def add_stream(self, name, content_type, length, chunks, owner=None):
         """Store an upload from an async iterator of byte chunks."""
         if length is None:
             raise web.HTTPLengthRequired()
-        self.make_room(length + 4096)
+        self.make_room(length + 4096, owner=owner)
         item_id = self.new_id()
         os.makedirs(self.path(item_id))
         part = self.path(item_id, "blob.part")
@@ -329,7 +353,7 @@ class Store:
         ext = os.path.splitext(name)[1].lower()
         m = {"id": item_id, "kind": kind_for(ext), "name": name, "ext": ext,
              "mime": mime_for(ext), "size": size, "created": self.clock(),
-             "pinned": False}
+             "pinned": False, "owner": owner}
         if m["kind"] == "file" and ext not in DOC_EXT and ext not in TEXT_EXT | TABLE_EXT \
                 and size <= PREVIEW_FILE_MAX:
             m["textual"] = looks_like_text(self.path(item_id, "blob"))
@@ -390,7 +414,7 @@ class Store:
         if j and j["state"] in ("queued", "running", "done"):
             return
         # Room for the output, at worst the size of the original.
-        self.make_room(m["size"] + 4096, keep=(item_id,))
+        self.make_room(m["size"] + 4096, keep=(item_id,), owner=m.get("owner"))
         self.enqueue(item_id, target)
         self.bump()
 
@@ -631,25 +655,50 @@ def render_item(store, m, now):
         m["kind"], m["id"], esc(mv), esc(av), media, title, human_size(m["size"]), life, actions)
 
 
+_LINK = re.compile(r'\b(href|src|action)="/(?!static/)')
+
+
+def with_base(markup, base):
+    """Point the page's own links into a space ("/private"). Safe on rendered
+    items: everything taken from an item is escaped, so a literal href="/
+    can only come from our own markup."""
+    return _LINK.sub(lambda m: '%s="%s/' % (m.group(1), base), markup) if base else markup
+
+
 def usage_info(store):
     used = store.used()
     cap = store.capacity()
     return used, cap
 
 
-def render_page(store, now):
-    items = store.all()
+def render_page(store, now, owner=None, base="", who=""):
+    items = store.all(owner)
     used, cap = usage_info(store)
     pct = min(100, int(used * 100 / cap)) if cap else 0
     lis = "".join(render_item(store, m, now) for m in items)
     empty = '' if items else '<li class="empty">Nothing here yet. Paste, drop or upload something.</li>'
+    if base:
+        nav = ('<p class="space">Private: only you see these &middot; signed in as %s '
+               '&middot; <a class="btn" href="https://clipboard.levantine.io/">Open clipboard</a></p>') % esc(who or "you")
+        note = ("Private to you: only you see this page, after signing in. Home network only. "
+                "Items expire 24 hours after upload unless pinned. The 5 GB disk is shared with the "
+                "open clipboard; when it fills up, your own oldest unpinned items go first.")
+    else:
+        nav = '<p class="space"><a class="btn" href="https://clipboard.levantine.io/private/">Private clipboard</a></p>'
+        note = ("Home network only, no login: anyone at home can see this page. "
+                "Items expire 24 hours after upload unless pinned. When the 5 GB disk fills up, the "
+                "oldest unpinned items go first.")
     with open(os.path.join(os.path.dirname(__file__), "templates", "index.html"), encoding="utf-8") as f:
         tpl = f.read()
-    return (tpl.replace("{{rev}}", esc(store.rev))
+    page = (tpl.replace("{{rev}}", esc(store.rev))
                .replace("{{used}}", human_size(used))
                .replace("{{cap}}", human_size(cap))
                .replace("{{pct}}", str(pct))
+               .replace("{{nav}}", nav)
+               .replace("{{note}}", note)
                .replace("{{items}}", lis + empty))
+    # The space switch links are full URLs, so with_base leaves them alone.
+    return with_base(page, base)
 
 
 # ---------------------------------------------------------------------------
@@ -659,10 +708,22 @@ def wants_json(request):
     return request.headers.get("X-Requested-With") == "XMLHttpRequest"
 
 
+def space(request):
+    """(owner, base, who) for the space this request is in. The private space
+    needs the signed-in username from service's nginx; without it: 403."""
+    if request.path == PRIVATE or request.path.startswith(PRIVATE + "/"):
+        user = request.headers.get("X-Authentik-Username", "").strip()
+        if not user:
+            raise web.HTTPForbidden(text="Sign in to use your private clipboard.")
+        who = request.headers.get("X-Authentik-Name", "").strip() or user
+        return owner_for(user), PRIVATE, who
+    return None, "", ""
+
+
 def done(request, payload=None):
     if wants_json(request):
         return web.json_response(payload or {"ok": True})
-    raise web.HTTPSeeOther("/")
+    raise web.HTTPSeeOther(space(request)[1] + "/")
 
 
 @web.middleware
@@ -684,7 +745,7 @@ async def security(request, handler):
             resp = web.Response(status=507, text=str(e) + "\n\nGo back and try again.")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
-    if request.path.startswith(("/f/", "/p/", "/c/")):
+    if request.path.startswith(("/f/", "/p/", "/c/", PRIVATE + "/f/", PRIVATE + "/p/", PRIVATE + "/c/")):
         resp.headers["Content-Security-Policy"] = "sandbox"
     else:
         resp.headers.setdefault("Content-Security-Policy", CSP_PAGE)
@@ -695,18 +756,25 @@ async def security(request, handler):
 
 def make_app(store):
     app = web.Application(middlewares=[security], client_max_size=2 * MiB)
-    routes = web.RouteTableDef()
+    routes = []
 
-    @routes.get("/")
+    def own(request, item_id):
+        """The item, if it belongs to this request's space; else 404."""
+        m = store.meta(item_id)
+        if not m or m.get("owner") != space(request)[0]:
+            raise web.HTTPNotFound()
+        return m
+
     async def index(request):
-        return web.Response(text=render_page(store, store.clock()), content_type="text/html")
+        owner, base, who = space(request)
+        return web.Response(text=render_page(store, store.clock(), owner, base, who),
+                            content_type="text/html")
 
-    @routes.get("/healthz")
     async def healthz(request):
         return web.Response(text="ok\n")
 
-    @routes.get("/api/items")
     async def items(request):
+        owner, base, _ = space(request)
         if request.query.get("rev") == store.rev:
             return web.Response(status=304)
         now = store.clock()
@@ -714,29 +782,30 @@ def make_app(store):
         data = {
             "rev": store.rev, "now": now, "used": used, "cap": cap,
             "used_h": human_size(used), "cap_h": human_size(cap),
-            "items": [render_item(store, m, now) for m in store.all()],
+            "items": [with_base(render_item(store, m, now), base) for m in store.all(owner)],
         }
         return web.json_response(data)
 
-    @routes.post("/api/text")
     async def text(request):
+        owner = space(request)[0]
         form = await request.post()
-        m = store.add_text(str(form.get("text", "")).replace("\r\n", "\n"))
+        m = store.add_text(str(form.get("text", "")).replace("\r\n", "\n"), owner=owner)
         return done(request, {"ok": True, "id": m["id"]})
 
-    @routes.put("/api/upload")
     async def upload_raw(request):
+        owner = space(request)[0]
+
         async def chunks():
             async for chunk in request.content.iter_chunked(256 * 1024):
                 yield chunk
         m = await store.add_stream(request.headers.get("X-Filename", ""),
                                    request.headers.get("Content-Type", ""),
-                                   request.content_length, chunks())
+                                   request.content_length, chunks(), owner=owner)
         return web.json_response({"ok": True, "id": m["id"]})
 
-    @routes.post("/upload")
     async def upload_form(request):
         """The no-JavaScript path: a plain multipart form, one or more files."""
+        owner = space(request)[0]
         reader = await request.multipart()
         remaining = request.content_length
         stored = 0
@@ -747,7 +816,7 @@ def make_app(store):
             if part.name == "text":
                 value = (await part.text()).replace("\r\n", "\n")
                 if value.strip():
-                    store.add_text(value)
+                    store.add_text(value, owner=owner)
                     stored += 1
                 continue
             if part.name != "file" or not part.filename:
@@ -761,7 +830,7 @@ def make_app(store):
                     yield chunk
             # The browser only gives the whole request's length: reserve that.
             await store.add_stream(part.filename, part.headers.get("Content-Type", ""),
-                                   remaining, chunks())
+                                   remaining, chunks(), owner=owner)
             stored += 1
         if not stored:
             raise web.HTTPBadRequest(text="Nothing to upload")
@@ -769,13 +838,12 @@ def make_app(store):
 
     def item_file(request, filename):
         item_id = request.match_info["id"]
-        m = store.meta(item_id)
+        m = own(request, item_id)
         p = store.path(item_id, filename)
-        if not m or not os.path.isfile(p):
+        if not os.path.isfile(p):
             raise web.HTTPNotFound()
         return m, p
 
-    @routes.get("/f/{id}/{name:.*}")
     async def original(request):
         m, p = item_file(request, "blob")
         inline = m["kind"] in ("video", "audio") or (m["kind"] == "image" and m["ext"] in WEB_IMAGE)
@@ -790,13 +858,11 @@ def make_app(store):
         })
         return resp
 
-    @routes.get("/p/{id}")
     async def preview(request):
         m, p = item_file(request, "preview.jpg")
         return web.FileResponse(p, headers={"Content-Type": "image/jpeg",
                                             "Cache-Control": "private, max-age=86400"})
 
-    @routes.get("/c/{id}/{target}/{name}")
     async def converted(request):
         target = request.match_info["target"]
         if target not in TARGETS:
@@ -810,12 +876,9 @@ def make_app(store):
             "Cache-Control": "private, max-age=86400",
         })
 
-    @routes.post("/api/items/{id}/{action:pin|unpin|delete}")
     async def item_action(request):
         item_id, action = request.match_info["id"], request.match_info["action"]
-        m = store.meta(item_id)
-        if not m:
-            raise web.HTTPNotFound()
+        m = own(request, item_id)
         if action == "delete":
             store.delete(item_id)
         else:
@@ -824,18 +887,36 @@ def make_app(store):
             store.bump()
         return done(request)
 
-    @routes.post("/api/items/{id}/convert/{target}")
     async def convert(request):
+        own(request, request.match_info["id"])
         store.request_convert(request.match_info["id"], request.match_info["target"])
         return done(request)
 
-    @routes.post("/api/clear")
     async def clear(request):
-        for m in store.all():
+        for m in store.all(space(request)[0]):
             if not m.get("pinned"):
                 store.delete(m["id"])
         return done(request)
 
+    async def to_private(request):
+        raise web.HTTPMovedPermanently(PRIVATE + "/")
+
+    routes.append(web.get("/healthz", healthz))
+    routes.append(web.get(PRIVATE, to_private))
+    for base in ("", PRIVATE):
+        routes += [
+            web.get(base + "/", index),
+            web.get(base + "/api/items", items),
+            web.post(base + "/api/text", text),
+            web.put(base + "/api/upload", upload_raw),
+            web.post(base + "/upload", upload_form),
+            web.get(base + "/f/{id}/{name:.*}", original),
+            web.get(base + "/p/{id}", preview),
+            web.get(base + "/c/{id}/{target}/{name}", converted),
+            web.post(base + "/api/items/{id}/{action:pin|unpin|delete}", item_action),
+            web.post(base + "/api/items/{id}/convert/{target}", convert),
+            web.post(base + "/api/clear", clear),
+        ]
     app.add_routes(routes)
     app.router.add_static("/static/", os.path.join(os.path.dirname(__file__), "static"))
 
