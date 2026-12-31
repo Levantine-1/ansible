@@ -1,0 +1,35 @@
+# Managed by ansible (roles/applications/authentik). Applied by the worker
+# whenever this file changes.
+#
+# "Your account" -> MFA devices -> Enroll (2026-12-31): Authentik's default
+# list offered "WebAuthn device", "TOTP Device" and "Static tokens", which
+# was confusing. Only passkeys are used here (no MFA for app users; admin MFA
+# is a later decision), so:
+#   - the WebAuthn option is called "Passkey" and always saves a real
+#     (discoverable) passkey, same as sign-up (levantine-passkey-setup);
+#   - TOTP and static tokens are no longer offered (no configure_flow).
+# These are Authentik's own default stages; a future Authentik upgrade that
+# re-applies its defaults could undo this -- re-run the authentik role.
+version: 1
+metadata:
+  name: Levantine - account settings
+entries:
+  - model: authentik_stages_authenticator_webauthn.authenticatorwebauthnstage
+    identifiers:
+      name: default-authenticator-webauthn-setup
+    attrs:
+      friendly_name: Passkey
+      resident_key_requirement: required
+      user_verification: preferred
+
+  - model: authentik_stages_authenticator_totp.authenticatortotpstage
+    identifiers:
+      name: default-authenticator-totp-setup
+    attrs:
+      configure_flow: null
+
+  - model: authentik_stages_authenticator_static.authenticatorstaticstage
+    identifiers:
+      name: default-authenticator-static-setup
+    attrs:
+      configure_flow: null
