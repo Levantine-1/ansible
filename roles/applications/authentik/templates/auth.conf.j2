@@ -26,9 +26,11 @@ server {
     client_max_body_size 10m;
 
     # Short links for onboarding (same as the edge route's short_links).
-    location = /join    { return 302 /if/flow/levantine-enrollment/; }
-    location = /request { return 302 /if/flow/levantine-request/; }
+    # /code: one box for invite and guest codes (/join and /guest: older names).
+    location = /code    { return 302 /if/flow/levantine-guest/; }
+    location = /join    { return 302 /if/flow/levantine-guest/; }
     location = /guest   { return 302 /if/flow/levantine-guest/; }
+    location = /request { return 302 /if/flow/levantine-request/; }
 
     location / {
         proxy_pass http://{{ authentik_upstream }};

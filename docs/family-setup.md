@@ -13,11 +13,11 @@ Levantine Home is Kevin and Nhi's family photo library (and a few home apps). It
 
 ## If you got an invite code (like `K7M-2QX`)
 
-Go to **https://auth.levantine.io/join**, type the code, then your name and email. Confirm your email from the message we send, and pick how you'll sign in (as above). Each code works once.
+Go to **https://auth.levantine.io/code**, type the code, then your name and email. Confirm your email from the message we send, and pick how you'll sign in (as above). Each code works once.
 
 ## If you got a guest code
 
-Go to **https://auth.levantine.io/guest** and type the code. You can look at the family's shared photos until the code expires (usually 24 hours). It works on the first network (home Wi-Fi or phone data) you use it from. Want to keep access? Ask for an account.
+Go to **https://auth.levantine.io/code** and type the code. You can look at the family's shared photos until the code expires (usually 24 hours). It works on the first network (home Wi-Fi or phone data) you use it from. Want to keep access? Ask for an account.
 
 ## Asking for access
 

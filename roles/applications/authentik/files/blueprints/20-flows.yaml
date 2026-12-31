@@ -20,8 +20,9 @@
 #                          time. Admins always get a passkey.
 #   levantine-request      auth.levantine.io/request: ask for access; waits
 #                          in `pending` for approval on service/__invite.
-#   levantine-guest        auth.levantine.io/guest: a short-lived guest code,
-#                          tied to the first public IP that uses it.
+#   levantine-guest        auth.levantine.io/code: one box for invite codes
+#                          (on to sign-up) and guest codes (short-lived, tied
+#                          to the first public IP); "Sign up" links here.
 #   levantine-admin-authorization
 #                          Used by admin apps (Vault, Proxmox, OPNsense,
 #                          Semaphore...): a passkey check, at most every 12
@@ -107,6 +108,9 @@ entries:
       # Passkey autofill on the username box (WebAuthn conditional UI).
       webauthn_stage: !KeyOf passkey-validate
       recovery_flow: !KeyOf flow-recovery
+      # "Need an account? Sign up." -> the code page (invite or guest code,
+      # with a link to ask for access).
+      enrollment_flow: !Find [authentik_flows.flow, [slug, levantine-guest]]
       pretend_user_exists: true
       show_matched_user: true
 
@@ -873,8 +877,10 @@ entries:
       label: Request sent
       type: static
       required: false
-      placeholder: "Thanks! Kevin or Nhi will look at your request. If it's approved, you'll get an email with a link to set up your sign-in."
+      placeholder: ""
       placeholder_expression: false
+      initial_value: "Thanks! Kevin or Nhi will look at your request. If it's approved, you'll get an email with a link to set up your sign-in."
+      initial_value_expression: false
       order: 0
 
   - model: authentik_stages_prompt.promptstage
@@ -922,8 +928,13 @@ entries:
       policy: !KeyOf mark-request-verified
       order: 0
 
-  # ---------------------------------------------------------- guest codes ---
-  # auth.levantine.io/guest: a short code made on service.levantine.io/__invite
+  # ------------------------------------------- codes: invite or guest ------
+  # auth.levantine.io/code (also /join, /guest, and "Need an account? Sign
+  # up" on the sign-in page): one box for both kinds of code. An invite code
+  # goes on to sign-up (levantine-enrollment with the invitation's token);
+  # a guest code signs the guest in.
+  #
+  # Guest codes: a short code made on service.levantine.io/__invite
   # (ak-onboard: a `guests` user guest-<id> with attributes.guest_code_hash
   # and guest_expires). The first public IP to use a code owns it; the
   # session is bound to that IP and ends when ak-onboard deletes the user at
@@ -933,9 +944,10 @@ entries:
     identifiers:
       slug: levantine-guest
     attrs:
-      name: Levantine guest code
-      title: Enter your guest code
-      designation: authentication
+      name: Levantine code (invite or guest)
+      title: Enter your code
+      # enrollment: the sign-in page's "Sign up" link must point at one.
+      designation: enrollment
       authentication: none
 
   - model: authentik_stages_prompt.prompt
@@ -944,12 +956,27 @@ entries:
       name: levantine-field-guest-code
     attrs:
       field_key: guest_code
-      label: Guest code
+      label: Invite or guest code
       type: text
       required: true
-      placeholder: e.g. Q4T-8NW
+      placeholder: e.g. K7M-2QX
       placeholder_expression: false
       order: 0
+
+  - model: authentik_stages_prompt.prompt
+    id: field-no-code
+    identifiers:
+      name: levantine-field-no-code
+    attrs:
+      field_key: no_code
+      label: No code?
+      type: static
+      required: false
+      placeholder: ""
+      placeholder_expression: false
+      initial_value: 'No code? <a href="/request">Ask for access</a> and Kevin or Nhi will email you an invitation.'
+      initial_value_expression: false
+      order: 1
 
   - model: authentik_policies_expression.expressionpolicy
     id: guest-code-valid
@@ -959,14 +986,24 @@ entries:
       expression: |
         import hashlib
         from datetime import datetime, timezone
+        from django.db.models import Q
+        from django.utils.timezone import now
         from authentik.core.models import User
+        from authentik.stages.invitation.models import Invitation
         data = request.context.get("prompt_data", {})
         code = "".join(c for c in str(data.get("guest_code", "")).lower() if c.isalnum())
+        # An invite code? Then on to sign-up (levantine-guest-sign-in).
+        inv = (Invitation.objects.filter(name=code)
+               .filter(Q(expires__isnull=True) | Q(expires__gt=now())).first()) if code else None
+        if inv:
+            data["code_kind"] = "invite"
+            data["invite_token"] = str(inv.invite_uuid)
+            return True
         digest = hashlib.sha256(code.encode()).hexdigest() if code else "-"
         user = User.objects.filter(attributes__guest_code_hash=digest, is_active=True,
                                    groups__name="guests").first()
         if not user:
-            ak_message("That guest code isn't valid.")
+            ak_message("That code isn't valid. Check it with whoever gave it to you.")
             return False
         try:
             expires = datetime.fromisoformat(user.attributes.get("guest_expires", ""))
@@ -983,6 +1020,7 @@ entries:
         if not bound:
             user.attributes["guest_ip"] = ip
             user.save()
+        data["code_kind"] = "guest"
         data["guest_pk"] = user.pk
         return True
 
@@ -993,6 +1031,7 @@ entries:
     attrs:
       fields:
         - !KeyOf field-guest-code
+        - !KeyOf field-no-code
       validation_policies:
         - !KeyOf guest-code-valid
 
@@ -1004,9 +1043,15 @@ entries:
       name: levantine-guest-sign-in
     attrs:
       expression: |
+        from urllib.parse import urlencode
         from authentik.core.models import User
         plan = request.context.get("flow_plan")
-        pk = request.context.get("prompt_data", {}).get("guest_pk")
+        data = request.context.get("prompt_data", {})
+        if plan and data.get("code_kind") == "invite":
+            # No guest sign-in: the flow ends here and goes to sign-up.
+            plan.context["redirect"] = "/if/flow/levantine-enrollment/?" + urlencode({"itoken": data["invite_token"]})
+            return False
+        pk = data.get("guest_pk")
         if not plan or not pk:
             return False
         plan.context["pending_user"] = User.objects.get(pk=pk)

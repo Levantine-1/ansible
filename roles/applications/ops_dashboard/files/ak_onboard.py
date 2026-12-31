@@ -11,9 +11,9 @@ Authentik's API with the bootstrap token:
                 link). Deny: deleted.
   Invite email  name + email + group: the account is made and the welcome
                 email sent (how Nhi was invited).
-  Invite code   a short single-use code (K7M-2QX) for auth.levantine.io/join,
+  Invite code   a short single-use code (K7M-2QX) for auth.levantine.io/code,
                 valid N days; an Authentik Invitation named after the code.
-  Guest code    a short code for auth.levantine.io/guest, valid N hours,
+  Guest code    a short code for auth.levantine.io/code, valid N hours,
                 tied to the first public IP that uses it (20-flows.yaml,
                 levantine-guest-code-valid): a `guests` user guest-<id> with
                 the code's sha256 and expiry. View-only Immich.
@@ -181,7 +181,7 @@ def act_invite_code(f):
         "name": raw.lower(), "expires": expires, "single_use": True,
         "flow": flow_pk("levantine-enrollment"),
         "fixed_data": {"attributes.invite_group": group}})
-    link = f"{AK_URL}/join"
+    link = f"{AK_URL}/code"
     return (f"Invite code <span class=code>{shown}</span> ({group}, {days} day{'s' if days != 1 else ''}, one person). "
             f"They go to <b>{link}</b> and type it in.")
 
@@ -199,7 +199,7 @@ def act_guest_code(f):
                        "guest_expires": expires.isoformat(), "guest_label": label}})
     return (f"Guest code <span class=code>{shown}</span> for {html.escape(label)}: works until "
             f"{when(expires.isoformat())}, on the first network that uses it. They go to "
-            f"<b>{AK_URL}/guest</b>.")
+            f"<b>{AK_URL}/code</b>.")
 
 
 def act_revoke_guest(f):
@@ -285,7 +285,7 @@ def page(result_html=""):
                f"<form method=post action='{BASE}/invite-code' class=row>"
                f"<select name=group>{groups}</select> valid for <input name=days type=number min=1 max=30 value=7 style='width:4.5em'> days "
                "<button>Make a code</button></form>"
-               "<p class=muted>One person, once. They type it at <b>auth.levantine.io/join</b>.</p>")
+               "<p class=muted>One person, once. They type it at <b>auth.levantine.io/code</b>.</p>")
     if codes:
         out.append("<table><tr><th>Code</th><th>Group</th><th>Expires</th><th></th></tr>")
         for i in codes:
@@ -302,7 +302,7 @@ def page(result_html=""):
                f"<form method=post action='{BASE}/guest-code' class=row>"
                f"<input name=label placeholder='For (e.g. Aunt May)'> <select name=hours>{hours}</select> <button>Make a guest code</button></form>"
                "<p class=muted>View-only Photos (the Public album), no account to keep. Locks to the first network that uses it. "
-               "They go to <b>auth.levantine.io/guest</b>.</p>")
+               "They type it at <b>auth.levantine.io/code</b>.</p>")
     if guests:
         out.append("<table><tr><th>Code</th><th>For</th><th>Until</th><th>Network</th><th></th></tr>")
         for u in guests:

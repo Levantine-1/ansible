@@ -267,27 +267,16 @@
         state: reloaded
       when: auth_conf.changed or gate_snippet.changed
 
-    # The three ways in, linked under every sign-in page (system settings,
-    # not blueprint-managed). Same short URLs as auth.conf.j2 and the edge
-    # route (group_vars/Nginx short_links).
-    - name: Read Authentik's API token from Vault
-      uri:
-        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
-        headers:
-          X-Vault-Token: "{{ hashicorp_vault_token }}"
-      register: ak_app
-      no_log: true
-
+    # No footer links (2026-12-31: three links under the form confused
+    # people). "Need an account? Sign up." on the sign-in page leads to the
+    # code page, which links to "ask for access".
     - name: Footer links on the sign-in pages
       uri:
         url: "https://{{ authentik_hostname }}/api/v3/admin/settings/"
         method: PATCH
         body_format: json
         body:
-          footer_links:
-            - {name: "Request access", href: "https://{{ authentik_hostname }}/request"}
-            - {name: "Have an invite code?", href: "https://{{ authentik_hostname }}/join"}
-            - {name: "Guest code", href: "https://{{ authentik_hostname }}/guest"}
+          footer_links: []
         headers:
           Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
       changed_when: false

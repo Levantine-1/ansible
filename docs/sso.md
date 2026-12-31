@@ -77,14 +77,14 @@ Everything is on **service.levantine.io/__invite** ("Invite people" on the servi
 |---|---|---|
 | **Invite by email** | name, email, group, Send invite | open the welcome email (valid 7 days), pick passkey / password / email link |
 | **Request access** | Approve (or Deny) their request; you get a "[Levantine Home]" email when one comes in | ask at **auth.levantine.io/request** (name, email, a note; they confirm their email) and later get the welcome email |
-| **Invite code** | Make a code (group, days valid), send it however you like | type it at **auth.levantine.io/join**, then name, email, confirm the email, pick how to sign in |
-| **Guest code** | Make a guest code (1 hour to 7 days, default 24 hours) | type it at **auth.levantine.io/guest**; they land in Photos, view-only |
+| **Invite code** | Make a code (group, days valid), send it however you like | type it at **auth.levantine.io/code**, then name, email, confirm the email, pick how to sign in |
+| **Guest code** | Make a guest code (1 hour to 7 days, default 24 hours) | type it at **auth.levantine.io/code**; they land in Photos, view-only |
 
 - **Invite codes** are single use. Entering the code spends it, so someone who gives up halfway needs a new one. Codes are Authentik Invitations named after the code.
 - **Guest codes** lock to the first public IP that uses them; the session is bound to that IP. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
 - **Requests** not approved within 30 days are deleted.
 - **Cameras:** add the person to `cam-<camera>` (plus `cam-audio` / `cam-ptz`) in the Authentik admin interface.
-- The sign-in page's footer links to all three: Request access, Have an invite code?, Guest code.
+- **One code box:** invite and guest codes both go in at **auth.levantine.io/code**; the page works out which it is. The sign-in page's "Need an account? Sign up." leads there, and it links to "Ask for access".
 
 **Firefox + 1Password: "Error creating credential" after the PIN.** Don't accept the passkey from 1Password's notification banner. Choose "Use another passkey", pick the passkey for this site, then enter the PIN. The banner path returns an object Authentik's page rejects (console: "The returned assertion was not a PublicKeyCredential"); it is the same passkey either way. A 1Password extension update should fix the banner.
 
