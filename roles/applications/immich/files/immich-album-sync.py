@@ -44,9 +44,18 @@ def log(msg):
     print(msg)
 
 
+def owner_of(album):
+    # Immich 3 lists the owner among albumUsers (role "owner"); older
+    # versions had ownerId.
+    for u in album.get("albumUsers", []):
+        if u.get("role") == "owner":
+            return u["user"]["id"]
+    return album.get("ownerId")
+
+
 def ensure_album(name, owner_id, albums):
     for a in albums:
-        if a["albumName"] == name and a["ownerId"] == owner_id:
+        if a["albumName"] == name and owner_of(a) == owner_id:
             return call("GET", f"/albums/{a['id']}?withoutAssets=true")
     log(f"created album {name}")
     return call("POST", "/albums", {"albumName": name})
@@ -54,7 +63,7 @@ def ensure_album(name, owner_id, albums):
 
 def share(album, wanted, users):
     have = {u["user"]["id"] for u in album.get("albumUsers", [])}
-    have.add(album["ownerId"])
+    have.add(owner_of(album))
     add = [u for u in wanted if u["id"] not in have]
     if add:
         call("PUT", f"/albums/{album['id']}/users",
