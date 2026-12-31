@@ -16,7 +16,6 @@
 import json
 import os
 import sys
-import syslog
 import time
 import urllib.error
 import urllib.request
@@ -40,8 +39,7 @@ def call(method, path, body=None):
 
 
 def log(msg):
-    syslog.syslog(msg)
-    print(msg)
+    print(msg, flush=True)  # stdout goes to the journal
 
 
 def owner_of(album):
@@ -74,7 +72,6 @@ def share(album, wanted, users):
 
 
 def main():
-    syslog.openlog("immich-album-sync")
     me = call("GET", "/users/me")
     users = [u for u in call("GET", "/admin/users")
              if not u.get("deletedAt") and u.get("status", "active") == "active"
