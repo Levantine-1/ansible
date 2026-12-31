@@ -29,6 +29,10 @@ Go to **https://auth.levantine.io/request**, fill in your name and email, and sa
 - Everything else you upload is private to you.
 - On your phone, install the **Immich** app, enter `https://immich.levantine.io`, and tap **Sign in with Levantine**.
 
+## Adding a passkey (or another one)
+
+Signed in at **https://auth.levantine.io**: click your name (top right) → **Settings** → **MFA devices** → **Enroll** → **Passkey**. Your phone, computer or password manager (1Password, iCloud Keychain, Google) saves it. Ignore "Tokens and app passwords": that's for apps, not for you.
+
 ## Locked out or new phone?
 
 On the sign-in page tap **Forgot?**, enter your email, and follow the link. You'll get the same "how do you want to sign in?" choice.
