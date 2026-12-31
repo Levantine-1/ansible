@@ -697,6 +697,19 @@ groups:
             nightly). Check `journalctl -u frigate-s3-archive` there (Vault
             sealed? the frigate_archive key? network?).
 
+      - alert: ImmichAlbumSyncStale
+        expr: time() - immich_album_sync_last_success_timestamp > 30 * 60
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich's shared-album sync hasn't run in 30 minutes"
+          description: >-
+            immich-album-sync on the immich VM shares the Public album with
+            every account (and KevinAndNhi with the partner). Until it runs,
+            people who signed up recently don't see Public. Check
+            `journalctl -u immich-album-sync` there (Immich down? API key
+            revoked? kv/immich/album-sync).
+
   # AWS egress (2026-12-29): egress-tracker.py on service accumulates the
   # bastion's ens5 transmit counter per UTC month. The first 100 GiB a month
   # are free; past that it's about $0.09/GB. Dashboard: /grafana/d/network.

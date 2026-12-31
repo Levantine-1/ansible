@@ -356,6 +356,106 @@
             storageLabelClaim: immich_storage_label
             mobileOverrideEnabled: false
 
+    # --- shared albums every person gets (files/immich-album-sync.py) ------
+    # Public (everyone, editor) and KevinAndNhi (owner + partner_email only).
+    # The job's admin API key lives in Vault kv/immich/album-sync, made here
+    # once. partner_email is set there by hand (not in this public repo):
+    #   vault kv patch kv/immich/album-sync partner_email=...
+    # then re-run this playbook.
+    - name: Read the album sync's key from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: album_sync_secret
+      no_log: true
+
+    - name: Make the album sync's API key (first install only)
+      when: album_sync_secret.status == 404
+      block:
+        - name: Create an Immich API key for the album sync
+          uri:
+            url: http://127.0.0.1:2283/api/api-keys
+            method: POST
+            body_format: json
+            body: {name: album-sync, permissions: [all]}
+            headers:
+              Authorization: "Bearer {{ immich_login.json.accessToken }}"
+            status_code: [200, 201]
+          register: album_sync_key
+          no_log: true
+
+        - name: Store it in Vault
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
+            method: POST
+            body_format: json
+            body: {data: {api_key: "{{ album_sync_key.json.secret }}", partner_email: ""}}
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+            status_code: [200, 204]
+          no_log: true
+
+        - name: Read it back
+          uri:
+            url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
+            headers:
+              X-Vault-Token: "{{ hashicorp_vault_token }}"
+          register: album_sync_secret
+          no_log: true
+
+    - name: Install the album sync
+      copy:
+        src: files/immich-album-sync.py
+        dest: /usr/local/bin/immich-album-sync
+        mode: "0755"
+
+    - name: The album sync's settings
+      copy:
+        dest: /etc/immich-album-sync.env
+        mode: "0600"
+        content: |
+          IMMICH_API_KEY={{ album_sync_secret.json.data.data.api_key }}
+          PARTNER_EMAIL={{ album_sync_secret.json.data.data.partner_email | default('') }}
+      no_log: true
+
+    - name: Album sync units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: immich-album-sync.service
+          content: |
+            # Managed by ansible (roles/applications/immich). Do not edit.
+            [Unit]
+            Description=Share Immich's Public and KevinAndNhi albums with their people
+            After=docker.service
+            [Service]
+            Type=oneshot
+            EnvironmentFile=/etc/immich-album-sync.env
+            ExecStart=/usr/local/bin/immich-album-sync
+        - name: immich-album-sync.timer
+          content: |
+            [Unit]
+            Description=Immich album sync (every minute)
+            [Timer]
+            OnBootSec=3min
+            OnUnitActiveSec=1min
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: album_sync_units
+
+    - name: Enable the album sync timer
+      systemd:
+        name: immich-album-sync.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ album_sync_units.changed }}"
+
     - name: Log out of Immich
       uri:
         url: http://127.0.0.1:2283/api/auth/logout
