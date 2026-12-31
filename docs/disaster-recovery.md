@@ -386,9 +386,10 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    something else. Check with `ip -br -4 a show eth0` on `service`. If it
    drifted anyway, `sudo networkctl reconfigure eth0` re-requests the lease.
 
-   Things that must agree with `.50`: Route53 `service.levantine.io`
-   (`terraform/route53/hosted_zones/levantine.io.tf`) and
-   `livecam-lan.levantine.io` (`livecam/terraform/route53_records.tf`),
+   Things that must agree with `.50`: Route53 `livecam-lan.levantine.io`
+   (`livecam/terraform/route53_records.tf`), `service.levantine.io` in
+   `router_local_names` (its public record points at the AWS bastion since
+   2026-12-31),
    `router_local_names` in `group_vars/Router`,
    OPNsense's Unbound override for `service.levantine.io`, and
    `livecam_lan_listen_address` in `roles/applications/livecam/lan_proxy.yml`.
