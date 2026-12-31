@@ -400,13 +400,15 @@
             status_code: [200, 204]
           no_log: true
 
-        - name: Read it back
-          uri:
-            url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
-            headers:
-              X-Vault-Token: "{{ hashicorp_vault_token }}"
-          register: album_sync_secret
-          no_log: true
+    # Read again every run: a skipped task in the block above would have
+    # overwritten album_sync_secret with "skipped".
+    - name: Read the album sync's settings from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: album_sync_vault
+      no_log: true
 
     - name: Install the album sync
       copy:
@@ -419,8 +421,8 @@
         dest: /etc/immich-album-sync.env
         mode: "0600"
         content: |
-          IMMICH_API_KEY={{ album_sync_secret.json.data.data.api_key }}
-          PARTNER_EMAIL={{ album_sync_secret.json.data.data.partner_email | default('') }}
+          IMMICH_API_KEY={{ album_sync_vault.json.data.data.api_key }}
+          PARTNER_EMAIL={{ album_sync_vault.json.data.data.partner_email | default('') }}
       no_log: true
 
     - name: Album sync units
