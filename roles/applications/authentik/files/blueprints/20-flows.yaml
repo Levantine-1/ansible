@@ -143,8 +143,26 @@ entries:
         user = flow_plan.context.get("pending_user")
         if hasattr(user, "backend"):
             return False
-        # Email-link people have no password: levantine-login-email instead.
-        return (getattr(user, "attributes", None) or {}).get("signin_method") != "email"
+        # Email-link people have no password (levantine-login-email), and
+        # passkey people get asked for the passkey (levantine-passkey-login).
+        return (getattr(user, "attributes", None) or {}).get("signin_method") not in ("email", "passkey")
+
+  # A passkey person whose email was typed or autofilled (not picked from
+  # the passkey suggestion, e.g. in an app's sign-in window): ask for the
+  # passkey instead of a password they don't have.
+  - model: authentik_policies_expression.expressionpolicy
+    id: passkey-login-needed
+    identifiers:
+      name: levantine-passkey-login-needed
+    attrs:
+      expression: |
+        flow_plan = request.context.get("flow_plan")
+        if not flow_plan:
+            return False
+        user = flow_plan.context.get("pending_user")
+        if hasattr(user, "backend"):
+            return False
+        return (getattr(user, "attributes", None) or {}).get("signin_method") == "passkey"
 
   - model: authentik_policies_expression.expressionpolicy
     id: email-link-login
@@ -167,6 +185,32 @@ entries:
       order: 10
     attrs:
       failure_result: true
+
+  - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+    id: passkey-login
+    identifiers:
+      name: levantine-passkey-login
+    attrs:
+      device_classes: [webauthn]
+      not_configured_action: deny
+      webauthn_user_verification: preferred
+
+  - model: authentik_flows.flowstagebinding
+    id: login-passkey-binding
+    identifiers:
+      target: !KeyOf flow-login
+      stage: !KeyOf passkey-login
+      order: 15
+    attrs:
+      re_evaluate_policies: true
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf login-passkey-binding
+      policy: !KeyOf passkey-login-needed
+      order: 10
+    attrs:
+      failure_result: false
 
   # "Email me a sign-in link each time": the link signs them in.
   - model: authentik_stages_email.emailstage
