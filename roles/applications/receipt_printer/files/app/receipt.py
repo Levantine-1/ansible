@@ -690,7 +690,9 @@ class Receipt:
     def recent_tickets(self, pages=1):
         out = []
         for page in range(1, pages + 1):
-            batch = self.zam(f"tickets?expand=true&sort_by=updated_at&order_by=desc&per_page=50&page={page}")
+            # The search endpoint, not /tickets: the plain list ignores
+            # sort_by and returns the oldest tickets first.
+            batch = self.zam(f"tickets/search?query=*&expand=true&sort_by=updated_at&order_by=desc&limit=50&page={page}")
             out += batch or []
             if not batch or len(batch) < 50:
                 break
@@ -709,7 +711,9 @@ class Receipt:
 
     def poll_zammad(self):
         """New tickets, articles and closes since the last poll, in order."""
-        baseline = not self.s.get("zammad_baseline")
+        # 2: rebaseline once after the sort fix (the first baseline saw the
+        # oldest tickets, not the newest).
+        baseline = self.s.get("zammad_baseline") != 2
         for t in reversed(self.recent_tickets(pages=10 if baseline else 1)):
             tid = t["id"]
             st = self.s.ticket(tid)
@@ -745,7 +749,7 @@ class Receipt:
             self.s.save_ticket(tid, t.get("number"), t.get("state"), t.get("updated_at"),
                                max([a["id"] for a in arts] or [last_seen]), flap, closed)
         if baseline:
-            self.s.put("zammad_baseline", True)
+            self.s.put("zammad_baseline", 2)
 
     def recap(self, number):
         """OPEN/updates/CLOSED lines for one ticket, fetched fresh (not logged state)."""

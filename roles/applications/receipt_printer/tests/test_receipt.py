@@ -51,7 +51,7 @@ class FakeZammad:
         self.articles = {}
 
     def __call__(self, path):
-        if path.startswith("tickets?"):
+        if path.startswith("tickets/search?") or path.startswith("tickets?"):
             return sorted(self.tickets.values(), key=lambda t: t["updated_at"], reverse=True)
         if path.startswith("ticket_articles/by_ticket/"):
             return self.articles.get(int(path.rsplit("/", 1)[1]), [])
