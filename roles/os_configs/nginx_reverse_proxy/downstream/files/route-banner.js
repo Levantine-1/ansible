@@ -14,9 +14,8 @@
 // Home switch (2026-12-30): while external, also asks /__route/home, which
 // answers with the app's home address only when the visitor's IP is the
 // house's (edge_routes `home_hostname:`, edge_routes.j2). Then the page moves
-// there, keeping its path, unless a video is playing or an upload/save is
-// still in flight; it tries again on the next round. Apps without a home
-// address answer 404 and nothing happens.
+// there at once, keeping its path, even mid-video or mid-upload (by choice).
+// Apps without a home address answer 404 and nothing happens.
 (() => {
   if (window.__homelabRoute !== undefined) return;
   window.__homelabRoute = null;
@@ -24,42 +23,16 @@
     home: ['Local connection \u00b7 no egress charges', '#7fd18b'],
     external: ['External connection \u00b7 egress charges apply', '#f0b45a'],
   };
-  let pill = null, busy = false, moving = false, writes = 0;
-
-  // Count requests that send data (uploads, edits), so a switch never cuts
-  // one off.
-  const track = (p) => { writes++; return p.finally(() => { writes--; }); };
-  const origFetch = window.fetch;
-  window.fetch = function (input, init) {
-    const m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-    const p = origFetch.apply(this, arguments);
-    return m === 'GET' || m === 'HEAD' ? p : track(p);
-  };
-  const origOpen = XMLHttpRequest.prototype.open;
-  const origSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (method) {
-    this.__homelabWrite = !/^(GET|HEAD)$/i.test(method);
-    return origOpen.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.send = function () {
-    if (this.__homelabWrite) {
-      writes++;
-      this.addEventListener('loadend', () => { writes--; }, { once: true });
-    }
-    return origSend.apply(this, arguments);
-  };
-
-  const busyPage = () => writes > 0
-    || Array.from(document.querySelectorAll('video,audio')).some((v) => !v.paused && !v.ended);
+  let pill = null, busy = false, moving = false;
 
   async function goHomeIfThere() {
     if (moving) return;
     const c = new AbortController();
     const t = setTimeout(() => c.abort(), 5000);
     try {
-      const r = await origFetch('/__route/home', { cache: 'no-store', signal: c.signal });
+      const r = await fetch('/__route/home', { cache: 'no-store', signal: c.signal });
       const home = r.status === 200 ? (await r.text()).trim() : '';
-      if (/^https:\/\/[a-z0-9.-]+$/i.test(home) && new URL(home).host !== location.host && !busyPage()) {
+      if (/^https:\/\/[a-z0-9.-]+$/i.test(home) && new URL(home).host !== location.host) {
         moving = true;
         location.replace(home + location.pathname + location.search + location.hash);
       }
@@ -90,7 +63,7 @@
     const c = new AbortController();
     const t = setTimeout(() => c.abort(), 5000);
     try {
-      const r = await origFetch('/__route/status', { cache: 'no-store', signal: c.signal });
+      const r = await fetch('/__route/status', { cache: 'no-store', signal: c.signal });
       const route = r.ok ? (await r.text()).trim() : '';
       if (LABELS[route]) {
         const before = window.__homelabRoute;
