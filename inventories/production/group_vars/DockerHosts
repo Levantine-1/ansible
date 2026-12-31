@@ -21,14 +21,8 @@ supported_containers:
     docker_host: dockerhost2
     env_vars:
       VIRTUAL_HOST: thisper.levantine.io
-      DATA_GATEWAY_URL: http://kube-c-00.internal.levantine.io:30080
-    # Migrated off the old hardcoded DATA_GATEWAY_API_KEY_PATH handling in
-    # deployDockerImage.yml (which its own comment called temporary) onto
-    # the generic mechanism. Same secret, same resulting env var.
-    vault_secrets:
-      - path: kv/data/k8clusters/DataGatewayK8Cluster/thisperAPIKey
-        env:
-          DATA_GATEWAY_API_KEY: api_key
+    # Page views go to stdout -> Loki since DataGateway was retired
+    # (2026-12-31); no secrets needed any more.
 
   livecam:
     docker_host: dockerhost1

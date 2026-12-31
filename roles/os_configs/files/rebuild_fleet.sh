@@ -21,12 +21,16 @@
 # alone -- it's an explicit grep pattern below, so it needs updating if
 # any of these three are ever renamed.
 #
-# DATA-LOSS WARNING: pxdbc1-3 (Percona) and the kube-* nodes have no
-# persistent-disk separation or backup/restore step yet (tracked as
-# unresolved investigation in the IaC reconciliation plan) -- destroying
-# and recreating them WIPES their data. There is currently no automated
-# recovery for that beyond OS/app reinstall from scratch. Don't run this
-# expecting Percona/Kubernetes state to survive.
+# ALLOWLIST, not a denylist (2026-12-31). Only VMs that hold nothing worth
+# keeping are ever destroyed here: everything on them is rebuilt by ansible
+# (vmwarebastion, incident-agent, theia). Frigate is NOT on the list: its
+# 1.9 TB recording disk would go with it. Before
+# this, everything but service/opnsense/vault was fair game -- which had
+# come to include Immich (the family's photos, on its data disks),
+# dockerhost2 (Authentik's database) and dockerhost1 (Home Assistant's
+# disk). A VM not listed in REBUILDABLE is never touched, and a VM that has
+# data disks is refused even if someone adds it to the list. To rebuild a
+# stateful VM, restore it by hand from its backup (docs/disaster-recovery.md).
 set -euo pipefail
 
 TERRAFORM_DIR=/home/automation/terraform
@@ -51,13 +55,24 @@ cd "$TERRAFORM_DIR"
 git pull
 TOKEN=$(get_vault_token)
 
-log "discovering VM resources to destroy (everything under module.proxmox_resources except service)"
+log "discovering VM resources to destroy (allowlist: stateless VMs only)"
+REBUILDABLE='vms\["(vmwarebastion|incident-agent)"\]$|vms_fx8200\["theia"\]$'
 TARGETS=$(sudo terraform state list \
   | grep '^module\.proxmox_resources\.proxmox_virtual_environment_vm\.' \
-  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]')
+  | grep -E "$REBUILDABLE" || true)
 if [ -z "$TARGETS" ]; then
-  log "no proxmox VM resources found in state, aborting"
+  log "no rebuildable VM resources found in state, aborting"
   exit 1
+fi
+# Second lock: anything with extra data disks holds data. Refuse outright.
+while IFS= read -r addr; do
+  if sudo terraform state show -no-color "$addr" | grep -qE '^\s+interface\s+= "scsi[1-9]"'; then
+    log "REFUSING: $addr has data disks (scsi1+); it is not rebuildable"
+    exit 1
+  fi
+done <<< "$TARGETS"
+if [ "${1:-}" = "--dry-run" ]; then
+  log "dry run: would destroy and rebuild:"; echo "$TARGETS" | sed 's/^/  /'; exit 0
 fi
 log "targets:"
 echo "$TARGETS" | sed 's/^/  /'
@@ -110,7 +125,7 @@ sudo terraform apply -auto-approve -parallelism=3 \
 log "discovering current VM resources (post-apply, includes anything new this run)"
 CURRENT_TARGETS=$(sudo terraform state list \
   | grep '^module\.proxmox_resources\.proxmox_virtual_environment_vm\.' \
-  | grep -v -E '\.service$|\.opnsense$|vms\["vault"\]')
+  | grep -E "$REBUILDABLE")
 
 log "waiting for SSH on rebuilt hosts"
 HOSTS=$(echo "$CURRENT_TARGETS" \
