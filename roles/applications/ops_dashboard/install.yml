@@ -40,6 +40,8 @@
     # how it works: ops-dashboard.conf.j2). The outpost is Authentik's
     # embedded one, in the server container (roles/applications/authentik).
     ops_dashboard_ak_gate_port: 5058
+    # The "Invite people" page (files/ak_onboard.py), behind the gate.
+    ops_dashboard_onboard_port: 5059
     ops_dashboard_ak_outpost: dockerhost2.internal.levantine.io:9000
 
   tasks:
@@ -210,6 +212,114 @@
         enabled: yes
         state: "{{ 'restarted' if (ak_gate_script.changed or ak_gate_unit.changed or ak_gate_env.changed) else 'started' }}"
         daemon_reload: "{{ ak_gate_unit.changed }}"
+
+    # --- "Invite people" (files/ak_onboard.py; /__invite, admins only) -----
+    # Approves access requests, sends welcome emails, makes invite and guest
+    # codes; its --cleanup timer removes expired guests (Authentik + Immich)
+    # and requests older than 30 days.
+    - name: Read Authentik's API token for ak-onboard
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: onboard_ak
+      no_log: true
+
+    - name: Read Immich's admin key for ak-onboard (guest cleanup)
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/immich/album-sync"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+        status_code: [200, 404]
+      register: onboard_immich
+      no_log: true
+
+    - name: Deploy ak-onboard
+      copy:
+        src: files/ak_onboard.py
+        dest: /usr/local/bin/ak_onboard.py
+        owner: root
+        group: root
+        mode: "0755"
+      register: onboard_script
+
+    - name: ak-onboard's environment file
+      copy:
+        dest: /etc/ak-onboard.env
+        owner: root
+        group: www-data
+        mode: "0640"
+        content: |
+          # Managed by ansible (roles/applications/ops_dashboard). Secret.
+          AK_URL=https://auth.levantine.io
+          AK_TOKEN={{ onboard_ak.json.data.data.bootstrap_token }}
+          IMMICH_URL=http://immich.internal.levantine.io:2283
+          IMMICH_API_KEY={{ onboard_immich.json.data.data.api_key if onboard_immich.status == 200 else '' }}
+      register: onboard_env
+      no_log: true
+
+    - name: ak-onboard units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: ak-onboard.service
+          content: |
+            [Unit]
+            Description=Invite people page for service.levantine.io/__invite (roles/applications/ops_dashboard)
+            After=network.target
+            Before=nginx.service
+            [Service]
+            Environment=PYTHONUNBUFFERED=1
+            Environment=AK_ONBOARD_PORT={{ ops_dashboard_onboard_port }}
+            EnvironmentFile=/etc/ak-onboard.env
+            ExecStart=/usr/bin/python3 /usr/local/bin/ak_onboard.py
+            Restart=always
+            RestartSec=2
+            User=www-data
+            NoNewPrivileges=yes
+            ProtectSystem=strict
+            ProtectHome=yes
+            PrivateTmp=yes
+            [Install]
+            WantedBy=multi-user.target
+        - name: ak-onboard-cleanup.service
+          content: |
+            [Unit]
+            Description=Remove expired guest codes and old access requests (ak_onboard.py)
+            After=network-online.target
+            [Service]
+            Type=oneshot
+            EnvironmentFile=/etc/ak-onboard.env
+            ExecStart=/usr/bin/python3 /usr/local/bin/ak_onboard.py --cleanup
+        - name: ak-onboard-cleanup.timer
+          content: |
+            [Unit]
+            Description=ak-onboard cleanup (every 5 minutes)
+            [Timer]
+            OnBootSec=2min
+            OnUnitActiveSec=5min
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: onboard_units
+
+    - name: Start ak-onboard
+      systemd:
+        name: ak-onboard
+        enabled: yes
+        state: "{{ 'restarted' if (onboard_script.changed or onboard_units.changed or onboard_env.changed) else 'started' }}"
+        daemon_reload: "{{ onboard_units.changed }}"
+
+    - name: Start the ak-onboard cleanup timer
+      systemd:
+        name: ak-onboard-cleanup.timer
+        enabled: yes
+        state: started
 
     - name: Deploy ops-dashboard nginx site config
       template:

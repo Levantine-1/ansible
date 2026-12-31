@@ -105,6 +105,15 @@ server {
         add_header Cache-Control "no-store";
     }
 
+    # "Invite people" (ak_onboard.py): access requests, invites, invite and
+    # guest codes. Admins only -- the gate's default; it checks again.
+    location /__invite {
+        proxy_pass http://127.0.0.1:{{ ops_dashboard_onboard_port }};
+        proxy_set_header X-AK-User $ak_user;
+        proxy_set_header X-AK-Groups $ak_groups;
+        add_header Cache-Control "no-store";
+    }
+
     # The router's LuCI, the same way (ak_gate.py, router_login).
     location = /__router_login {
         proxy_pass http://127.0.0.1:{{ ops_dashboard_ak_gate_port }}/router-login;

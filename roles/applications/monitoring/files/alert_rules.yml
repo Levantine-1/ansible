@@ -697,6 +697,18 @@ groups:
             nightly). Check `journalctl -u frigate-s3-archive` there (Vault
             sealed? the frigate_archive key? network?).
 
+      - alert: GuestCleanupStale
+        expr: time() - ak_onboard_cleanup_last_success_timestamp > 30 * 60
+        labels:
+          severity: warning
+        annotations:
+          summary: "Expired guest codes aren't being cleaned up"
+          description: >-
+            ak-onboard-cleanup on service hasn't succeeded in 30 minutes, so
+            expired guest codes may still have Immich access until it runs.
+            Check `journalctl -u ak-onboard-cleanup` on service (Authentik or
+            Immich unreachable? token?).
+
       - alert: ImmichAlbumSyncStale
         expr: time() - immich_album_sync_last_success_timestamp > 30 * 60
         labels:
