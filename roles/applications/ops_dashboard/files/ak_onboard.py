@@ -250,7 +250,7 @@ def page(result_html=""):
     pending = all_pages("core/users/?groups_by_name=pending")
     guests = all_pages("core/users/?groups_by_name=guests")
     people = [u for u in all_pages("core/users/?is_active=true&path_startswith=users%2Flevantine")
-              if not u["attributes"].get("signin_method")]
+              if not u["attributes"].get("signin_method") and not u.get("last_login")]
     codes = [i for i in all_pages("stages/invitation/invitations/")
              if len(i.get("name", "")) == 6]
     out = [f"<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
