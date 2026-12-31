@@ -233,6 +233,67 @@ entries:
       fields:
         - !KeyOf field-signin-method
 
+  # Password set-up (the "Password" choice).
+  - model: authentik_stages_prompt.prompt
+    id: field-password
+    identifiers:
+      name: levantine-field-password
+    attrs:
+      field_key: password
+      label: Password
+      type: password
+      required: true
+      placeholder: Password
+      placeholder_expression: false
+      order: 2
+
+  - model: authentik_stages_prompt.prompt
+    id: field-password-repeat
+    identifiers:
+      name: levantine-field-password-repeat
+    attrs:
+      field_key: password_repeat
+      label: Password again
+      type: password
+      required: true
+      placeholder: Password again
+      placeholder_expression: false
+      order: 3
+
+  - model: authentik_policies_password.passwordpolicy
+    id: password-policy
+    identifiers:
+      name: levantine-password-policy
+    attrs:
+      password_field: password
+      length_min: 8
+      amount_digits: 0
+      amount_uppercase: 0
+      amount_lowercase: 0
+      amount_symbols: 0
+      check_static_rules: true
+      check_have_i_been_pwned: false
+      check_zxcvbn: false
+      error_message: Please use at least 8 characters.
+
+  - model: authentik_stages_prompt.promptstage
+    id: recovery-password
+    identifiers:
+      name: levantine-recovery-new-password
+    attrs:
+      fields:
+        - !KeyOf field-password
+        - !KeyOf field-password-repeat
+      validation_policies:
+        - !KeyOf password-policy
+
+  - model: authentik_stages_user_write.userwritestage
+    id: recovery-write
+    identifiers:
+      name: levantine-recovery-write
+    attrs:
+      user_creation_mode: never_create
+
   - model: authentik_policies_expression.expressionpolicy
     id: chose-password
     identifiers:
@@ -389,48 +450,6 @@ entries:
       placeholder: you@example.com
       placeholder_expression: false
       order: 1
-
-  - model: authentik_stages_prompt.prompt
-    id: field-password
-    identifiers:
-      name: levantine-field-password
-    attrs:
-      field_key: password
-      label: Password
-      type: password
-      required: true
-      placeholder: Password
-      placeholder_expression: false
-      order: 2
-
-  - model: authentik_stages_prompt.prompt
-    id: field-password-repeat
-    identifiers:
-      name: levantine-field-password-repeat
-    attrs:
-      field_key: password_repeat
-      label: Password again
-      type: password
-      required: true
-      placeholder: Password again
-      placeholder_expression: false
-      order: 3
-
-  - model: authentik_policies_password.passwordpolicy
-    id: password-policy
-    identifiers:
-      name: levantine-password-policy
-    attrs:
-      password_field: password
-      length_min: 8
-      amount_digits: 0
-      amount_uppercase: 0
-      amount_lowercase: 0
-      amount_symbols: 0
-      check_static_rules: true
-      check_have_i_been_pwned: false
-      check_zxcvbn: false
-      error_message: Please use at least 8 characters.
 
   # An email that already has an account (or a request) can't sign up again.
   - model: authentik_policies_expression.expressionpolicy
@@ -637,21 +656,6 @@ entries:
       policy: !KeyOf needs-passkey
       order: 0
 
-  # Old sign-up steps (password at sign-up, then a passkey for everyone):
-  # replaced by the choice above; blueprints don't delete on their own.
-  - model: authentik_flows.flowstagebinding
-    state: absent
-    identifiers:
-      target: !KeyOf flow-enrollment
-      stage: !KeyOf login
-      order: 30
-  - model: authentik_flows.flowstagebinding
-    state: absent
-    identifiers:
-      target: !KeyOf flow-enrollment
-      stage: !KeyOf passkey-setup
-      order: 40
-
   # ------------------------------------------- setup / recovery flow ------
   # "Set up how you sign in": welcome emails (ak-onboard sends this flow's
   # link through the welcome email stage) and "Forgot? / new phone" from the
@@ -691,24 +695,6 @@ entries:
       subject: You're invited to Levantine Home
       template: levantine/welcome.html
       activate_user_on_success: true
-
-  - model: authentik_stages_prompt.promptstage
-    id: recovery-password
-    identifiers:
-      name: levantine-recovery-new-password
-    attrs:
-      fields:
-        - !KeyOf field-password
-        - !KeyOf field-password-repeat
-      validation_policies:
-        - !KeyOf password-policy
-
-  - model: authentik_stages_user_write.userwritestage
-    id: recovery-write
-    identifiers:
-      name: levantine-recovery-write
-    attrs:
-      user_creation_mode: never_create
 
   - model: authentik_flows.flowstagebinding
     id: recovery-identification-binding
