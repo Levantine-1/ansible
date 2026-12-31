@@ -32,170 +32,49 @@ true, set up **before** any disaster, not during one:
 - Both of the above are periodically verified to still work, not just
   written down once and forgotten.
 
-## Scenario A: soft DR — partial rebuild, critical tier untouched
+## Scenario A: soft DR — rebuild a stateless VM
 
-**When to use:** something in the non-critical tier is broken badly enough
-that rebuilding from scratch is faster than debugging (or you're
-deliberately testing that the IaC still works).
+**When to use:** one of the stateless VMs is broken badly enough that
+rebuilding it is faster than debugging (or you're deliberately testing that
+the IaC still works).
 
-**Critical tier — never touched by this scenario:**
+**What it may touch (allowlist, since 2026-12-31):** only `vmwarebastion`,
+`incident-agent` and `theia`. Everything on them is rebuilt by Ansible.
+`roles/os_configs/files/rebuild_fleet.sh` lists them explicitly
+(`REBUILDABLE`) and refuses any VM with data disks even if someone adds it.
+Before 2026-12-31 it took everything except three hosts, which by then
+included Immich's photo disks; that is why it is an allowlist now.
 
-| Host | Why it's protected |
-|---|---|
-| `opnsense` | Router/DHCP/DNS for all of `192.168.1.0/24`. Losing it cuts off access to everything else, including the ability to fix anything else. |
-| `vault` | Every other host's secrets come from here. No unattended-rebuild path — see Scenario B for why. |
-| `service` | Runs this rebuild — can't destroy itself mid-orchestration. Also hosts Semaphore, monitoring, the local Docker registry, and (as of 2026-08-22) the fleet's apt/Docker-Hub package cache (`roles/applications/apt_cache_mirror/`) — living here means the cache survives every soft-DR rebuild automatically, no separate exclusion-list entry needed. |
+**Never touched by it, and why:**
 
-**Non-critical tier — fair game:** `dockerhost1`, `dockerhost2`, `pxdbc1`, `pxdbc2`,
-`pxdbc3`, `proxysql`, `kube-c-00`, `theia`, `vmwarebastion`,
-`incident-agent`.
+| Host | What it holds | How it comes back instead |
+|---|---|---|
+| `opnsense` | Router/DHCP/DNS for `192.168.1.0/24` | Scenario B Stage 2 (config from S3) |
+| `vault` | Every secret | Raft snapshot from S3 (prerequisites above); Terraform `prevent_destroy` |
+| `service` | Runs the rebuild; Prometheus, Loki, Zammad, Semaphore, Grafana, registry | Rebuild by hand, then "Restoring app data" below |
+| `immich` | The family's photos (phones back up to it) | Reattach its disks, or "Immich from S3" below; Terraform `prevent_destroy` |
+| `dockerhost1` | Home Assistant and clipboard data disks, livecam, CI runners | "Restoring app data" below; Terraform `prevent_destroy` |
+| `dockerhost2` | Authentik's database, the portfolio apps | "Restoring app data" below |
+| `frigate` | 1.9 TB of recordings (exports are in S3) | Recreate by hand if it's ever needed; footage is lost |
 
-`incident-agent` is deliberately in this tier rather than protected: it
-responds to incidents but nothing else depends on it, so losing it degrades
-the fleet to "tickets wait for a human" — which is exactly how things worked
-before it existed. It rebuilds unattended (`roles/applications/incident-agent/`
-is imported by `all.yml`, so step 1 restores it with no extra step), though
-expect the rebuild to spend a few minutes pulling the local model.
-
-**What is lost when it is rebuilt:** everything under
-`/var/lib/incident-agent/` — the incident history database (`incidents.db`)
-and `learned_notes.md`, the file successive escalations append fleet knowledge
-to. This is accepted rather than backed up, for the same reason Frigate's
-footage is: the half that matters is already elsewhere. Every RCA is posted to
-Zammad, which runs on `service` and is untouched by soft DR, so the account of
-each individual incident survives.
-
-What genuinely does not survive is the accumulated `learned_notes.md` and the
-incident statistics. **This is a real gap, not a solved problem** — anything in
-those notes worth keeping permanently has to be promoted by hand into
-`roles/applications/incident-agent/files/AGENT_CONTEXT.md`, which is in git and
-therefore rebuilt with the host. Worth skimming
-`/var/lib/incident-agent/learned_notes.md` occasionally and moving the durable
-lines across, since nothing does it automatically.
+`incident-agent` is in the allowlist on purpose: nothing depends on it, so
+losing it degrades the fleet to "tickets wait for a human". What does not
+survive a rebuild is `/var/lib/incident-agent/` (incident history and
+`learned_notes.md`); every RCA is also in Zammad. Promote anything durable
+from `learned_notes.md` into `roles/applications/incident-agent/files/AGENT_CONTEXT.md`
+by hand now and then.
 
 ### Steps
 
-1. **Run the fleet rebuild.** On `service`, as `automation`:
-   ```
-   systemctl start rebuild-fleet.service
-   journalctl -u rebuild-fleet.service -f
-   ```
-   This `terraform destroy`s then `terraform apply`s every VM in the
-   non-critical tier (target list is dynamic, built from `terraform state
-   list` at run time — critical-tier hosts are explicitly excluded by name
-   in `roles/os_configs/files/rebuild_fleet.sh`, not just by omission), waits
-   for SSH, then runs `roles/os_configs/all.yml --limit <rebuilt hosts>`.
-   Expect it to take a while. **Data loss is expected and accepted** for
-   `pxdbc1-3` and `kube-c-00` — there's no backup/restore step for either yet.
-
-   The same applies to `frigate`: it is *not* in the exclusion list, so a
-   soft DR destroys and rebuilds it, **and all recorded camera footage goes
-   with it** (the 2TB disk is part of the VM). This is a deliberate choice,
-   not an oversight — the footage is disposable and the alternative is
-   carving the recording disk out of the VM's lifecycle for little benefit.
-   Ansible rebuilds Frigate and its bundled go2rtc from scratch, so live
-   view and recording resume automatically once the rebuild finishes; only
-   the history is lost. The host-level `nvr-hdd` Proxmox storage pool
-   survives, since it was created outside terraform.
-
-   Note this takes **live view** down too, not just recordings: Frigate
-   ships the only go2rtc in the fleet and livecam streams from it, so
-   livecam's tiles stay blank until the rebuild finishes.
-
-2. **Bootstrap the Percona/Galera cluster by hand.** Deliberately not
-   automated (split-brain safety — see `configure_percona_wrapper.yml`'s own
-   debug output). On `pxdbc1` (declared `bootstrap=yes` in
-   `inventories/production/production.ini`):
-   ```
-   sudo systemctl start mysql@bootstrap.service
-   ```
-   Then on `pxdbc2` and `pxdbc3`, plain:
-   ```
-   sudo systemctl start mysql
-   ```
-   Verify on all three:
-   ```
-   mysql -uroot -p<root_password> -e "SHOW STATUS LIKE 'wsrep_cluster_size'; SHOW STATUS LIKE 'wsrep_local_state_comment'; SHOW STATUS LIKE 'wsrep_ready';"
-   ```
-   Expect `wsrep_cluster_size=3`, `Synced`, `wsrep_ready=ON` on every node.
-   Root password is at Vault path `kv/data/percona_cluster/pxc-cluster`.
-
-3. **Re-run ProxySQL config**, now that the cluster it depends on is
-   actually up (the copy that ran inside step 1's `all.yml` will have timed
-   out waiting ~10 minutes for a cluster that wasn't bootstrapped yet):
-   ```
-   ansible-playbook -i inventories/production/production.ini \
-     roles/applications/perconaXtraDbCluster/configure_proxysql.yml \
-     # (Vault token comes from the AppRole helper, group_vars/all)
-   ```
-   Verify backends are `ONLINE` (not `SHUNNED`) via the ProxySQL admin
-   interface (`mysql -h127.0.0.1 -P6032 -uadmin -p<admin_password> -e
-   "SELECT hostgroup,srv_host,status FROM stats_mysql_connection_pool;"`).
-   Admin password is at Vault path `kv/data/percona_cluster/proxy_sql`
-   (key `admin_password`).
-
-4. **Re-deploy DataGateway** onto the fresh k8s cluster:
-   ```
-   ansible-playbook -i inventories/production/production.ini \
-     roles/applications/dataGateway/dataGatewayK8Configs.yml \
-     # (Vault token comes from the AppRole helper, group_vars/all)
-   ```
-   This now creates the `datagateway` database explicitly (an `mysql_db`
-   task — the JDBC `createDatabaseIfNotExist=true` flag doesn't actually
-   work through ProxySQL, confirmed by testing), then checks whether
-   thisper's *existing* Vault-stored token still validates against the
-   fresh DataGateway and only mints + stores a new one if it doesn't. When
-   it mints one it also starts Semaphore's `Deploy Container` for thisper,
-   so thisper picks the new token up. Safe to run repeatedly.
-
-   Since 2026-12-18 tokens are random (no longer derived from an email),
-   `auth_token.token_hash` is unique, and `/generateToken` and
-   `/listTokens` need the `X-Admin-Token` header. Its value is at
-   `kv/k8clusters/DataGatewayK8Cluster/adminToken`; the playbook creates
-   it on first run and sets it on the pod.
-
-5. **Re-register the GitHub self-hosted runners** on the fresh `dockerhost1`:
-   ```
-   ansible-playbook -i inventories/production/production.ini \
-     roles/applications/github_runner/install.yml \
-     # (Vault token comes from the AppRole helper, group_vars/all)
-   ```
-
-6. **Redeploy all 9 app containers.** Fastest path is triggering Semaphore's
-   `Deploy Container` template directly (project `Homelab Ops`) for each of
-   `portfolio`, `thisper`, `processMining`, `pet-care`, `dental-care`,
-   `education-platform`, `real_estate`, `booking-movie-ticket`, plus `Deploy
-   DataGateway` once — same API call each app's own CI workflow makes
-   (`POST /api/project/{id}/tasks` with `template_id` resolved by name, see
-   any app repo's `.github/workflows/deploy.yml` `deploy_container` job for
-   the exact call). Doesn't require the runners from step 5 to be re-registered
-   first, though step 5 still needs to happen for *future* CI-triggered
-   deploys to work.
-
-   `thisper` specifically must be redeployed *after* step 4, not before:
-   step 4 writes a freshly-generated token to Vault (needed whenever
-   Percona's `auth_token` table was wiped), but thisper's container only
-   reads that value from its environment at container start — a redeploy
-   is what picks up a changed value. If `thisper`'s deploy already ran
-   earlier in this pass, trigger it again.
-
-### Verification
-
-- Percona: `wsrep_cluster_size=3`, all `Synced`.
-- ProxySQL: all 3 backends `ONLINE`.
-- `kubectl get pods`: DataGateway pods `Running`/`Ready`.
-- GitHub: all 9 runners `online` (Actions API, or the repo's Settings →
-  Actions → Runners page).
-- `docker ps` on the docker hosts (one per hypervisor, see `docker_host` in
-  `group_vars/DockerHosts`): `dockerhost1` runs livecam + nginx-proxy,
-  `dockerhost2` the other 8 apps + nginx-proxy, all `Up`. The edge routing
-  on `vmwarebastion` (`/etc/nginx/conf.d/00-docker-upstreams.conf`) maps
-  each hostname to its host.
-- Prometheus `probe_success` (`http://service.internal.levantine.io:9090/prometheus`):
-  all blackbox HTTP targets green.
-- `GET /amIAGoodMouse` against DataGateway's NodePort, with thisper's
-  token from Vault as `Authorization`, returns `200`.
-- `https://thisper.levantine.io/analytics` still works end-to-end.
+1. **Dry run first.** On `service`: `/usr/local/bin/rebuild_fleet.sh --dry-run`
+   lists exactly what it would destroy.
+2. **Run it.** `sudo systemctl start rebuild-fleet.service`, then
+   `journalctl -u rebuild-fleet.service -f`. It destroys and re-applies only
+   the allowlisted VMs, waits for SSH, then runs `roles/os_configs/all.yml
+   --limit <rebuilt hosts>` (which includes theia's and the incident agent's
+   installs).
+3. **Verify:** the rebuilt hosts are `up` in Prometheus, public sites answer
+   through `vmwarebastion`, and the incident agent opens a test ticket.
 
 ## Scenario B: hard DR — total physical host loss
 
@@ -270,7 +149,7 @@ same as Scenario A needed two live passes before its bugs surfaced.
 ### Stage 2 — manual + ansible
 
 1. **`service`**: SSH in as `automation`, clone both repos, install
-   ansible + the `community.hashi_vault`/`kubernetes.core` collections
+   ansible + the `community.hashi_vault` collection
    (see the ansible repo's own README for the exact package list). Every
    command in this stage runs from here.
 
@@ -337,22 +216,32 @@ same as Scenario A needed two live passes before its bugs surfaced.
 ### Stage 3 — fully automated again
 
 Vault now has its real secrets back, so every other credential lookup
-(Proxmox, AWS, DB passwords, GitHub PATs) resolves normally. From here it's
-the same mechanism as Scenario A, just covering the whole fleet instead of
-the non-critical tier:
+resolves normally.
 
-```
-cd terraform
-terraform apply -var-file=vars/production.tfvars
-```
-then
-```
-cd ansible
-ansible-playbook -i inventories/production/production.ini roles/os_configs/all.yml \
-  # (Vault token comes from the AppRole helper, group_vars/all)
-```
-then Scenario A's steps 2–6 (Percona bootstrap, ProxySQL, DataGateway,
-GitHub runner, app container redeploys) in the same order.
+1. **VMs:** `cd terraform && terraform apply -var-file=vars/production.tfvars`
+   (with a Vault token var-file). The S3 buckets are adopted, never
+   recreated: `terraform/imports.tf` imports them if state was lost, and
+   every important bucket has `prevent_destroy`.
+2. **Everything Ansible owns, in order:**
+   ```
+   cd ansible
+   ansible-playbook -i inventories/production/production.ini site.yml \
+     --user automation --private-key ~/.ssh/automation.pem
+   ```
+   `site.yml` is the whole lab in dependency order (base OS, ops stack,
+   Authentik, apps, backups, security, self-healing). Re-running it is safe.
+3. **App containers** (from ECR, one at a time):
+   ```
+   for c in portfolio thisper processmining pet-care dental-care education-platform \
+            real-estate booking-movie-ticket livecam; do
+     ansible-playbook -i inventories/production/production.ini \
+       roles/applications/nginx-proxyContainers/deployContainerWrapper.yml -e container_name=$c
+   done
+   ```
+   (Home Assistant, the clipboard and filebrowser are installed by their
+   own playbooks in `site.yml`, not from ECR.)
+4. **Data:** "Restoring app data" below, in this order: Authentik (so people
+   can sign in), Immich, Home Assistant, Zammad, Semaphore, Grafana.
 
 ### Verification
 
@@ -361,8 +250,8 @@ Same checklist as Scenario A, plus:
   correctly (spot-check a few via `nslookup <host>.internal.levantine.io
   192.168.1.1` from any host).
 - `vault status` shows unsealed, and a spot-check of a few known secret
-  paths (e.g. `kv/data/percona_cluster/pxc-cluster`) returns the same
-  values they had before the disaster.
+  paths (e.g. `kv/data/immich/app`) returns the same values they had before
+  the disaster.
 
 ## Scenario C: power outage / cold start — hardware and disks intact
 
@@ -373,7 +262,7 @@ still perfectly good. This is a "bring it back up in the right order" job.
 
 First run for real 2026-11-09. Timeline from that incident, for reference:
 FX8200 came back ~02:56 UTC, 3800XT not until ~04:27 UTC, so for 1.5h the
-database tier was up with no router, DNS or Vault.
+database tier (since retired) was up with no router, DNS or Vault.
 
 ### Automatic since 2026-11-11: `fleet-recovery`
 
@@ -392,22 +281,14 @@ Vault:
   now.
 - **Stop it:** `sudo touch /etc/fleet-recovery/disabled` (remove the file to
   re-enable). Do this before any deliberate maintenance where you *want*
-  Galera or a VM to stay down for more than 15 minutes.
+  a VM to stay down for more than 15 minutes.
 - **What it decides by itself:**
-  - **Galera:** bootstraps from the most advanced node (highest recovered
-    seqno, majority cluster UUID). If a node is missing, it waits 15 minutes,
-    then bootstraps without it, unless that node still answers on 4567/3306
-    (split-brain guard). Data loss is accepted (user decision, 2026-11-11:
-    nothing revenue-bearing or sensitive).
   - **VMs:** starts `onboot` VMs that are still stopped 10–60 minutes after
     their host booted.
   - **Hypervisors:** sends Wake-on-LAN to a hypervisor that doesn't answer.
-  - **DataGateway:** kicks it, then proxysql if that wasn't enough.
   - **Public DNS** (`dns` phase, since 2026-12-29). After the 2026-12-28 power cycle, OPNsense's Unbound came up before its WAN link: it answered the internal overrides but resolved nothing on the internet, which broke image pulls, CI and the edge tunnel. The internal-name precondition couldn't see that.
     - When `registry-1.docker.io` doesn't resolve but `https://1.1.1.1` answers, it restarts Unbound **once** through the OPNsense API. The key comes from Vault (`kv/opnsense/api`) via service's AppRole.
     - No internet at all (ISP or home router) is waited out, not "fixed".
-  - **Kubernetes** (`kube` phase, since 2026-12-29). The same power cycle left kube-c-00's flannel pod in "Completed", so new pods got no network and DataGateway hung in ContainerCreating.
-    - It recreates the flannel pods once, then CoreDNS's, and DataGateway waits for this.
   - **Cold array** (`cold_array` phase, report only). It checks that the 3800XT's array is mounted and its three clients are attached.
     - A client that lost its mounts gets one `systemctl restart remote-fs.target`.
     - A **quarantined** array is never touched; it waits for a person by design (docs/cold-array.md).
@@ -417,12 +298,13 @@ Vault:
 Boot order within each host is now set too (`terraform/proxmox`, `startup`
 blocks):
 - **3800XT:** opnsense → vault → service → the rest.
-- **FX8200:** pxdbc1-3 → proxysql → kube-c-00 → the rest.
+- **FX8200:** no ordering needed since the database tier was retired (2026-12-31).
 
 The manual steps below are the **fallback** if `fleet-recovery` itself is
 broken, and the reference for what it does. `sudo fleet-recover --only
 <phase>` runs one phase by hand: `preconditions`, `dns`, `hypervisors`,
-`nginx`, `galera`, `kube`, `datagateway`, `cold_array` or `vault`.
+`nginx`, `cold_array` or `vault`. (The `galera`, `kube` and `datagateway`
+phases were removed with DataGateway's stack on 2026-12-31.)
 
 **Also set up for a power loss (2026-12-29):**
 - **FX8200's e1000e NIC hang:** `e1000e-offload-off.service` (from `roles/os_configs/hypervisor_nic_offload.yml`) turns TSO/GSO off at every boot. Before this, the fix was lost on each reboot.
@@ -432,9 +314,8 @@ broken, and the reference for what it does. `sudo fleet-recover --only
   - A quarantine (`/etc/cold-array/QUARANTINED`) deliberately survives reboots: the disks stay off and nothing remounts them.
 - **Immich's warm tier** is a disk on the 3800XT's WD Black 1 TB (Proxmox storage `WD1TB`). If that disk is missing, Immich still serves flash and cold.
 - **Shutting down for maintenance:**
-  1. Stop the Galera nodes one at a time (pxdbc3, pxdbc2, then pxdbc1), so pxdbc1 restarts with `safe_to_bootstrap: 1`.
-  2. Shut down the 3800XT **first**. It hosts `service`, and fleet-recovery would otherwise Wake-on-LAN FX8200 back up.
-  3. Then shut down FX8200.
+  1. Shut down the 3800XT **first**. It hosts `service`, and fleet-recovery would otherwise Wake-on-LAN FX8200 back up.
+  2. Then shut down FX8200.
 
   Proxmox stops each host's VMs one at a time in reverse boot order, which takes 3–6 minutes per host.
 
@@ -452,7 +333,7 @@ survive that:
 
 | Comes back by itself | Needs a human |
 |---|---|
-| OPNsense, dockerhost1 + dockerhost2 and all app containers, incident-agent, vmwarebastion, theia, frigate, proxysql, k8s control plane, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design) · **Percona/Galera** (all 3 nodes refuse to start) · DataGateway (crash-loops until Percona is up) · `service`'s home-LAN IP (see step 5) |
+| OPNsense, dockerhost1 + dockerhost2 and all app containers, Authentik, Immich, incident-agent, vmwarebastion, theia, frigate, `service`'s Docker stack (Semaphore, Prometheus, Grafana, Zammad, registry…) | **Vault** (sealed, by design; the unseal watchdog normally does it) · `service`'s home-LAN IP (see step 5) · the cold array if its enclosure is off |
 
 ### Steps
 
@@ -469,7 +350,7 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    retained keys (`vault operator unseal` ×3, or `PUT /v1/sys/unseal` with
    `{"key": "..."}` — pipe the body over stdin, don't put keys on a command
    line). The Vault UI via the ops dashboard may be unreachable at this point
-   — see steps 2 and 5 — so don't depend on it.
+   — see steps 2 and 3 — so don't depend on it.
 
 2. **Check nginx on `service`.** Before the 2026-11-09 fix, `nginx` lost a
    boot race against OPNsense: `livecam-lan.conf` proxies to
@@ -480,46 +361,7 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
    5 min for internal DNS, then `Restart=on-failure`). If it's somehow failed
    anyway: `sudo systemctl restart nginx`.
 
-3. **Recover Percona/Galera — find the most advanced node first.** After a
-   simultaneous hard stop, every node's `/var/lib/mysql/grastate.dat` shows
-   `seqno: -1` and `safe_to_bootstrap: 0`, and `mysql.service` is `failed` on
-   all three. **Do not blindly bootstrap `pxdbc1`** the way Scenario A does —
-   that's only safe there because the nodes are empty. Here they hold real
-   data, and bootstrapping from a node that's behind silently discards
-   whatever the others committed after it.
-
-   On each of `pxdbc1-3`:
-   ```
-   sudo mysqld --wsrep-recover --user=mysql --log-error=/tmp/wsrep_recover.log
-   sudo grep 'Recovered position' /tmp/wsrep_recover.log
-   ```
-   Pick the node with the **highest seqno** (same cluster UUID on all
-   three). On ties, any of them — prefer `pxdbc1`, since inventory already
-   marks it `bootstrap=yes`. On that node only:
-   ```
-   sudo sed -i 's/^safe_to_bootstrap: 0/safe_to_bootstrap: 1/' /var/lib/mysql/grastate.dat
-   sudo systemctl start mysql@bootstrap.service
-   ```
-   Then plain `sudo systemctl start mysql` on the other two, one at a time.
-   Confirm `Synchronized with group` in each node's `/var/log/mysql/error.log`.
-
-   **Then move the bootstrap node back to the normal unit** — otherwise it's
-   still running as `mysql@bootstrap` and the *next* reboot repeats this:
-   ```
-   sudo systemctl stop mysql@bootstrap.service && sudo systemctl start mysql
-   ```
-   (Safe once the other two are `Synced`: they hold quorum while it rejoins.)
-
-   2026-11-09: all three recovered to `b3bd4c7c…:28`, bootstrapped from
-   `pxdbc1`, no data lost.
-
-4. **Nudge DataGateway.** ProxySQL un-shuns its backends on its own once
-   Galera is back — no re-run of `configure_proxysql.yml` needed (unlike
-   Scenario A, its config survived). But the DataGateway pods will be deep in
-   `CrashLoopBackOff` (up to 5 min between attempts); skip the wait with
-   `sudo kubectl delete pod -l app=datagateway` on `kube-c-00`.
-
-5. **Check home-LAN addresses held.** The home LAN (`10.69.69.0/24`) is
+3. **Check home-LAN addresses held.** The home LAN (`10.69.69.0/24`) is
    served by the **OpenWrt router at `10.69.69.1`** (not OPNsense — that
    subnet is OPNsense's WAN side), managed by `roles/applications/openwrt`. Its dynamic pool is `.100`–`.149`;
    everything the fleet depends on sits below it:
@@ -579,12 +421,81 @@ machine by jumping through 3800XT, which has a leg on `vmbr1`
 
 ### Verification
 
-Use Scenario A's checklist — in particular Percona 3/3 `Synced`, ProxySQL 3
-`ONLINE`, DataGateway pods `Ready`, and Prometheus clean:
+Prometheus clean:
 `probe_success==0` and `up==0` both empty, `ALERTS{alertstate="firing"}`
 explained. Also `POST https://thisper.levantine.io/analytics` with
-`{"request":"/dr-check","userAgent":"dr-check"}` — not an empty body, which
-500s regardless.
+`{"request":"/dr-check","userAgent":"dr-check"}` returns 204 and the line
+shows up in Loki (`{container="thisper"}`).
+
+## Restoring app data
+
+Where every piece of data that matters lives, and how it comes back. All the
+backups below are in private, versioned S3 buckets; reading them needs the
+owner's SSO admin role or the `terraform_admin` key from Vault
+(`aws/static-creds/terraform_admin`). Encrypted ones decrypt with the backup
+passphrase: `ansible-vault decrypt --vault-password-file <passphrase> --output out <file>`.
+
+| Data | Backup | Kept |
+|---|---|---|
+| Immich photos and videos | `s3://prod-levantine-immich-archive/originals/` (Deep Archive, within ~15 min of upload) | forever; only the owner can delete |
+| Immich database | `.../immich-archive/db/` (nightly dump, about a day behind) | forever |
+| Authentik (accounts, passkeys, groups) | `config-backups/authentik/authentik.pgdump.vault`, nightly | 30 days of versions |
+| Zammad (tickets) | `config-backups/zammad/zammad.pgdump.vault`, nightly | 30 days |
+| Home Assistant (settings, AC pairing) | `config-backups/homeassistant/config.tar.gz.vault`, nightly | 30 days |
+| Semaphore, Grafana | `config-backups/semaphore/…`, `config-backups/grafana/…`, nightly | 30 days |
+| Vault, OPNsense | `config-backups/vault/…`, `config-backups/opnsense/…`, nightly | 30 days |
+| Frigate exports | `s3://prod-levantine-frigate-archive/exports/` | forever |
+| Timelapse | `s3://prod-levantine-timelapse-archive/` | forever |
+| DataGateway's old page views (retired) | `config-backups/archive/datagateway-20261231.sql.vault` | forever |
+
+Terraform can't delete any of these buckets (`prevent_destroy`), and a bucket
+policy lets only the owner's SSO role delete versions or the bucket. Alerts
+`SsoBackupStale`, `AppBackupStale`, `ImmichArchiveStale` and `FrigateArchiveStale`
+open a ticket when a backup stops.
+
+### Immich
+
+- **The hypervisor survived, only the VM is broken:** don't restore from S3.
+  The photo disks are separate Proxmox volumes (`SSD240GB`, `SSD1TB`,
+  `WD1TB`); recreate the VM shell, reattach them, run
+  `roles/applications/immich/install.yml`. Terraform can't destroy this VM
+  (`vms_protected`), so this is a by-hand `qm` job.
+- **The disks are gone ("Immich from S3"):** a new VM via Terraform, then
+  `immich/install.yml` (an empty Immich), then on the Immich VM with read
+  credentials in the AWS environment variables:
+  ```
+  immich-s3-restore plan                      # counts, size, cost
+  immich-s3-restore request                   # Bulk thaw: up to ~48 h
+  immich-s3-restore status                    # re-run until all ready
+  immich-s3-restore download --dest /mnt/photos
+  ```
+  then load the database from the newest dump it put in `/mnt/photos/backups/`:
+  ```
+  ansible-playbook -i inventories/production/production.ini \
+    roles/applications/immich/restore_from_s3.yml -e confirm=restore-immich
+  ```
+  It refuses to touch a database that already has photos, and prints the
+  restored asset count (16,018 on 2026-12-31). Cost then: about $0.75 to
+  thaw and $12 to download 133 GB. Photos uploaded after the newest dump come
+  back as files; Immich picks them up when its library is rescanned.
+
+### Authentik
+
+On dockerhost2, with `authentik-server-1` and `authentik-worker-1` stopped:
+`docker exec -i authentik-postgresql-1 pg_restore -U authentik -d authentik --clean --if-exists < dump`.
+The secret key in Vault (`kv/authentik/app`) must be the same one.
+
+### Zammad
+
+On `service`, with Zammad's other containers stopped:
+`docker exec -i zammad-zammad-postgresql-1 pg_restore -U zammad -d zammad_production --clean --if-exists < dump`.
+
+### Home Assistant, Semaphore, Grafana
+
+Each is a `.tar.gz`. With the app stopped, unpack it over its data:
+- Home Assistant: `tar -xzf config.tar.gz -C /opt/homeassistant` on dockerhost1;
+- Semaphore: into `/var/lib/docker/volumes/semaphore_semaphore-data/_data/` on `service`;
+- Grafana: into `/var/lib/docker/volumes/monitoring_grafana-data/_data/` on `service`.
 
 ## The home router (OpenWrt on a Linksys WRT3200ACM)
 
@@ -629,43 +540,28 @@ IPv6 too, or the TV gets around its DNS filter.
 
 ## Known gaps (not solved by either scenario)
 
-- **No VM startup ordering across hosts.** Within each host there is now a
-  Proxmox `startup` order (opnsense → vault → service → rest;
-  pxdbc → proxysql → kube-c-00 → rest), but the two hosts still boot
-  independently. `fleet-recovery` covers the consequences (it waits for
-  DNS, retries Galera and DataGateway). Anything else that resolves an
-  internal name only once at startup has the nginx failure mode.
-- **Galera recovery is automatic and accepts data loss.** `fleet-recovery`
-  bootstraps from the most advanced node, and after 15 minutes without a
-  node, from the best one present. That's right for this fleet (user
-  decision 2026-11-11), but **revisit it if the cluster ever holds data
-  that matters**: then the 15-minute fallback should become "wait for a
-  human".
+- **No VM startup ordering across hosts.** Each host has a Proxmox
+  `startup` order (3800XT: opnsense → vault → service → rest), but the two
+  hosts boot independently. `fleet-recovery` covers the consequences (it
+  waits for DNS). Anything that resolves an internal name only once at
+  startup has the nginx failure mode.
 - **Cold-start recovery is unrehearsed.** It's unit-tested against a fake
-  fleet and dry-runs clean against the real one, but a Galera-only
-  rehearsal (`qm stop` all three pxdbc VMs) and a full both-hosts cold
-  start are still to do.
-
-- **Percona and Kubernetes have no data backup/restore at all.** Both
-  scenarios above wipe and recreate them from empty. If the actual data in
-  either ever needs to survive a rebuild, that's separate, unstarted work.
+  fleet and dry-runs clean, but a full both-hosts cold start is still to do.
+- **Immich from S3 is only half tested.** Listing, counting and thawing
+  are tested (2026-12-31); the database load (`restore_from_s3.yml`) needs
+  an empty Immich, so it runs for the first time in a real disaster or on
+  a scratch VM.
+- **No whole-VM backups (vzdump).** Each app's data is backed up on its
+  own (table above); the VMs themselves are rebuilt by Terraform and
+  Ansible.
 - **`restore_opnsense_config.py`'s exact API contract is unverified**
   against a live install — written by mirroring the proven backup script's
   auth flow, but the restore endpoint/payload shape hasn't been exercised
-  for real (would require actually destroying/reinstalling OPNsense to
-  test, which is out of scope until this DR plan is deliberately being
-  rehearsed).
+  for real.
 - **`configure_vault_auth.yml` has only been tested as a no-op re-run**
-  against a live, already-configured Vault (confirmed it correctly skips
-  re-minting `/etc/vault-approle.env`, and that the policy/role rewrite
-  didn't disrupt anything live). It has never been exercised against a
-  genuinely fresh Vault with `approle` not yet enabled and no existing
-  credential file — the actual Stage 2 bootstrap path it's meant for.
-- **Scenario B is entirely unrehearsed end-to-end.** Stage 1's terraform
-  config (`terraform/proxmox-bootstrap/`) is syntax-validated but has never
-  run against real hardware; Stage 2 has never been run start to finish.
-  Scenario A, by contrast, has now been run for real twice (see below) —
-  Scenario B needs the same treatment before it should be trusted. Treat
-  this document as a strong starting point, not a
-  guarantee — the next time either is actually needed for real, expect to
-  find and fix something.
+  against a live, already-configured Vault, never against a fresh one.
+- **Scenario B is unrehearsed end-to-end.** Stage 1's terraform config
+  (`terraform/proxmox-bootstrap/`) has never run against real hardware;
+  Stage 2 has never been run start to finish. `site.yml` passes a syntax
+  check and every playbook in it runs on its own, but never all in one go
+  on empty VMs. Expect to find and fix something the first time.
