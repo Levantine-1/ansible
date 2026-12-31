@@ -33,6 +33,10 @@ Go to **https://auth.levantine.io/request**, fill in your name and email, and sa
 
 Signed in at **https://auth.levantine.io**: click your name (top right) → **Settings** → **MFA devices** → **Enroll** → **Passkey**. Your phone, computer or password manager (1Password, iCloud Keychain, Google) saves it. Ignore "Tokens and app passwords": that's for apps, not for you.
 
-## Locked out or new phone?
+## Trouble signing in?
 
-On the sign-in page tap **Forgot?**, enter your email, and follow the link. You'll get the same "how do you want to sign in?" choice.
+On the sign-in page tap **Trouble signing in? Email me a one-time link.**, enter your email, and open the link we send (it works once, for 30 minutes). Choose **Just sign me in this time** to get in without changing anything, or pick a new way to sign in (a new phone needs a new passkey).
+
+## Private clipboard (at home)
+
+**https://clipboard.levantine.io** is the family's shared clipboard at home: anyone on the home Wi-Fi can see it. **Private clipboard** (top right) is your own: sign in, and only you see what you put there.

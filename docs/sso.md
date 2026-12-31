@@ -34,7 +34,7 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 | Page | What's open at home | How "home" is decided | Off switch |
 |---|---|---|---|
 | livecam (2026-12-29) | live video of every camera: no audio, PTZ, talk, recordings or audit | `X-Homelab-Route: home`, set only by `service`'s nginx; the AWS route overwrites it with `external` | delete `_home_viewer` from `roles/applications/livecam/files/permissions.yml` |
-| clipboard (2026-12-30) | the whole app: paste and drop text and files between devices. Plain HTTP too, for old smart TVs and e-readers that can't sign in (or do modern TLS) | nginx `allow 10.69.69.0/24` (minus OPNsense's NAT address `.102`) on `service`; the AWS bastion refuses the name (`lan_only_hosts`) | put `include /etc/nginx/snippets/authentik-gate.conf;` in `roles/applications/clipboard/templates/clipboard-lan.conf.j2` (old devices then lose access) |
+| clipboard (2026-12-30) | the open clipboard (`/`): paste and drop text and files between devices. Plain HTTP too, for old smart TVs and e-readers that can't sign in (or do modern TLS). `/private/` is not open (see below) | nginx `allow 10.69.69.0/24` (minus OPNsense's NAT address `.102`) on `service`; the AWS bastion refuses the name (`lan_only_hosts`) | remove `auth_request off;` from `location /` in `roles/applications/clipboard/templates/clipboard-lan.conf.j2` (old devices then lose access) |
 
 ## Signing in
 
@@ -63,11 +63,15 @@ Admins always end up with a passkey: admin apps (Vault, Proxmox, OPNsense, Semap
 | Photos (Immich) | "Sign in with Levantine" (OIDC); linked to an existing account by email, else created; `immich_role` from the `immich` scope makes admins Immich admins. Password login stays (break-glass "Immich admin"). Each person's library is private; `immich-album-sync` (every minute) shares the **Public** album with every account as editor, and **KevinAndNhi** with only the partner in `kv/immich/album-sync` (`partner_email`; re-run the playbook after setting it) | admins, household, family | `immich/install.yml` |
 | Live cameras (livecam) | "Sign in with Levantine" (OIDC); grants from `cam-<camera>`, `cam-audio`, `cam-ptz` (admins: everything). Home-network viewer needs no sign-in; at home on the AWS route the page moves to `livecam-lan` | admins, household, family, guests | livecam repo, `livecam/oidc_secret.yml` |
 | Home Assistant | "Log in with Levantine" (hass-openid custom component) on HA's own login page, phone app included; people are created as ordinary users (promote admins by hand). No home-Wi-Fi bypass since 2026-12-30. Break-glass: HA owner `levantine` (Vault `kv/homeassistant/admin`) | admins, household | `homeassistant/install.yml` |
-| Clipboard | **No sign-in, by decision**: open on the home network (old TVs/e-readers). See "Pages open on the home network" | anyone at home | -- |
+| Clipboard | **Open part, no sign-in, by decision** (`/`, old TVs/e-readers; see "Pages open on the home network"). **Private clipboard** (`/private/`, 2026-12-31): forward auth on that path only, each person's own items (owner = sha256 of the username, checked on every route; eviction stays within an owner). Only `/private/` passes `X-Authentik-Username`; a DOCKER-USER guard lets only `service` reach the container. Home network only | open: anyone at home; private: admins, household, family (not guests) | `clipboard/install.yml`, app `clipboard-private` |
 
 Every admin app asks for a passkey again when the last one was over 12 hours ago (`levantine-admin-authorization`).
 
 **Why OPNsense is different:** the Community Edition has no SSO (OpenID Connect is a Business Edition feature). Authentik's LDAP outpost accepted the password but OPNsense 26.1 never created the local user, so it was removed. A third-party OIDC plugin exists (os-openid-connect, beta in Dec 2026; worth revisiting once stable and reviewed); until then the sign-in proxy keeps code off the firewall.
+
+## Trouble signing in
+
+The "forgot" links on the sign-in page and the password step read **"Trouble signing in? Email me a one-time link."** (brand CSS in `20-flows.yaml`). The link (valid 30 minutes, once, only to the account's email) opens "How do you want to sign in?", where someone who already chose a way gets **"Just sign me in this time (keep how I sign in)"** pre-selected: signed in, nothing changed. People who have never set up don't see that option.
 
 ## Adding a person
 
