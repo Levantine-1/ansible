@@ -17,7 +17,7 @@ Open the link you were sent (or go to **https://auth.levantine.io/code** and typ
 
 ## If you got a guest code
 
-Open the link you were sent, or go to **https://auth.levantine.io/code** and type the code. You can look at the family's shared photos until the code expires (usually 24 hours). It works on the first network (home Wi-Fi or phone data) you use it from. Want to keep access? Ask for an account.
+Open the link you were sent, or go to **https://auth.levantine.io/code** and type the code. You can look at the family's shared photos until the code expires (usually 24 hours). You can pass the code on to others who should see them too, unless you were told it's locked to one network. Want to keep access? Ask for an account.
 
 ## Asking for access
 

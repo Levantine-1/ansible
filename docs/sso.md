@@ -85,7 +85,7 @@ Everything is on **service.levantine.io/__invite** ("Invite people" on the servi
 | **Guest code** | Make a guest code (1 hour to 7 days, default 24 hours) | type it at **auth.levantine.io/code**; they land in Photos, view-only |
 
 - **Invite codes** are single use. Entering the code spends it, so someone who gives up halfway needs a new one. Codes are Authentik Invitations named after the code.
-- **Guest codes** lock to the first public IP that uses them; the session is bound to that IP. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
+- **Guest codes** can be shared: anyone with the code (or link) gets in until it expires. Tick "lock to the first network" when making one to restrict it to the first public IP that uses it (codes made before 2026-12-31 aren't locked). Each sign-in's session stays bound to its own network. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
 - **Albums for guests:** in Immich, put `#guests` in the album's description (Kevin's albums). `immich-album-sync` shares it view-only with every guest account within a minute of their first opening Photos. Remove the tag and the share stays until the guest expires; remove a guest by hand under the album's Share menu.
 - **Requests** not approved within 30 days are deleted.
 - **Cameras:** add the person to `cam-<camera>` (plus `cam-audio` / `cam-ptz`) in the Authentik admin interface.

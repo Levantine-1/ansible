@@ -1119,9 +1119,12 @@ entries:
         if expires <= datetime.now(timezone.utc):
             ak_message("That guest code has expired.")
             return False
+        # Network lock only when the code was made with it (2026-12-31: off by
+        # default, so a guest can pass the code to friends; codes are short-
+        # lived anyway). guest_ip is still recorded: "first used from".
         ip = str(ak_client_ip)
         bound = user.attributes.get("guest_ip")
-        if bound and bound != ip:
+        if user.attributes.get("guest_lock") is True and bound and bound != ip:
             ak_message("That guest code is already in use on another network.")
             return False
         if not bound:

@@ -14,9 +14,10 @@ Authentik's API with the bootstrap token:
   Invite code   a short single-use code (K7M-2QX) for auth.levantine.io/code,
                 valid N days; an Authentik Invitation named after the code.
   Guest code    a short code for auth.levantine.io/code, valid N hours,
-                tied to the first public IP that uses it (20-flows.yaml,
-                levantine-guest-code-valid): a `guests` user guest-<id> with
-                the code's sha256 and expiry. View-only Immich.
+                shareable, or optionally locked to the first public IP that
+                uses it (20-flows.yaml, levantine-guest-code-valid): a
+                `guests` user guest-<id> with the code's sha256 and expiry.
+                View-only Immich.
 
 `ak_onboard.py --cleanup` (ak-onboard-cleanup.timer, every 5 minutes):
 writes who is in `admins` (metric authentik_admin_member) and deletes
@@ -193,6 +194,7 @@ def act_invite_code(f):
 def act_guest_code(f):
     hours = max(1, min(24 * 7, int(f.get("hours", "24") or 24)))
     label = f.get("label", "").strip()[:60] or "Guest"
+    lock = f.get("lock") == "1"
     raw, shown = new_code()
     gid = secrets.token_hex(3)
     expires = datetime.now(timezone.utc) + timedelta(hours=hours)
@@ -200,9 +202,10 @@ def act_guest_code(f):
         "username": f"guest-{gid}", "name": f"Guest: {label}", "email": f"guest-{gid}@{GUEST_DOMAIN}",
         "is_active": True, "path": "users/guests", "groups": [group_pk("guests")],
         "attributes": {"guest_code_hash": code_hash(raw), "guest_code": shown,
-                       "guest_expires": expires.isoformat(), "guest_label": label}})
+                       "guest_expires": expires.isoformat(), "guest_label": label, "guest_lock": lock}})
+    where = "on the first network that uses it" if lock else "for anyone they share it with"
     return (f"Guest code <span class=code>{shown}</span> for {html.escape(label)}: works until "
-            f"{when(expires.isoformat())}, on the first network that uses it. Send them the link "
+            f"{when(expires.isoformat())}, {where}. Send them the link "
             f"<b>{code_link(shown)}</b>, or the code to type in at <b>{AK_URL}/code</b>.")
 
 
@@ -304,18 +307,20 @@ def page(result_html=""):
                     for h, t in ((1, "1 hour"), (6, "6 hours"), (24, "24 hours"), (72, "3 days"), (168, "7 days")))
     out.append("<h2>Guest code</h2><div class=card>"
                f"<form method=post action='{BASE}/guest-code' class=row>"
-               f"<input name=label placeholder='For (e.g. Aunt May)'> <select name=hours>{hours}</select> <button>Make a guest code</button></form>"
-               "<p class=muted>View-only Photos (the Public album), no account to keep. Locks to the first network that uses it. "
+               f"<input name=label placeholder='For (e.g. Aunt May)'> <select name=hours>{hours}</select> "
+               "<label><input type=checkbox name=lock value=1> lock to the first network</label> <button>Make a guest code</button></form>"
+               "<p class=muted>View-only Photos (the Public album), no account to keep. Shareable unless locked to the first network that uses it. "
                "They type it at <b>auth.levantine.io/code</b>.</p>")
     if guests:
-        out.append("<table><tr><th>Code</th><th>For</th><th>Until</th><th>Network</th><th></th></tr>")
+        out.append("<table><tr><th>Code</th><th>For</th><th>Until</th><th>First used from</th><th></th></tr>")
         for u in guests:
             a = u["attributes"]
             gc = a.get("guest_code", "")
             out.append(f"<tr><td><span class=code>{html.escape(gc or '(hidden)')}</span>"
                        + (f"<br><span class=muted>{html.escape(code_link(gc))}</span>" if gc else "") + "</td>"
                        f"<td>{html.escape(a.get('guest_label', u['name']))}</td><td>{when(a.get('guest_expires'))}</td>"
-                       f"<td>{html.escape(a.get('guest_ip') or 'not used yet')}</td>"
+                       f"<td>{html.escape(a.get('guest_ip') or 'not used yet')}"
+                       f"{' <span class=muted>(locked)</span>' if a.get('guest_lock') is True else ''}</td>"
                        f"<td>{button('revoke-guest', u['pk'], 'Revoke', 'ghost', 'End this guest code now?')}</td></tr>")
         out.append("</table>")
     out.append("</div>")
