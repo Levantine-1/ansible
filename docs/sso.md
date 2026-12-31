@@ -76,7 +76,7 @@ Everything is on **service.levantine.io/__invite** ("Invite people" on the servi
 | Way in | You do | They do |
 |---|---|---|
 | **Invite by email** | name, email, group, Send invite | open the welcome email (valid 7 days), pick passkey / password / email link |
-| **Request access** | Approve (or Deny) their request; you get a "[Levantine Home]" email when one comes in | ask at **auth.levantine.io/request** (name, email, a note; they confirm their email) and later get the welcome email |
+| **Request access** | Approve (or Deny) their request on the Invite people page (no email: check the page) | ask at **auth.levantine.io/request** (name, email, a note; they confirm their email) and later get the welcome email |
 | **Invite code** | Make a code (group, days valid), send it however you like | type it at **auth.levantine.io/code**, then name, email, confirm the email, pick how to sign in |
 | **Guest code** | Make a guest code (1 hour to 7 days, default 24 hours) | type it at **auth.levantine.io/code**; they land in Photos, view-only |
 
@@ -121,3 +121,7 @@ The secret key in Vault must be the same one the backup was made with.
 ## SES key rotation
 
 Vault rotates the `ses_smtp` key every 30 days and deletes the old one. `authentik-ses-sync.timer` on `service` re-runs the docker-host play every day. That play derives the SMTP password from the current key (`files/ses_smtp_password.py`) and restarts only the worker, because only the worker sends email. The sign-in pages stay up.
+
+## Email
+
+**No system emails, ever** (2026-12-31). Authentik emails only what a person's own sign-in needs: the welcome email, sign-in links, the email check, "Forgot?". There are no notification rules or email transports. Events stay in Authentik's log (Loki); problems are Loki alerts (`security-sso`: login failures, impersonation, admins-group changes) that the incident agent turns into Zammad tickets. Both Authentik containers load `email.env`: the server builds the emails it sends from the API (welcome), and without it they went out from `authentik@localhost`, which SES refuses.

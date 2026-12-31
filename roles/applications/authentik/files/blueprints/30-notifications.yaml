@@ -1,67 +1,17 @@
 # Managed by ansible (roles/applications/authentik). Applied by the worker
 # whenever this file changes.
 #
-# Emails to the admins group (through SES):
-#   - someone finished signing up and is waiting in `pending` for approval;
-#   - anyone was added to or removed from `admins`.
-# Security alerting (failed sign-ins and so on) goes through Loki and
-# Alertmanager like the rest of the lab; see roles/applications/monitoring.
+# NO system emails, ever (user decision 2026-12-31). Authentik sends only the
+# emails a person's own sign-in needs: welcome, sign-in link, email check,
+# "forgot?" (20-flows.yaml email stages). Everything else is in Authentik's
+# event log, which Loki collects; problems become alerts -> incident agent ->
+# Zammad tickets (monitoring/templates/loki_security_rules.yml.j2,
+# security-sso). Access requests wait on service.levantine.io/__invite.
+#
+# The old rules (levantine-new-signup, levantine-admins-changed) and the
+# levantine-email transport were deleted by hand; Authentik's own default
+# notification rules have no transports (in-app bell only).
 version: 1
 metadata:
   name: Levantine - notifications
-entries:
-  - model: authentik_core.group
-    id: group-admins
-    identifiers:
-      name: admins
-    attrs:
-      is_superuser: true
-
-  - model: authentik_events.notificationtransport
-    id: email
-    identifiers:
-      name: levantine-email
-    attrs:
-      mode: email
-      email_subject_prefix: "[Levantine Home] "
-      send_once: false
-
-  # --- new users: no notification rule (2026-12-31) -------------------------
-  # Rule emails are titled with the raw event name ("model_created") and a
-  # second policy once looped on email_sent. Access requests email the
-  # admins from the request flow instead (20-flows.yaml,
-  # levantine-mark-request-verified); invites and guest codes are made by an
-  # admin and need no alert.
-  # (The old levantine-new-signup rule and its policies were deleted by hand.)
-
-  - model: authentik_policies_expression.expressionpolicy
-    id: admins-changed
-    identifiers:
-      name: levantine-admins-group-changed
-    attrs:
-      expression: |
-        event = request.context.get("event")
-        if not event:
-            return False
-        model = event.context.get("model", {}) or {}
-        if model.get("app") != "authentik_core" or model.get("model_name") != "group":
-            return False
-        if model.get("name") != "admins":
-            return False
-        return event.action in ("model_updated", "model_deleted")
-
-  - model: authentik_events.notificationrule
-    id: rule-admins
-    identifiers:
-      name: levantine-admins-changed
-    attrs:
-      transports:
-        - !KeyOf email
-      severity: alert
-      destination_group: !KeyOf group-admins
-
-  - model: authentik_policies.policybinding
-    identifiers:
-      target: !KeyOf rule-admins
-      policy: !KeyOf admins-changed
-      order: 0
+entries: []

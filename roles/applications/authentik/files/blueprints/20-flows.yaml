@@ -852,34 +852,21 @@ entries:
       template: levantine/verify.html
       activate_user_on_success: false
 
-  # Side effect only: marks the request as confirmed (shown on the page) and
-  # emails the admins -- the only notification email (30-notifications.yaml
-  # sends none for new users: its subjects can only be raw event names).
+  # Side effect only: marks the request as confirmed (shown on the Invite
+  # people page). No email to admins: no system emails (30-notifications).
   - model: authentik_policies_expression.expressionpolicy
     id: mark-request-verified
     identifiers:
       name: levantine-mark-request-verified
     attrs:
       expression: |
-        from html import escape
         from authentik.core.models import User
         plan = request.context.get("flow_plan")
         pending = plan.context.get("pending_user") if plan else None
         if getattr(pending, "pk", None):
             user = User.objects.get(pk=pending.pk)
-            first = not user.attributes.get("request_verified")
             user.attributes["request_verified"] = True
             user.save()
-            admins = [(a.name, a.email) for a in User.objects.filter(groups__name="admins", is_active=True) if a.email]
-            if first and admins:
-                note = escape(user.attributes.get("request_note", "") or "(no note)")
-                ak_send_email(
-                    admins,
-                    f"Levantine Home: {user.name} asked for access",
-                    body=(f"<p><b>{escape(user.name)}</b> ({escape(user.email)}) asked for access to Levantine Home.</p>"
-                          f"<p>Their note: {note}</p>"
-                          '<p><a href="https://service.levantine.io/__invite">Approve or deny on the Invite people page</a>.</p>'),
-                )
         return True
 
   - model: authentik_stages_prompt.prompt

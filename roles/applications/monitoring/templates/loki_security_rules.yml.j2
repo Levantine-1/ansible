@@ -355,9 +355,9 @@ groups:
 
   # ---------------------------------------------------- Sign-in (SSO) ----
   # Source: Authentik's audit events (roles/applications/authentik), one JSON
-  # line per event in the server container's log (job=docker). New sign-ups
-  # and admins-group changes are emailed by Authentik itself (blueprint
-  # 30-notifications.yaml), so they're not repeated here.
+  # line per event in the server/worker container logs (job=docker).
+  # Authentik sends no notification emails (30-notifications.yaml): these
+  # alerts are the only way its problems reach anyone (Zammad tickets).
   - name: security-sso
     rules:
 {% raw %}
@@ -375,6 +375,28 @@ groups:
           summary: >-
             {{ $value }} failed sign-ins at auth.levantine.io from {{ $labels.client_ip }} in
             10 minutes. Evidence: Loki {job="docker", container="authentik-server-1"} |= "login_failed"
+
+      - alert: SsoAdminsChanged
+        # Someone was added to or removed from `admins` (Authentik
+        # superusers), or the group itself changed. Expected when Kevin or
+        # Nhi promote someone; anything else is serious.
+        expr: |
+          sum(
+            count_over_time({job="docker", container=~"authentik-(server|worker)-1"} |= "\"admins\""
+              | json action="action", model="context.model.model_name", name="context.model.name"
+              | action=~"model_updated|model_deleted" | model="group" | name="admins" [10m])
+          ) > 0
+        labels:
+          severity: warning
+          category: security
+          instance: auth.levantine.io
+        annotations:
+          summary: "The Authentik admins group changed"
+          description: >-
+            Someone was added to or removed from `admins` (full control of
+            Authentik and every admin app). Check who in Authentik admin ->
+            Events (model_updated on group admins). Evidence: Loki
+            {job="docker", container="authentik-server-1"} |= "admins" |= "model_updated"
 
       - alert: SsoImpersonation
         # An admin signed in *as* someone else (Authentik's impersonate
