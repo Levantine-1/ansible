@@ -44,31 +44,35 @@ entries:
         - !KeyOf email
       severity: notice
       destination_group: !KeyOf group-admins
-      # Every policy must pass: a new user that isn't a guest code.
-      policy_engine_mode: all
 
+  # One policy, not two: the rule passes when ANY bound policy passes, so a
+  # separate "not a guest" check matched every event -- including each
+  # email_sent -- and mailed admins in a loop (2026-12-31, ~900 emails).
   - model: authentik_policies.policybinding
+    state: absent
     identifiers:
       target: !KeyOf rule-signup
       policy: !KeyOf user-created
-      order: 0
-
-  # Guest codes (ak-onboard) create guest-<id> users; no email for those.
+  # A new account that isn't a guest code (guest-<id>, ak-onboard).
   - model: authentik_policies_expression.expressionpolicy
-    id: not-a-guest
+    id: new-person
     identifiers:
-      name: levantine-not-a-guest-user
+      name: levantine-new-person
     attrs:
       expression: |
         event = request.context.get("event")
-        model = (event.context.get("model", {}) or {}) if event else {}
+        if not event or event.action != "model_created":
+            return False
+        model = event.context.get("model", {}) or {}
+        if model.get("app") != "authentik_core" or model.get("model_name") != "user":
+            return False
         return not str(model.get("name", "")).startswith("guest-")
 
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf rule-signup
-      policy: !KeyOf not-a-guest
-      order: 1
+      policy: !KeyOf new-person
+      order: 0
 
   # --- admins group changes -------------------------------------------------
   - model: authentik_policies_expression.expressionpolicy
