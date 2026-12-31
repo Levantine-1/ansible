@@ -25,9 +25,10 @@
 #                          to the first public IP); "Sign up" links here.
 #   levantine-admin-authorization
 #                          Used by admin apps (Vault, Proxmox, OPNsense,
-#                          Semaphore...): a passkey check, at most every 12
-#                          hours, on top of the normal sign-in. Family apps
-#                          use Authentik's implicit-consent flow instead.
+#                          Semaphore...) and the home page: a passkey check
+#                          for admins only, at most every 12 hours, on top of
+#                          the normal sign-in. Family apps use Authentik's
+#                          implicit-consent flow instead.
 version: 1
 metadata:
   name: Levantine - flows
@@ -1218,10 +1219,31 @@ entries:
       authentication: require_authenticated
 
   - model: authentik_flows.flowstagebinding
+    id: admin-passkey-check-binding
     identifiers:
       target: !KeyOf flow-admin-authorization
       stage: !KeyOf admin-passkey-check
       order: 10
+    attrs:
+      evaluate_on_plan: true
+
+  # The home page (service.levantine.io) uses this flow too, and family and
+  # guests open it without a passkey: "No (allowed) MFA authenticator
+  # configured" (2026-12-31). The passkey check is for admins only; the
+  # admin apps themselves are bound to admins, so nothing else gets past.
+  - model: authentik_policies_expression.expressionpolicy
+    id: admin-passkey-check-applies
+    identifiers:
+      name: levantine-admin-passkey-check-applies
+    attrs:
+      expression: |
+        return ak_is_group_member(request.user, name="admins")
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf admin-passkey-check-binding
+      policy: !KeyOf admin-passkey-check-applies
+      order: 0
 
   # ----------------------------------------------------------------- brand --
   - model: authentik_brands.brand

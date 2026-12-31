@@ -24,7 +24,7 @@ People's accounts are data, not code. They live only in Authentik's database and
 | `admins` | Kevin and Nhi | everything, including Authentik's admin interface |
 | `household` | (unused for now) | cameras, photos, Home Assistant, files, clipboard |
 | `family` | everyone approved or invited | **Photos only**: the Public album plus their own private library. Cameras only with a `cam-*` group (any `cam-<camera>` also opens livecam) |
-| `guests` | 24-hour guest codes | Photos, view-only on the Public album, no uploads (0 GB quota) |
+| `guests` | 24-hour guest codes | Photos, view-only on the Public album and any album of Kevin's with `#guests` in its description, no uploads (0 GB quota) |
 | `pending` | access requests | nothing until approved |
 
 ## Pages open on the home network without signing in
@@ -86,6 +86,7 @@ Everything is on **service.levantine.io/__invite** ("Invite people" on the servi
 
 - **Invite codes** are single use. Entering the code spends it, so someone who gives up halfway needs a new one. Codes are Authentik Invitations named after the code.
 - **Guest codes** lock to the first public IP that uses them; the session is bound to that IP. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
+- **Albums for guests:** in Immich, put `#guests` in the album's description (Kevin's albums). `immich-album-sync` shares it view-only with every guest account within a minute of their first opening Photos. Remove the tag and the share stays until the guest expires; remove a guest by hand under the album's Share menu.
 - **Requests** not approved within 30 days are deleted.
 - **Cameras:** add the person to `cam-<camera>` (plus `cam-audio` / `cam-ptz`) in the Authentik admin interface.
 - **One code box:** invite and guest codes both go in at **auth.levantine.io/code**; the page works out which it is. Every code also comes as a link, `auth.levantine.io/code?c=K7M-2QX`, which fills the box in: send whichever is easier.

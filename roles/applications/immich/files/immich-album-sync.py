@@ -8,6 +8,11 @@
 #                   (@guest.levantine.io, ak-onboard) as viewer.
 #   KevinAndNhi  -- the owner and one partner account only (PARTNER_EMAIL),
 #                   as editor. Nobody else is ever added.
+#   any album of the admin's with "#guests" in its description -- every
+#                   guest-code account, as viewer (2026-12-31). Guests'
+#                   Immich accounts only appear when they first open Photos,
+#                   so this is how an album reaches them; ak-onboard deletes
+#                   the account (and so the share) when the code expires.
 # Both are owned by the account the API key belongs to (the admin). Accounts
 # appear on first "Sign in with Levantine"; this runs every minute
 # (immich-album-sync.timer), so a new person has Public within about a
@@ -26,6 +31,7 @@ KEY = os.environ["IMMICH_API_KEY"]
 PARTNER = os.environ.get("PARTNER_EMAIL", "").strip().lower()
 PUBLIC, COUPLE = "Public", "KevinAndNhi"
 GUEST_DOMAIN = "@guest.levantine.io"
+GUEST_TAG = "#guests"
 PROM = "/var/lib/node_exporter/textfile/immich_album_sync.prom"
 
 
@@ -87,6 +93,10 @@ def main():
     couple = ensure_album(COUPLE, me["id"], albums)
     if PARTNER:
         added += share(couple, [u for u in users if u["email"].lower() == PARTNER], users)
+    guests = [u for u in users if u["email"].lower().endswith(GUEST_DOMAIN)]
+    for a in albums:
+        if owner_of(a) == me["id"] and GUEST_TAG in (a.get("description") or "").lower():
+            added += share(a, guests, users)
     os.makedirs(os.path.dirname(PROM), exist_ok=True)
     tmp = PROM + ".tmp"
     with open(tmp, "w") as f:
