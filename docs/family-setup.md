@@ -1,0 +1,34 @@
+# Getting into Levantine Home
+
+Levantine Home is Kevin and Nhi's family photo library (and a few home apps). It's invite-only.
+
+## If you got an email ("You're invited to Levantine Home")
+
+1. Open the email and tap **Set up my sign-in**. The link works for 7 days.
+2. Choose how you want to sign in:
+   - **Passkey (recommended).** Your phone or computer unlocks it with your face, fingerprint or PIN. Nothing to remember.
+   - **Password.** One you pick (at least 8 characters).
+   - **Email link.** Each time you sign in, we email you a link instead.
+3. You're in. Your apps are at **https://auth.levantine.io**.
+
+## If you got an invite code (like `K7M-2QX`)
+
+Go to **https://auth.levantine.io/join**, type the code, then your name and email. Confirm your email from the message we send, and pick how you'll sign in (as above). Each code works once.
+
+## If you got a guest code
+
+Go to **https://auth.levantine.io/guest** and type the code. You can look at the family's shared photos until the code expires (usually 24 hours). It works on the first network (home Wi-Fi or phone data) you use it from. Want to keep access? Ask for an account.
+
+## Asking for access
+
+Go to **https://auth.levantine.io/request**, fill in your name and email, and say who you are. Kevin or Nhi will get a note; if they approve you, you'll get the invitation email.
+
+## Photos
+
+- **Public** is the shared album everyone sees. Add your own photos to it if you like; you can only remove your own.
+- Everything else you upload is private to you.
+- On your phone, install the **Immich** app, enter `https://immich.levantine.io`, and tap **Sign in with Levantine**.
+
+## Locked out or new phone?
+
+On the sign-in page tap **Forgot?**, enter your email, and follow the link. You'll get the same "how do you want to sign in?" choice.

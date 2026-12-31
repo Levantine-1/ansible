@@ -21,13 +21,11 @@ People's accounts are data, not code. They live only in Authentik's database and
 
 | Group | Who | Gets |
 |---|---|---|
-| `admins` | the owner | everything, including Authentik's admin interface |
-| `household` | the family at home | cameras, photos, Home Assistant, files, clipboard |
-| `family` | extended family | photos, plus cameras if they're given `cam-*` groups |
-| `guests` | friends and short-term helpers | only what's granted per app |
-| `pending` | new sign-ups | nothing until approved |
-
-Apps are attached to groups as each one moves to SSO (phases 2 and 3).
+| `admins` | Kevin and Nhi | everything, including Authentik's admin interface |
+| `household` | (unused for now) | cameras, photos, Home Assistant, files, clipboard |
+| `family` | everyone approved or invited | **Photos only**: the Public album plus their own private library. Cameras only with a `cam-*` group (any `cam-<camera>` also opens livecam) |
+| `guests` | 24-hour guest codes | Photos, view-only on the Public album, no uploads (0 GB quota) |
+| `pending` | access requests | nothing until approved |
 
 ## Pages open on the home network without signing in
 
@@ -40,10 +38,13 @@ Some pages are deliberately open to anyone on the home Wi-Fi, without signing in
 
 ## Signing in
 
-- **Passkey first.** The browser offers the passkey as soon as the sign-in page opens: unlock the phone and you're in.
-- **Password fallback.** Email address plus password.
-- **Session length.** A sign-in lasts 90 days.
-- **Admin apps** (Vault, Proxmox, OPNsense, Semaphore and others) use the `levantine-admin-authorization` flow. It asks for the passkey again if one hasn't been used in the last 12 hours.
+Each person picks how they sign in when they set up (welcome email, invite code, or "Forgot?"):
+
+- **Passkey (recommended).** The browser offers it as soon as the sign-in page opens: unlock the phone and you're in.
+- **Password.**
+- **Email link.** They type their email and get a sign-in link (valid 30 minutes). These accounts have no password.
+
+Admins always end up with a passkey: admin apps (Vault, Proxmox, OPNsense, Semaphore and others) use `levantine-admin-authorization`, which asks for the passkey again if one hasn't been used in 12 hours. A sign-in lasts 90 days. No MFA for app users (admin MFA later). The choice is stored as the user attribute `signin_method`.
 
 ## How each app signs in
 
@@ -70,14 +71,26 @@ Every admin app asks for a passkey again when the last one was over 12 hours ago
 
 ## Adding a person
 
-1. **Create an invitation.** Admin interface, then Directory, Invitations, Create. Set the flow to `levantine-enrollment`, leave single use **off**, and give it an expiry of a day or two. Send them the link, and delete the invitation once they've signed up.
-   - **Why not single use:** a single-use invite is spent the moment the link is first opened, before any form is filled in. A chat app's link preview, a security scanner or an abandoned first attempt all use it up, and the person then sees "Invalid invite".
-2. **They sign up.** They enter their name, email and a password, then create a passkey on their phone. Their email address becomes their username. The account lands in `pending` with no access.
-3. **You approve.** You get a "[Levantine Home]" email. Add them to `household`, `family` or `guests`, and remove them from `pending`.
+Everything is on **service.levantine.io/__invite** ("Invite people" on the service page, admins only; `roles/applications/ops_dashboard/files/ak_onboard.py`). New people get Photos only.
+
+| Way in | You do | They do |
+|---|---|---|
+| **Invite by email** | name, email, group, Send invite | open the welcome email (valid 7 days), pick passkey / password / email link |
+| **Request access** | Approve (or Deny) their request; you get a "[Levantine Home]" email when one comes in | ask at **auth.levantine.io/request** (name, email, a note; they confirm their email) and later get the welcome email |
+| **Invite code** | Make a code (group, days valid), send it however you like | type it at **auth.levantine.io/join**, then name, email, confirm the email, pick how to sign in |
+| **Guest code** | Make a guest code (1 hour to 7 days, default 24 hours) | type it at **auth.levantine.io/guest**; they land in Photos, view-only |
+
+- **Invite codes** are single use. Entering the code spends it, so someone who gives up halfway needs a new one. Codes are Authentik Invitations named after the code.
+- **Guest codes** lock to the first public IP that uses them; the session is bound to that IP. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
+- **Requests** not approved within 30 days are deleted.
+- **Cameras:** add the person to `cam-<camera>` (plus `cam-audio` / `cam-ptz`) in the Authentik admin interface.
+- The sign-in page's footer links to all three: Request access, Have an invite code?, Guest code.
 
 **Firefox + 1Password: "Error creating credential" after the PIN.** Don't accept the passkey from 1Password's notification banner. Choose "Use another passkey", pick the passkey for this site, then enter the PIN. The banner path returns an object Authentik's page rejects (console: "The returned assertion was not a PublicKeyCredential"); it is the same passkey either way. A 1Password extension update should fix the banner.
 
-**Lost passkey or new phone:** "Forgot password?" on the sign-in page sends an email link. They then set a new password and create a new passkey.
+**Lost passkey or new phone:** "Forgot?" on the sign-in page sends an email link, then the same "how do you want to sign in?" choice.
+
+**Never bind two policies to a notification rule.** A rule passes when *any* bound policy passes; on 2026-12-31 a "not a guest" check bound beside the new-user matcher matched every event, including each `email_sent`, and mailed the admins in a loop (~800 emails in 17 minutes). Put all conditions in one expression policy (`levantine-new-person`). To stop a loop: `docker stop authentik-worker-1` on dockerhost2, delete the queued `send_mail` / `event_trigger_dispatch` rows (`authentik.tasks.models.Task`, state `queued`) from `ak shell` in the server container, fix, start the worker.
 
 ## Break-glass
 
