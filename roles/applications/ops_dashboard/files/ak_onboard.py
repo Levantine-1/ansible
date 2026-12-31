@@ -195,8 +195,8 @@ def act_guest_code(f):
     api("POST", "core/users/", {
         "username": f"guest-{gid}", "name": f"Guest: {label}", "email": f"guest-{gid}@{GUEST_DOMAIN}",
         "is_active": True, "path": "users/guests", "groups": [group_pk("guests")],
-        "attributes": {"guest_code_hash": code_hash(raw), "guest_expires": expires.isoformat(),
-                       "guest_label": label}})
+        "attributes": {"guest_code_hash": code_hash(raw), "guest_code": shown,
+                       "guest_expires": expires.isoformat(), "guest_label": label}})
     return (f"Guest code <span class=code>{shown}</span> for {html.escape(label)}: works until "
             f"{when(expires.isoformat())}, on the first network that uses it. They go to "
             f"<b>{AK_URL}/guest</b>.")
@@ -304,10 +304,11 @@ def page(result_html=""):
                "<p class=muted>View-only Photos (the Public album), no account to keep. Locks to the first network that uses it. "
                "They go to <b>auth.levantine.io/guest</b>.</p>")
     if guests:
-        out.append("<table><tr><th>For</th><th>Until</th><th>Network</th><th></th></tr>")
+        out.append("<table><tr><th>Code</th><th>For</th><th>Until</th><th>Network</th><th></th></tr>")
         for u in guests:
             a = u["attributes"]
-            out.append(f"<tr><td>{html.escape(a.get('guest_label', u['name']))}</td><td>{when(a.get('guest_expires'))}</td>"
+            out.append(f"<tr><td><span class=code>{html.escape(a.get('guest_code', '(hidden)'))}</span></td>"
+                       f"<td>{html.escape(a.get('guest_label', u['name']))}</td><td>{when(a.get('guest_expires'))}</td>"
                        f"<td>{html.escape(a.get('guest_ip') or 'not used yet')}</td>"
                        f"<td>{button('revoke-guest', u['pk'], 'Revoke', 'ghost', 'End this guest code now?')}</td></tr>")
         out.append("</table>")
