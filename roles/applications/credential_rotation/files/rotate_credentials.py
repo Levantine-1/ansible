@@ -351,6 +351,7 @@ class ZammadApiToken:
         kv_update(self.kv_path, {"api_token": newtok}, self.stamp)
         run_playbook("roles/applications/monitoring/install.yml")
         run_playbook("roles/applications/incident-agent/install.yml")
+        run_playbook("roles/applications/receipt_printer/install.yml")
         removed = 0
         for t in tokens:
             if t.get("name") != name and t.get("id") != created.get("id"):

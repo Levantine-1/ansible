@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt log</title>
+<style>
+  :root { --bg:#1e1f22; --panel:#2a2c30; --text:#e6e6e6; --muted:#9a9ca3; --accent:#7fb2ff; --paper:#fbfaf6; --ink:#1d1d1d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:12px 18px; display:flex; gap:14px; align-items:center; border-bottom:1px solid #393b40; }
+  header h1 { font-size:17px; margin:0; }
+  header a { color:var(--accent); text-decoration:none; }
+  main { display:grid; grid-template-columns:minmax(380px, auto) 1fr; gap:18px; padding:18px; align-items:start; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .strip-wrap { background:var(--panel); padding:14px; border-radius:8px; }
+  .strip-tools { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; color:var(--muted); }
+  .paper { background:var(--paper); color:var(--ink); font:12.5px/1.32 "DejaVu Sans Mono", Consolas, monospace;
+           padding:14px 10px 18px 22px; box-shadow:0 2px 10px #0006; width:max-content; min-width:100%;
+           background-image:radial-gradient(circle at 50% 0, var(--panel) 4px, transparent 5px);
+           background-size:14px 8px; background-repeat:repeat-x; }
+  .ln { white-space:pre; position:relative; cursor:pointer; border-radius:2px; }
+  .ln:hover { background:#0000000d; }
+  .ln.sel { background:#7fb2ff40; }
+  .ln.printed::before { content:"\2713"; position:absolute; left:-15px; color:#2e8b57; font-size:11px; }
+  .ln.manual { color:#5a3d8a; }
+  .ln.now { color:#888; font-style:italic; }
+  .cut { border-top:2px dashed #999; margin:8px -10px 8px -22px; position:relative; height:0; }
+  .cut::after { content:"\2702"; position:absolute; left:4px; top:-11px; color:#999; background:var(--paper); }
+  .empty { color:#999; font-style:italic; }
+  .cols { display:grid; gap:14px; }
+  section.card { background:var(--panel); border-radius:8px; padding:12px 14px; }
+  section.card h2 { font-size:14px; margin:0 0 8px; color:var(--accent); }
+  .row { display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; margin:5px 0; }
+  .row > b { min-width:84px; color:var(--muted); font-weight:600; }
+  label { white-space:nowrap; cursor:pointer; }
+  input[type=text], input[type=number], select, textarea { background:#1b1c1f; color:var(--text); border:1px solid #44474d;
+           border-radius:4px; padding:4px 6px; font:inherit; }
+  textarea { width:100%; min-height:62px; font-family:monospace; }
+  button { background:#3a3d43; color:var(--text); border:1px solid #50545b; border-radius:5px; padding:5px 11px; cursor:pointer; font:inherit; }
+  button.primary { background:#2f5ea8; border-color:#3e6fbd; }
+  button:hover { filter:brightness(1.15); }
+  #msg { min-height:20px; color:var(--muted); }
+  .hint { color:var(--muted); font-size:12px; }
+  .dirty { color:#e0b050; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Receipt log</h1>
+  <span class="hint">TM-T88V preview &middot; <span id="widthlbl"></span></span>
+  <span style="flex:1"></span>
+  <a href="/">&larr; Home page</a>
+</header>
+<main>
+  <div class="strip-wrap">
+    <div class="strip-tools">
+      <select id="day"></select>
+      <label><input type="checkbox" id="shownow" checked> summary as of now</label>
+      <span id="selcount"></span>
+    </div>
+    <div class="paper" id="paper"><div class="empty">loading...</div></div>
+  </div>
+
+  <div class="cols">
+    <section class="card">
+      <h2>Print now</h2>
+      <div class="row">
+        <button data-print="header">Header</button>
+        <button data-print="summary">Summary</button>
+        <button data-print="cut">Cut</button>
+        <button id="printsel" disabled>Print selected lines</button>
+      </div>
+      <div class="row"><b>Ticket</b><input type="text" id="recapnum" placeholder="16301" size="8"><button id="recap">Print recap</button></div>
+      <textarea id="custom" placeholder="Custom text (wraps to the paper width, max 10 lines)"></textarea>
+      <div class="row"><label><input type="checkbox" id="stamp" checked> time prefix</label><button id="printtext">Print text</button></div>
+      <div id="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>What gets printed <span id="dirty" class="dirty"></span></h2>
+      <div id="fields"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="save">Save</button>
+        <button id="revert">Revert</button>
+        <button id="reset">Reset to defaults</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Ticket filters</h2>
+      <div class="row"><b>Skip alerts</b><input type="text" id="skip" size="38" placeholder="CameraOffline, HighChipTemperature"></div>
+      <div class="row"><b>Min severity</b>
+        <select id="minsev"><option value="I">info and up</option><option value="W">warning and up</option><option value="C">critical only</option></select>
+      </div>
+      <div class="hint">Skipped tickets still count in the TKT totals. Unknown severity always prints.</div>
+    </section>
+
+    <section class="card">
+      <h2>Schedule &amp; printer</h2>
+      <div class="row"><b>Summary at</b><input type="text" id="sumat" size="5" placeholder="00:00">
+        <label><input type="checkbox" id="docut"> cut after</label>
+        <label><input type="checkbox" id="hdr"> header after cut</label></div>
+      <div class="row"><b>Printer</b><input type="text" id="addr" size="22" placeholder="10.69.69.x:9100">
+        <label><input type="checkbox" id="pon"> printing on</label>
+        <button id="test">Test print</button></div>
+      <div class="row"><b>Font</b>
+        <select id="width"><option value="56">B, 56 columns</option><option value="42">A, 42 columns</option></select></div>
+      <div class="hint">The printer only gets lines made while printing is on. Older lines print only when picked here.</div>
+    </section>
+  </div>
+</main>
+<script>
+const FIELDS = [
+  ["host", "Host lines", {up:"uptime", ld:"load", pve:"PVE ver", k:"kernel", vm:"VM run/stop"}],
+  ["faults", "Faults", {}],
+  ["tickets", "Tickets", {open:"opened", close:"closed", rca:"AI finding", esc:"escalations", human:"human notes",
+                          other:"other notes", diag:"diagnostics", model:"local model", flap:"refire/clear"}],
+  ["tkt", "TKT/WAN", {tickets:"tickets", wan:"WAN", aws:"AWS egress"}],
+  ["bkp", "Backups", {}],
+  ["sec", "Security", {ban:"bans", auth:"sign-ins", ssh:"SSH (people)", unexp:"unexpected"}],
+  ["hw", "Hardware", {temp:"hottest", smart:"SMART", wear:"SSD wear", array:"cold array"}],
+  ["fun", "Fun", {photo:"photos", cam:"cam hours", tl:"timelapse"}],
+];
+let saved = null, draft = null, today = null, selected = new Set(), timer = null;
+const $ = id => document.getElementById(id);
+const api = (p, body) => fetch(p, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})
+  .then(r => r.json());
+
+function buildFields() {
+  const box = $("fields"); box.innerHTML = "";
+  for (const [key, label, subs] of FIELDS) {
+    const row = document.createElement("div"); row.className = "row";
+    const c = draft.lines[key];
+    let h = `<b>${label}</b>`;
+    if ("on" in c) h += `<label><input type="checkbox" data-k="${key}.on"${c.on ? " checked" : ""}> on</label>`;
+    for (const [f, fl] of Object.entries(subs))
+      h += `<label><input type="checkbox" data-k="${key}.${f}"${c[f] ? " checked" : ""}> ${fl}</label>`;
+    if (key === "faults") h += `<label>names <input type="number" min="0" max="12" data-k="faults.max_names" value="${c.max_names}" style="width:46px"></label>`;
+    row.innerHTML = h; box.appendChild(row);
+  }
+  $("skip").value = (draft.filters.skip_alerts || []).join(", ");
+  $("minsev").value = draft.filters.min_sev;
+  $("sumat").value = draft.schedule.summary_at;
+  $("docut").checked = draft.schedule.cut;
+  $("hdr").checked = draft.schedule.header_after_cut;
+  $("addr").value = draft.printer.address || "";
+  $("pon").checked = draft.printer.enabled;
+  $("width").value = String(draft.width);
+  $("widthlbl").textContent = draft.width + " columns";
+}
+
+function readFields() {
+  document.querySelectorAll("#fields input").forEach(i => {
+    const [k, f] = i.dataset.k.split(".");
+    draft.lines[k][f] = i.type === "checkbox" ? i.checked : Number(i.value);
+  });
+  draft.filters.skip_alerts = $("skip").value.split(",").map(s => s.trim()).filter(Boolean);
+  draft.filters.min_sev = $("minsev").value;
+  draft.schedule.summary_at = /^\d\d:\d\d$/.test($("sumat").value) ? $("sumat").value : "00:00";
+  draft.schedule.cut = $("docut").checked;
+  draft.schedule.header_after_cut = $("hdr").checked;
+  draft.printer.address = $("addr").value.trim();
+  draft.printer.enabled = $("pon").checked;
+  draft.width = Number($("width").value);
+  $("widthlbl").textContent = draft.width + " columns";
+  $("dirty").textContent = JSON.stringify(draft) === JSON.stringify(saved) ? "" : "(unsaved)";
+}
+
+function render(res) {
+  const p = $("paper"); p.innerHTML = "";
+  const all = res.lines.concat((res.now || []).map(t => ({text:t, now:true})));
+  if (!all.length) { p.innerHTML = '<div class="empty">nothing logged for this day</div>'; return; }
+  for (const l of all) {
+    if (l.cut) { const c = document.createElement("div"); c.className = "cut"; p.appendChild(c); continue; }
+    const d = document.createElement("div");
+    d.className = "ln" + (l.printed ? " printed" : "") + (l.kind === "manual" ? " manual" : "") + (l.now ? " now" : "")
+                + (selected.has(l.id) ? " sel" : "");
+    d.textContent = l.text || " ";
+    if (l.id) { d.dataset.id = l.id; d.title = l.printed ? "printed" : "not printed"; }
+    p.appendChild(d);
+  }
+  p.style.width = `calc(${draft.width}ch + 32px)`;
+}
+
+function preview() {
+  clearTimeout(timer);
+  timer = setTimeout(() => api("api/preview", {config: draft, day: $("day").value, now: $("shownow").checked && $("day").value === today}).then(render), 150);
+}
+
+function load(day) {
+  api("api/state" + (day ? "?day=" + day : "")).then(s => {
+    saved = s.config; draft = JSON.parse(JSON.stringify(s.config)); today = s.today;
+    const sel = $("day"); sel.innerHTML = "";
+    const days = s.days.includes(s.today) ? s.days : [s.today, ...s.days];
+    for (const d of days) sel.add(new Option(d === s.today ? d + " (today)" : d, d));
+    sel.value = s.day; buildFields(); readFields(); preview();
+  });
+}
+
+function say(r) { $("msg").textContent = r.msg || (r.ok ? "done" : "failed"); load($("day").value); }
+
+document.addEventListener("input", e => { if (e.target.closest(".cols") && e.target.id !== "custom" && e.target.id !== "recapnum") { readFields(); preview(); } });
+$("day").onchange = () => { selected.clear(); updSel(); preview(); };
+$("shownow").onchange = preview;
+$("paper").onclick = e => {
+  const d = e.target.closest(".ln"); if (!d || !d.dataset.id) return;
+  const id = Number(d.dataset.id);
+  selected.has(id) ? selected.delete(id) : selected.add(id);
+  document.querySelectorAll(`.ln[data-id="${id}"]`).forEach(x => x.classList.toggle("sel", selected.has(id)));
+  updSel();
+};
+function updSel() { $("printsel").disabled = !selected.size; $("selcount").textContent = selected.size ? selected.size + " picked" : ""; }
+$("save").onclick = () => api("api/config", {config: draft}).then(r => { $("msg").textContent = "saved"; load($("day").value); });
+$("revert").onclick = () => load($("day").value);
+$("reset").onclick = () => { if (confirm("Reset every setting to the defaults?")) api("api/reset", {}).then(() => load($("day").value)); };
+document.querySelectorAll("[data-print]").forEach(b => b.onclick = () => api("api/print", {what: b.dataset.print}).then(say));
+$("printsel").onclick = () => api("api/print", {what:"lines", ids:[...selected]}).then(r => { selected.clear(); updSel(); say(r); });
+$("recap").onclick = () => api("api/print", {what:"recap", number:$("recapnum").value}).then(say);
+$("printtext").onclick = () => api("api/print", {what:"text", text:$("custom").value, stamp:$("stamp").checked}).then(r => { if (r.ok) $("custom").value = ""; say(r); });
+$("test").onclick = () => api("api/print", {what:"test", address:$("addr").value.trim(), width:Number($("width").value)}).then(say);
+load();
+setInterval(() => { if (!$("dirty").textContent && $("day").value === today) preview(); }, 60000);
+</script>
+</body>
+</html>

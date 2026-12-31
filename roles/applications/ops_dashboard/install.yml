@@ -42,6 +42,8 @@
     ops_dashboard_ak_gate_port: 5058
     # The "Invite people" page (files/ak_onboard.py), behind the gate.
     ops_dashboard_onboard_port: 5059
+    # The receipt log's console (roles/applications/receipt_printer).
+    ops_dashboard_receipt_upstream: "{{ hostvars[groups['DockerHosts'][0]]['supported_containers']['receipt'].docker_host }}.internal.levantine.io:9096"
     ops_dashboard_ak_outpost: dockerhost2.internal.levantine.io:9000
 
   tasks:

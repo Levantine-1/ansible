@@ -192,3 +192,69 @@
                  + ' (module ' + ('loaded' if (hwmon_module_by_host[inventory_hostname] in loaded_modules.stdout or modprobe_result.rc == 0) else 'FAILED to load')
                  + '). This board may not expose fan RPM via this chip -- see this file header comment for the open unknowns.'
           }}
+
+# Proxmox release and guest counts for node_exporter (2026-12-31), used by
+# the receipt log's header (roles/applications/receipt_printer) and handy in
+# Grafana. Every 5 minutes; written atomically into the textfile directory.
+- name: Export the Proxmox version and VM counts (pve-status)
+  hosts: ProxmoxHosts
+  become: yes
+
+  tasks:
+    - name: Install the pve-status script
+      copy:
+        dest: /usr/local/sbin/pve-status
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # Managed by ansible (roles/os_configs/hardware_monitoring.yml).
+          set -eu
+          out=/var/lib/node_exporter/textfile/pve_status.prom
+          ver=$(pveversion | sed -n 's|^pve-manager/\([^/ ]*\).*|\1|p')
+          run=$(qm list | awk 'NR>1 && $3=="running"' | wc -l)
+          stop=$(qm list | awk 'NR>1 && $3!="running"' | wc -l)
+          {
+            echo "# HELP pve_version_info Proxmox VE release (pve-manager)."
+            echo "# TYPE pve_version_info gauge"
+            echo "pve_version_info{version=\"$ver\"} 1"
+            echo "# HELP pve_guests Virtual machines on this node by state."
+            echo "# TYPE pve_guests gauge"
+            echo "pve_guests{state=\"running\"} $run"
+            echo "pve_guests{state=\"stopped\"} $stop"
+          } > "$out.tmp"
+          mv "$out.tmp" "$out"
+
+    - name: pve-status units
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: pve-status.service
+          content: |
+            [Unit]
+            Description=Export the Proxmox version and VM counts (roles/os_configs/hardware_monitoring.yml)
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/sbin/pve-status
+        - name: pve-status.timer
+          content: |
+            [Timer]
+            OnBootSec=2min
+            OnUnitActiveSec=5min
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: pve_status_units
+
+    - name: Enable pve-status
+      systemd:
+        name: pve-status.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ pve_status_units is changed }}"
+
+    - name: Run it once now
+      command: /usr/local/sbin/pve-status
+      changed_when: false

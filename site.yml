@@ -51,6 +51,7 @@
 - import_playbook: roles/applications/livecam/lan_proxy.yml
 - import_playbook: roles/applications/timelapse/install.yml
 - import_playbook: roles/applications/github_runner/install.yml
+- import_playbook: roles/applications/receipt_printer/install.yml
 
 # --- backups, security, self-healing --------------------------------------
 - import_playbook: roles/applications/vault_backup/backup.yml

@@ -1,0 +1,135 @@
+---
+# Receipt log (2026-12-31): the lab printed like an old teletype on an Epson
+# TM-T88V -- a short status header each day, one line per Zammad ticket
+# event, a compact summary and a cut at midnight. Until the printer is
+# connected, everything shows on the console at
+# https://service.levantine.io/__receipt/ (admins only), which also sets what
+# gets printed and prints on demand. Details: files/app/receipt.py.
+#
+# Pieces:
+#   * dockerhost2 (supported_containers.receipt.docker_host): the `receipt`
+#     container (python stdlib, ~20 MB), its log in /opt/receipt, published
+#     on the lab address :9096 for service only (port guard), no VIRTUAL_HOST.
+#   * service: the ops dashboard proxies /__receipt/ to it behind the
+#     Authentik gate (roles/applications/ops_dashboard).
+#   * hypervisors: pve-status.timer (roles/os_configs/hardware_monitoring.yml)
+#     exports the Proxmox release and VM counts for the header.
+#
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/receipt_printer/install.yml
+#   python3 roles/applications/receipt_printer/tests/test_receipt.py    # tests
+
+- name: Receipt log (docker host)
+  hosts: DockerHosts
+  become: yes
+
+  vars:
+    receipt_uid: 10002
+    receipt_data: /opt/receipt
+    receipt_build: /opt/receipt-build
+    receipt_port: 9096
+    receipt_allowed_source: 192.168.1.50
+    # Same token the alert relay uses. credential_rotation reruns this
+    # playbook when it rotates the token.
+    receipt_zammad: "{{ lookup('hashi_vault', 'secret=kv/data/zammad/admin ' ~ vault_lookup_auth ~ ' url=' ~ hashicorp.vault.address) }}"
+
+  tasks:
+    - name: Skip docker hosts that don't run the receipt log
+      meta: end_host
+      when: inventory_hostname_short != supported_containers['receipt'].docker_host
+
+    - name: Data directory (owned by the container's uid)
+      file:
+        path: "{{ receipt_data }}"
+        state: directory
+        owner: "{{ receipt_uid }}"
+        group: "{{ receipt_uid }}"
+        mode: "0750"
+
+    - name: Copy the build context
+      copy:
+        src: files/app/
+        dest: "{{ receipt_build }}/"
+        mode: "0644"
+      register: build_ctx
+
+    - name: Build the image
+      community.docker.docker_image:
+        name: receipt
+        tag: latest
+        source: build
+        build:
+          path: "{{ receipt_build }}"
+          pull: "{{ build_ctx.changed }}"
+        force_source: "{{ build_ctx.changed }}"
+        state: present
+
+    - name: Run the receipt log
+      community.docker.docker_container:
+        name: receipt
+        image: receipt:latest
+        state: started
+        recreate: "{{ build_ctx.changed }}"
+        restart_policy: unless-stopped
+        user: "{{ receipt_uid }}:{{ receipt_uid }}"
+        read_only: yes
+        tmpfs:
+          - /tmp:size=8m
+        cap_drop: [ALL]
+        security_opts: [no-new-privileges]
+        memory: 96m
+        cpus: 0.5
+        pids_limit: 64
+        # Lab address only, no VIRTUAL_HOST: the only way in is service's
+        # gated /__receipt/ location (the port guard below enforces it).
+        published_ports:
+          - "{{ ansible_default_ipv4.address }}:{{ receipt_port }}:8080"
+        volumes:
+          - "{{ receipt_data }}:/data"
+        env:
+          DATA_DIR: /data
+          TZ: America/Los_Angeles
+          LISTEN: "0.0.0.0:8080"
+          ZAMMAD_API_TOKEN: "{{ receipt_zammad.api_token }}"
+          PROMETHEUS_URL: http://service.internal.levantine.io:9090/prometheus
+          LOKI_URL: http://service.internal.levantine.io:3100
+          ZAMMAD_URL: http://service.internal.levantine.io:8080
+      no_log: true
+
+    # The console trusts the X-AK-Groups header service's nginx sets, so
+    # nothing else may reach the port. NEW connections only.
+    - name: Port guard unit (only service reaches the receipt console)
+      copy:
+        dest: /etc/systemd/system/receipt-port-guard.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Only {{ receipt_allowed_source }} (service) may reach the receipt log (roles/applications/receipt_printer)
+          After=docker.service
+          Requires=docker.service
+          PartOf=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ receipt_port }} ! -s {{ receipt_allowed_source }} -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ receipt_port }} ! -s {{ receipt_allowed_source }} -j DROP'
+          ExecStop=/bin/sh -c 'while iptables -D DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport {{ receipt_port }} ! -s {{ receipt_allowed_source }} -j DROP 2>/dev/null; do :; done'
+
+          [Install]
+          WantedBy=multi-user.target docker.service
+      register: receipt_guard_unit
+
+    - name: Start the port guard
+      systemd:
+        name: receipt-port-guard
+        enabled: true
+        state: "{{ 'restarted' if receipt_guard_unit.changed else 'started' }}"
+        daemon_reload: "{{ receipt_guard_unit.changed }}"
+
+    - name: Wait for the console to answer
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:{{ receipt_port }}/healthz"
+      register: receipt_up
+      until: receipt_up.status == 200
+      retries: 20
+      delay: 3

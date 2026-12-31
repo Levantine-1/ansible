@@ -114,6 +114,20 @@ server {
         add_header Cache-Control "no-store";
     }
 
+    # The receipt log's console (roles/applications/receipt_printer), a
+    # container on the docker host. Admins only -- the gate's default; the app
+    # checks X-AK-Groups again and only service can reach its port.
+    location = /__receipt {
+        return 301 /__receipt/;
+    }
+    location /__receipt/ {
+        proxy_pass http://{{ ops_dashboard_receipt_upstream }}/;
+        proxy_set_header X-AK-User $ak_user;
+        proxy_set_header X-AK-Groups $ak_groups;
+        proxy_read_timeout 120s;
+        add_header Cache-Control "no-store";
+    }
+
     # The router's LuCI, the same way (ak_gate.py, router_login).
     location = /__router_login {
         proxy_pass http://127.0.0.1:{{ ops_dashboard_ak_gate_port }}/router-login;
