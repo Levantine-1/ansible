@@ -37,6 +37,11 @@ edge_routes:
         upstream: authentik
         server: dockerhost2.internal.levantine.io:9000
         max_body_size: 10M
+        # Onboarding short links (also in authentik's auth.conf.j2).
+        short_links:
+            /join: /if/flow/levantine-enrollment/
+            /request: /if/flow/levantine-request/
+            /guest: /if/flow/levantine-guest/
     # No upstream/server: a container on a docker host, already routed by the
     # VIRTUAL_HOST map -- this entry only adds the dedicated server block
     # (websockets and long timeouts for Home Assistant's live UI).

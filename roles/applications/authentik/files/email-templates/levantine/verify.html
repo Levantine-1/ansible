@@ -1,0 +1,35 @@
+{# Managed by ansible (roles/applications/authentik/files/email-templates). #}
+{% extends "email/base.html" %}
+{% load humanize %}
+
+{% block content %}
+<tr>
+  <td align="center">
+    <h1>Confirm your email</h1>
+  </td>
+</tr>
+<tr>
+  <td align="center">
+    <table border="0">
+      <tr>
+        <td align="left" style="max-width: 420px; padding: 20px 0; color: #212124; line-height: 1.5;">
+          Please confirm this is your email address for <b>Levantine Home</b>.
+        </td>
+      </tr>
+      <tr>
+        <td align="center" class="btn btn-primary">
+          <a id="confirm" href="{{ url }}" rel="noopener noreferrer" target="_blank">Confirm my email</a>
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{% endblock %}
+
+{% block sub_content %}
+<tr>
+  <td style="padding: 20px; font-size: 12px; color: #212124;" align="center">
+    The link works for {{ expires|timeuntil }}. If you didn't ask for this, ignore this email.
+  </td>
+</tr>
+{% endblock %}

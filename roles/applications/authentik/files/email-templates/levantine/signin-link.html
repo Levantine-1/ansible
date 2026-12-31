@@ -1,0 +1,36 @@
+{# Managed by ansible (roles/applications/authentik/files/email-templates). #}
+{% extends "email/base.html" %}
+{% load humanize %}
+
+{% block content %}
+<tr>
+  <td align="center">
+    <h1>Sign in to Levantine Home</h1>
+  </td>
+</tr>
+<tr>
+  <td align="center">
+    <table border="0">
+      <tr>
+        <td align="left" style="max-width: 420px; padding: 20px 0; color: #212124; line-height: 1.5;">
+          Here's your sign-in link, {{ user.name|default:user.username }}. It signs you in on the
+          device where you open it.
+        </td>
+      </tr>
+      <tr>
+        <td align="center" class="btn btn-primary">
+          <a id="confirm" href="{{ url }}" rel="noopener noreferrer" target="_blank">Sign me in</a>
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{% endblock %}
+
+{% block sub_content %}
+<tr>
+  <td style="padding: 20px; font-size: 12px; color: #212124;" align="center">
+    The link works for {{ expires|timeuntil }} and only once. If you didn't try to sign in, ignore this email.
+  </td>
+</tr>
+{% endblock %}

@@ -354,6 +354,9 @@
             # A claim Authentik doesn't send: new people get Immich's default
             # (an id) as their upload folder, not their email address.
             storageLabelClaim: immich_storage_label
+            # Guest codes get 0 GB (no uploads; Authentik's `immich` scope
+            # sends immich_quota only for `guests`); no claim = no limit.
+            storageQuotaClaim: immich_quota
             mobileOverrideEnabled: false
 
     # --- shared albums every person gets (files/immich-album-sync.py) ------

@@ -4,7 +4,8 @@
 # Shared albums every person gets on their own (2026-12-30). Each Immich
 # account's library is private; on top of that:
 #   Public       -- every account, as editor (adds their own photos, sees
-#                   everyone's, removes only their own).
+#                   everyone's, removes only their own). Guest-code accounts
+#                   (@guest.levantine.io, ak-onboard) as viewer.
 #   KevinAndNhi  -- the owner and one partner account only (PARTNER_EMAIL),
 #                   as editor. Nobody else is ever added.
 # Both are owned by the account the API key belongs to (the admin). Accounts
@@ -24,6 +25,7 @@ API = os.environ.get("IMMICH_URL", "http://127.0.0.1:2283") + "/api"
 KEY = os.environ["IMMICH_API_KEY"]
 PARTNER = os.environ.get("PARTNER_EMAIL", "").strip().lower()
 PUBLIC, COUPLE = "Public", "KevinAndNhi"
+GUEST_DOMAIN = "@guest.levantine.io"
 PROM = "/var/lib/node_exporter/textfile/immich_album_sync.prom"
 
 
@@ -59,15 +61,19 @@ def ensure_album(name, owner_id, albums):
     return call("POST", "/albums", {"albumName": name})
 
 
+def role(user):
+    return "viewer" if user["email"].lower().endswith(GUEST_DOMAIN) else "editor"
+
+
 def share(album, wanted, users):
     have = {u["user"]["id"] for u in album.get("albumUsers", [])}
     have.add(owner_of(album))
     add = [u for u in wanted if u["id"] not in have]
     if add:
         call("PUT", f"/albums/{album['id']}/users",
-             {"albumUsers": [{"userId": u["id"], "role": "editor"} for u in add]})
+             {"albumUsers": [{"userId": u["id"], "role": role(u)} for u in add]})
         for u in add:
-            log(f"added {u['email']} to {album['albumName']} as editor")
+            log(f"added {u['email']} to {album['albumName']} as {role(u)}")
     return len(add)
 
 

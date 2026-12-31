@@ -147,6 +147,9 @@ server {
     sub_filter '</head>' '<script src="/__route/banner.js" defer></script>{% if r.cold_archive is defined %}<script src="/__cold/archive.js" defer></script>{% endif %}</head>';
   }
 {% else %}
+{% for path, target in (r.short_links | default({})) | dictsort %}
+  location = {{ path }} { return 302 {{ target }}; }
+{% endfor %}
 
   location / {
 {{ proxy_common() }}  }

@@ -51,15 +51,17 @@ entries:
       group: !Find [authentik_core.group, [name, household]]
     attrs: {order: 1}
   - model: authentik_policies.policybinding
+    state: absent
     identifiers:
       target: !KeyOf app-service
       group: !Find [authentik_core.group, [name, family]]
-    attrs: {order: 2}
   - model: authentik_policies.policybinding
+    state: absent
     identifiers:
       target: !KeyOf app-service
       group: !Find [authentik_core.group, [name, guests]]
-    attrs: {order: 3}
+  # (family and guests: removed 2026-12-30 -- anyone but admins and
+  # household gets Immich only; "My apps" is their page.)
 
   # --- Vault (OIDC) -------------------------------------------------------------
   # Vault's `oidc` auth method (roles/applications/hashicorp_vault/
@@ -271,7 +273,12 @@ entries:
       scope_name: immich
       description: Your role in Immich
       expression: |
-        return {"immich_role": "admin" if ak_is_group_member(request.user, name="admins") else "user"}
+        claims = {"immich_role": "admin" if ak_is_group_member(request.user, name="admins") else "user"}
+        # Guests (24-hour codes) can't upload: a 0 GB quota (Immich's
+        # storageQuotaClaim). Everyone else gets no claim: no limit.
+        if ak_is_group_member(request.user, name="guests"):
+            claims["immich_quota"] = 0
+        return claims
 
   - model: authentik_providers_oauth2.oauth2provider
     id: provider-immich
@@ -319,6 +326,13 @@ entries:
       target: !KeyOf app-immich
       group: !Find [authentik_core.group, [name, family]]
     attrs: {order: 2}
+  # Guest codes (ak-onboard): view-only on the Public album, no uploads
+  # (immich_quota 0 below; immich-album-sync.py makes them viewers).
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-immich
+      group: !Find [authentik_core.group, [name, guests]]
+    attrs: {order: 3}
 
   # --- Livecam (OIDC) ------------------------------------------------------------
   # "Sign in with Levantine" in livecam (livecam.py; the secret is copied to
@@ -366,15 +380,32 @@ entries:
       group: !Find [authentik_core.group, [name, household]]
     attrs: {order: 1}
   - model: authentik_policies.policybinding
+    state: absent
     identifiers:
       target: !KeyOf app-livecam
       group: !Find [authentik_core.group, [name, family]]
-    attrs: {order: 2}
   - model: authentik_policies.policybinding
+    state: absent
     identifiers:
       target: !KeyOf app-livecam
       group: !Find [authentik_core.group, [name, guests]]
-    attrs: {order: 3}
+
+  # Any camera group opens the app (livecam then shows only those cameras).
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-livecam
+      group: !Find [authentik_core.group, [name, cam-the-boiz]]
+    attrs: {order: 10}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-livecam
+      group: !Find [authentik_core.group, [name, cam-the-gurlz]]
+    attrs: {order: 11}
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-livecam
+      group: !Find [authentik_core.group, [name, cam-baby-ptz]]
+    attrs: {order: 12}
 
   # --- Home Assistant (OIDC) -----------------------------------------------------
   # "Log in with Levantine" on Home Assistant's own login page, which the phone

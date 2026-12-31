@@ -44,12 +44,31 @@ entries:
         - !KeyOf email
       severity: notice
       destination_group: !KeyOf group-admins
+      # Every policy must pass: a new user that isn't a guest code.
+      policy_engine_mode: all
 
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf rule-signup
       policy: !KeyOf user-created
       order: 0
+
+  # Guest codes (ak-onboard) create guest-<id> users; no email for those.
+  - model: authentik_policies_expression.expressionpolicy
+    id: not-a-guest
+    identifiers:
+      name: levantine-not-a-guest-user
+    attrs:
+      expression: |
+        event = request.context.get("event")
+        model = (event.context.get("model", {}) or {}) if event else {}
+        return not str(model.get("name", "")).startswith("guest-")
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf rule-signup
+      policy: !KeyOf not-a-guest
+      order: 1
 
   # --- admins group changes -------------------------------------------------
   - model: authentik_policies_expression.expressionpolicy

@@ -195,6 +195,18 @@
       no_log: true
       register: email_env
 
+    # Onboarding emails (welcome, sign-in link, verify): referenced by the
+    # email stages in 20-flows.yaml as levantine/<name>.html, so they must
+    # be in place before the blueprints apply.
+    - name: Deploy the email templates
+      copy:
+        src: files/email-templates/
+        dest: "{{ authentik_dir }}/custom-templates/"
+        owner: "{{ authentik_uid }}"
+        group: "{{ authentik_uid }}"
+        mode: "0644"
+        directory_mode: "0755"
+
     - name: Deploy the blueprints
       copy:
         src: files/blueprints/
@@ -254,6 +266,31 @@
         name: nginx
         state: reloaded
       when: auth_conf.changed or gate_snippet.changed
+
+    # The three ways in, linked under every sign-in page (system settings,
+    # not blueprint-managed). Same short URLs as auth.conf.j2 and the edge
+    # route (group_vars/Nginx short_links).
+    - name: Read Authentik's API token from Vault
+      uri:
+        url: "{{ hashicorp.vault.address }}/v1/kv/data/authentik/app"
+        headers:
+          X-Vault-Token: "{{ hashicorp_vault_token }}"
+      register: ak_app
+      no_log: true
+
+    - name: Footer links on the sign-in pages
+      uri:
+        url: "https://{{ authentik_hostname }}/api/v3/admin/settings/"
+        method: PATCH
+        body_format: json
+        body:
+          footer_links:
+            - {name: "Request access", href: "https://{{ authentik_hostname }}/request"}
+            - {name: "Have an invite code?", href: "https://{{ authentik_hostname }}/join"}
+            - {name: "Guest code", href: "https://{{ authentik_hostname }}/guest"}
+        headers:
+          Authorization: "Bearer {{ ak_app.json.data.data.bootstrap_token }}"
+      changed_when: false
 
     - name: Check the vhost reaches Authentik
       command: >-

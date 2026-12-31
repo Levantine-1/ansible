@@ -1,0 +1,43 @@
+{# Managed by ansible (roles/applications/authentik/files/email-templates). #}
+{% extends "email/base.html" %}
+{% load humanize %}
+
+{% block content %}
+<tr>
+  <td align="center">
+    <h1>Hi {{ user.name|default:user.username }}, you're invited!</h1>
+  </td>
+</tr>
+<tr>
+  <td align="center">
+    <table border="0">
+      <tr>
+        <td align="left" style="max-width: 420px; padding: 20px 0; color: #212124; line-height: 1.5;">
+          Kevin and Nhi have set you up on <b>Levantine Home</b>, the family's photo
+          library and home apps. Use the button to choose how you'll sign in:
+          <ul>
+            <li><b>Passkey</b> (recommended): your phone or computer unlocks it with your
+                face, fingerprint or PIN. Nothing to remember.</li>
+            <li><b>Password</b>: one you pick.</li>
+            <li><b>Email link</b>: we email you a sign-in link each time.</li>
+          </ul>
+          Afterwards, your apps are at <a href="https://auth.levantine.io">auth.levantine.io</a>.
+        </td>
+      </tr>
+      <tr>
+        <td align="center" class="btn btn-primary">
+          <a id="confirm" href="{{ url }}" rel="noopener noreferrer" target="_blank">Set up my sign-in</a>
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{% endblock %}
+
+{% block sub_content %}
+<tr>
+  <td style="padding: 20px; font-size: 12px; color: #212124;" align="center">
+    This link works for {{ expires|timeuntil }}. If you weren't expecting this, you can ignore it.
+  </td>
+</tr>
+{% endblock %}

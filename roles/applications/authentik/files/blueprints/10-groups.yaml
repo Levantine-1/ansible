@@ -3,13 +3,17 @@
 # (or by approving a sign-up); the groups themselves live here.
 #
 #   admins     everything, including Authentik's own admin interface
-#   household  the family at home: photos, Home Assistant, files
-#   family     extended family: photos
-#   guests     friends and short-term helpers: only what's granted per app
-#   pending    new sign-ups waiting for approval: no access to anything
+#              (Kevin and Nhi)
+#   household  the family at home: photos, Home Assistant, files (unused)
+#   family     everyone approved or invited: Photos (Immich) only -- the
+#              Public album plus their own library. The default for
+#              onboarding (ak-onboard, invite codes).
+#   guests     24-hour guest codes: Photos, view-only on Public, no uploads
+#   pending    requests for access waiting for approval: no access
 #
 # Livecam, per person (livecam.py grants_from_groups; admins get it all):
-#   cam-<camera>  watch that camera live (names as in livecam's permissions.yml)
+#   cam-<camera>  watch that camera live (names as in livecam's permissions.yml);
+#                 any of these also opens the livecam app
 #   cam-audio     hear sound on the cameras they may watch
 #   cam-ptz       move (PTZ) and talk through those cameras, where supported
 version: 1

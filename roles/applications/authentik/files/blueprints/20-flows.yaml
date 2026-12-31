@@ -7,12 +7,21 @@
 #                          soon as the page opens (phone unlock, nothing to
 #                          type). Username/email + password still works as a
 #                          fallback. Signed in for 90 days.
-#   levantine-enrollment   Invite-only sign-up: name, email, password, then
-#                          a passkey. The new account lands in `pending` with
-#                          no access; admins get an email (30-notifications)
-#                          and approve by adding the person to a group.
-#   levantine-recovery     "Forgot password / new phone": an email link, then
-#                          a new password and a new passkey.
+#                          People who chose "email me a link" get a link
+#                          instead of a password box.
+#   levantine-enrollment   Invite-only sign-up (auth.levantine.io/join): a
+#                          short invite code (or ?itoken= link), name, email,
+#                          an email check, then the sign-in choice. The group
+#                          comes from the invitation (default family).
+#   levantine-recovery     "Set up how you sign in": welcome emails land here
+#                          (ak-onboard), and so does "Forgot? / new phone"
+#                          after an email link. Choice: passkey
+#                          (recommended), password, or an email link each
+#                          time. Admins always get a passkey.
+#   levantine-request      auth.levantine.io/request: ask for access; waits
+#                          in `pending` for approval on service/__invite.
+#   levantine-guest        auth.levantine.io/guest: a short-lived guest code,
+#                          tied to the first public IP that uses it.
 #   levantine-admin-authorization
 #                          Used by admin apps (Vault, Proxmox, OPNsense,
 #                          Semaphore...): a passkey check, at most every 12
@@ -127,7 +136,25 @@ entries:
         if not flow_plan:
             return True
         # A passkey sign-in has already attached a backend to the user.
-        return not hasattr(flow_plan.context.get("pending_user"), "backend")
+        user = flow_plan.context.get("pending_user")
+        if hasattr(user, "backend"):
+            return False
+        # Email-link people have no password: levantine-login-email instead.
+        return (getattr(user, "attributes", None) or {}).get("signin_method") != "email"
+
+  - model: authentik_policies_expression.expressionpolicy
+    id: email-link-login
+    identifiers:
+      name: levantine-email-link-login
+    attrs:
+      expression: |
+        flow_plan = request.context.get("flow_plan")
+        if not flow_plan:
+            return False
+        user = flow_plan.context.get("pending_user")
+        if hasattr(user, "backend"):
+            return False
+        return (getattr(user, "attributes", None) or {}).get("signin_method") == "email"
 
   - model: authentik_policies.policybinding
     identifiers:
@@ -137,13 +164,135 @@ entries:
     attrs:
       failure_result: true
 
+  # "Email me a sign-in link each time": the link signs them in.
+  - model: authentik_stages_email.emailstage
+    id: login-email
+    identifiers:
+      name: levantine-login-email
+    attrs:
+      use_global_settings: true
+      token_expiry: minutes=30
+      subject: Your sign-in link for Levantine Home
+      template: levantine/signin-link.html
+      activate_user_on_success: false
+
+  - model: authentik_flows.flowstagebinding
+    id: login-email-binding
+    identifiers:
+      target: !KeyOf flow-login
+      stage: !KeyOf login-email
+      order: 25
+    attrs:
+      re_evaluate_policies: true
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf login-email-binding
+      policy: !KeyOf email-link-login
+      order: 10
+    attrs:
+      failure_result: false
+
   - model: authentik_flows.flowstagebinding
     identifiers:
       target: !KeyOf flow-login
       stage: !KeyOf login
       order: 100
 
+  # --------------------------------------- sign-in method (shared stages) ---
+  # Everyone picks how they sign in when they set up (enrollment, a welcome
+  # email, "forgot / new phone"): a passkey (recommended), a password, or an
+  # emailed link each time. Stored as attributes.signin_method, which the
+  # login flow reads. Admins always end up with a passkey: admin apps check
+  # one (levantine-admin-authorization).
+  - model: authentik_stages_prompt.prompt
+    id: field-signin-method
+    identifiers:
+      name: levantine-field-signin-method
+    attrs:
+      field_key: signin_method
+      label: How do you want to sign in?
+      type: radio-button-group
+      required: true
+      placeholder: |
+        return [
+            "Passkey (recommended): your phone or computer unlocks it, nothing to remember",
+            "Password",
+            "Email me a sign-in link each time",
+        ]
+      placeholder_expression: true
+      initial_value: "Passkey (recommended): your phone or computer unlocks it, nothing to remember"
+      initial_value_expression: false
+      order: 0
+
+  - model: authentik_stages_prompt.promptstage
+    id: signin-choice
+    identifiers:
+      name: levantine-signin-choice
+    attrs:
+      fields:
+        - !KeyOf field-signin-method
+
+  - model: authentik_policies_expression.expressionpolicy
+    id: chose-password
+    identifiers:
+      name: levantine-chose-password
+    attrs:
+      expression: |
+        return str(request.context.get("prompt_data", {}).get("signin_method", "")).startswith("Password")
+
+  # A passkey for those who chose one, and for admins who have none yet.
+  - model: authentik_policies_expression.expressionpolicy
+    id: needs-passkey
+    identifiers:
+      name: levantine-needs-passkey
+    attrs:
+      expression: |
+        from authentik.stages.authenticator_webauthn.models import WebAuthnDevice
+        if str(request.context.get("prompt_data", {}).get("signin_method", "")).startswith("Passkey"):
+            return True
+        user = request.context.get("pending_user") or request.user
+        return (ak_is_group_member(user, name="admins")
+                and not WebAuthnDevice.objects.filter(user=user).exists())
+
+  # Side effect only (always passes): records the choice on the user; an
+  # email-link user has no password at all.
+  - model: authentik_policies_expression.expressionpolicy
+    id: apply-signin-method
+    identifiers:
+      name: levantine-apply-signin-method
+    attrs:
+      expression: |
+        from authentik.core.models import User
+        choice = str(request.context.get("prompt_data", {}).get("signin_method", ""))
+        plan = request.context.get("flow_plan")
+        pending = plan.context.get("pending_user") if plan else None
+        if not choice or not getattr(pending, "pk", None):
+            return True
+        method = ("passkey" if choice.startswith("Passkey")
+                  else "password" if choice.startswith("Password") else "email")
+        user = User.objects.get(pk=pending.pk)
+        user.attributes["signin_method"] = method
+        if method == "email":
+            user.set_unusable_password()
+        user.save()
+        return True
+
+  # A restored plan (the link in a welcome or recovery email) skips the
+  # "who are you / check your email" steps it has already done.
+  - model: authentik_policies_expression.expressionpolicy
+    id: not-restored
+    identifiers:
+      name: levantine-not-restored
+    attrs:
+      expression: |
+        return "is_restored" not in request.context
+
   # ------------------------------------------------------ enrollment flow ---
+  # Sign-up by invitation: a short invite code (ak-onboard makes them;
+  # auth.levantine.io/join) or a link carrying ?itoken=. Then name, email,
+  # an email check, and the sign-in choice. The invitation's
+  # fixed_data["attributes.invite_group"] (default family) is the group.
   - model: authentik_flows.flow
     id: flow-enrollment
     identifiers:
@@ -153,6 +302,60 @@ entries:
       title: Welcome! Set up your account
       designation: enrollment
       authentication: require_unauthenticated
+
+  - model: authentik_stages_prompt.prompt
+    id: field-invite-code
+    identifiers:
+      name: levantine-field-invite-code
+    attrs:
+      field_key: invite_code
+      label: Invite code
+      type: text
+      required: true
+      placeholder: e.g. K7M-2QX
+      placeholder_expression: false
+      order: 0
+
+  # Turns the short code into the invitation's token, which the invitation
+  # stage then checks (and, single-use, consumes).
+  - model: authentik_policies_expression.expressionpolicy
+    id: invite-code-valid
+    identifiers:
+      name: levantine-invite-code-valid
+    attrs:
+      expression: |
+        from django.db.models import Q
+        from django.utils.timezone import now
+        from authentik.stages.invitation.models import Invitation
+        data = request.context.get("prompt_data", {})
+        code = "".join(c for c in str(data.get("invite_code", "")).lower() if c.isalnum())
+        inv = (Invitation.objects.filter(name=code)
+               .filter(Q(expires__isnull=True) | Q(expires__gt=now())).first()) if code else None
+        if not inv:
+            ak_message("That invite code isn't valid, or it has expired.")
+            return False
+        data["token"] = str(inv.invite_uuid)
+        return True
+
+  - model: authentik_stages_prompt.promptstage
+    id: invite-code-prompt
+    identifiers:
+      name: levantine-invite-code
+    attrs:
+      fields:
+        - !KeyOf field-invite-code
+      validation_policies:
+        - !KeyOf invite-code-valid
+
+  # No code box when the link already carries the invitation.
+  - model: authentik_policies_expression.expressionpolicy
+    id: no-invite-link
+    identifiers:
+      name: levantine-no-invite-link
+    attrs:
+      expression: |
+        got = request.http_request.session.get("authentik/flows/get", {}) if request.http_request else {}
+        return "itoken" not in got and "token" not in got
 
   - model: authentik_stages_invitation.invitationstage
     id: invitation
@@ -193,7 +396,7 @@ entries:
       name: levantine-field-password
     attrs:
       field_key: password
-      label: Password (a backup for when your passkey isn't handy)
+      label: Password
       type: password
       required: true
       placeholder: Password
@@ -229,6 +432,20 @@ entries:
       check_zxcvbn: false
       error_message: Please use at least 8 characters.
 
+  # An email that already has an account (or a request) can't sign up again.
+  - model: authentik_policies_expression.expressionpolicy
+    id: email-is-new
+    identifiers:
+      name: levantine-email-is-new
+    attrs:
+      expression: |
+        from authentik.core.models import User
+        email = str(request.context.get("prompt_data", {}).get("email", "")).strip().lower()
+        if User.objects.filter(email__iexact=email).exists() or User.objects.filter(username__iexact=email).exists():
+            ak_message("That email already has an account (or a request waiting). Use \"Forgot?\" on the sign-in page instead.")
+            return False
+        return True
+
   - model: authentik_stages_prompt.promptstage
     id: enrollment-prompt
     identifiers:
@@ -237,10 +454,8 @@ entries:
       fields:
         - !KeyOf field-name
         - !KeyOf field-email
-        - !KeyOf field-password
-        - !KeyOf field-password-repeat
       validation_policies:
-        - !KeyOf password-policy
+        - !KeyOf email-is-new
 
   # The email is the username: one less thing to remember.
   - model: authentik_policies_expression.expressionpolicy
@@ -263,7 +478,56 @@ entries:
       user_creation_mode: always_create
       user_type: internal
       user_path_template: users/levantine
+      create_users_as_inactive: true
       create_users_group: !KeyOf group-pending
+
+  # Proves the address is theirs; the link activates the account.
+  - model: authentik_stages_email.emailstage
+    id: verify-email
+    identifiers:
+      name: levantine-verify-email
+    attrs:
+      use_global_settings: true
+      token_expiry: hours=24
+      subject: Confirm your email for Levantine Home
+      template: levantine/verify.html
+      activate_user_on_success: true
+
+  # Side effect only: the invitation's group replaces `pending`.
+  - model: authentik_policies_expression.expressionpolicy
+    id: apply-invite-group
+    identifiers:
+      name: levantine-apply-invite-group
+    attrs:
+      expression: |
+        from authentik.core.models import Group, User
+        plan = request.context.get("flow_plan")
+        pending = plan.context.get("pending_user") if plan else None
+        inv = plan.context.get("invitation") if plan else None
+        if not getattr(pending, "pk", None) or inv is None:
+            return True
+        name = (inv.fixed_data or {}).get("attributes.invite_group") or "family"
+        if name not in ("family", "household", "admins", "guests"):
+            name = "family"
+        user = User.objects.get(pk=pending.pk)
+        user.ak_groups.add(Group.objects.get(name=name))
+        user.ak_groups.remove(*Group.objects.filter(name="pending"))
+        return True
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-code-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf invite-code-prompt
+      order: 2
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-code-binding
+      policy: !KeyOf no-invite-link
+      order: 0
 
   - model: authentik_flows.flowstagebinding
     identifiers:
@@ -271,7 +535,7 @@ entries:
       stage: !KeyOf invitation
       order: 5
     attrs:
-      evaluate_on_plan: true
+      evaluate_on_plan: false
       re_evaluate_policies: true
 
   - model: authentik_flows.flowstagebinding
@@ -288,7 +552,6 @@ entries:
       order: 20
     attrs:
       re_evaluate_policies: true
-
   - model: authentik_policies.policybinding
     identifiers:
       target: !KeyOf enrollment-write-binding
@@ -298,16 +561,101 @@ entries:
   - model: authentik_flows.flowstagebinding
     identifiers:
       target: !KeyOf flow-enrollment
-      stage: !KeyOf login
-      order: 30
+      stage: !KeyOf verify-email
+      order: 25
 
   - model: authentik_flows.flowstagebinding
+    id: enrollment-choice-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf signin-choice
+      order: 30
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-choice-binding
+      policy: !KeyOf apply-invite-group
+      order: 0
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-password-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf recovery-password
+      order: 35
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-password-binding
+      policy: !KeyOf chose-password
+      order: 0
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-password-write-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf recovery-write
+      order: 36
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-password-write-binding
+      policy: !KeyOf chose-password
+      order: 0
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-login-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf login
+      order: 40
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-login-binding
+      policy: !KeyOf apply-signin-method
+      order: 0
+
+  - model: authentik_flows.flowstagebinding
+    id: enrollment-passkey-binding
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf passkey-setup
+      order: 50
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-passkey-binding
+      policy: !KeyOf needs-passkey
+      order: 0
+
+  # Old sign-up steps (password at sign-up, then a passkey for everyone):
+  # replaced by the choice above; blueprints don't delete on their own.
+  - model: authentik_flows.flowstagebinding
+    state: absent
+    identifiers:
+      target: !KeyOf flow-enrollment
+      stage: !KeyOf login
+      order: 30
+  - model: authentik_flows.flowstagebinding
+    state: absent
     identifiers:
       target: !KeyOf flow-enrollment
       stage: !KeyOf passkey-setup
       order: 40
 
-  # -------------------------------------------------------- recovery flow ---
+  # ------------------------------------------- setup / recovery flow ------
+  # "Set up how you sign in": welcome emails (ak-onboard sends this flow's
+  # link through the welcome email stage) and "Forgot? / new phone" from the
+  # sign-in page (an email link first). Then the sign-in choice.
   - model: authentik_stages_identification.identificationstage
     id: recovery-identification
     identifiers:
@@ -330,6 +678,20 @@ entries:
       recovery_max_attempts: 5
       recovery_cache_timeout: minutes=5
 
+  # Not in any flow: the email ak-onboard sends on approval or invitation
+  # (POST core/users/<id>/recovery_email/ with this stage). Its link opens
+  # the flow above with the person already known.
+  - model: authentik_stages_email.emailstage
+    id: welcome-email
+    identifiers:
+      name: levantine-welcome-email
+    attrs:
+      use_global_settings: true
+      token_expiry: days=7
+      subject: You're invited to Levantine Home
+      template: levantine/welcome.html
+      activate_user_on_success: true
+
   - model: authentik_stages_prompt.promptstage
     id: recovery-password
     identifiers:
@@ -349,36 +711,347 @@ entries:
       user_creation_mode: never_create
 
   - model: authentik_flows.flowstagebinding
+    id: recovery-identification-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf recovery-identification
       order: 10
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-identification-binding
+      policy: !KeyOf not-restored
+      order: 0
   - model: authentik_flows.flowstagebinding
+    id: recovery-email-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf recovery-email
       order: 20
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-email-binding
+      policy: !KeyOf not-restored
+      order: 0
   - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-recovery
+      stage: !KeyOf signin-choice
+      order: 25
+  - model: authentik_flows.flowstagebinding
+    id: recovery-password-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf recovery-password
       order: 30
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-password-binding
+      policy: !KeyOf chose-password
+      order: 0
   - model: authentik_flows.flowstagebinding
+    id: recovery-write-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf recovery-write
       order: 40
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-write-binding
+      policy: !KeyOf chose-password
+      order: 0
   - model: authentik_flows.flowstagebinding
+    id: recovery-login-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf login
       order: 50
-  # A new phone needs a new passkey.
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-login-binding
+      policy: !KeyOf apply-signin-method
+      order: 0
   - model: authentik_flows.flowstagebinding
+    id: recovery-passkey-binding
     identifiers:
       target: !KeyOf flow-recovery
       stage: !KeyOf passkey-setup
       order: 60
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-passkey-binding
+      policy: !KeyOf needs-passkey
+      order: 0
+
+  # ------------------------------------------------- request access flow ---
+  # auth.levantine.io/request: name, email, a note; the email is confirmed;
+  # the person waits in `pending` (inactive, no sign-in) until an admin
+  # approves them on service.levantine.io/__invite, which sends the welcome
+  # email. Unapproved requests are deleted after 30 days (ak-onboard).
+  - model: authentik_flows.flow
+    id: flow-request
+    identifiers:
+      slug: levantine-request
+    attrs:
+      name: Levantine request access
+      title: Ask for access to Levantine Home
+      designation: enrollment
+      authentication: require_unauthenticated
+
+  - model: authentik_stages_prompt.prompt
+    id: field-request-note
+    identifiers:
+      name: levantine-field-request-note
+    attrs:
+      field_key: attributes.request_note
+      label: Who are you? (how you know Kevin or Nhi)
+      type: text_area
+      required: false
+      placeholder: ""
+      placeholder_expression: false
+      order: 2
+
+  - model: authentik_stages_prompt.promptstage
+    id: request-prompt
+    identifiers:
+      name: levantine-request-details
+    attrs:
+      fields:
+        - !KeyOf field-name
+        - !KeyOf field-email
+        - !KeyOf field-request-note
+      validation_policies:
+        - !KeyOf email-is-new
+
+  - model: authentik_stages_user_write.userwritestage
+    id: request-write
+    identifiers:
+      name: levantine-request-write
+    attrs:
+      user_creation_mode: always_create
+      user_type: internal
+      user_path_template: users/requests
+      create_users_as_inactive: true
+      create_users_group: !KeyOf group-pending
+
+  # Confirms the address but leaves the account off until approval.
+  - model: authentik_stages_email.emailstage
+    id: request-verify-email
+    identifiers:
+      name: levantine-request-verify-email
+    attrs:
+      use_global_settings: true
+      token_expiry: hours=24
+      subject: Confirm your email for Levantine Home
+      template: levantine/verify.html
+      activate_user_on_success: false
+
+  # Side effect only: marks the request as confirmed (shown on the page).
+  - model: authentik_policies_expression.expressionpolicy
+    id: mark-request-verified
+    identifiers:
+      name: levantine-mark-request-verified
+    attrs:
+      expression: |
+        from authentik.core.models import User
+        plan = request.context.get("flow_plan")
+        pending = plan.context.get("pending_user") if plan else None
+        if getattr(pending, "pk", None):
+            user = User.objects.get(pk=pending.pk)
+            user.attributes["request_verified"] = True
+            user.save()
+        return True
+
+  - model: authentik_stages_prompt.prompt
+    id: field-request-thanks
+    identifiers:
+      name: levantine-field-request-thanks
+    attrs:
+      field_key: request_thanks
+      label: Request sent
+      type: static
+      required: false
+      placeholder: "Thanks! Kevin or Nhi will look at your request. If it's approved, you'll get an email with a link to set up your sign-in."
+      placeholder_expression: false
+      order: 0
+
+  - model: authentik_stages_prompt.promptstage
+    id: request-thanks
+    identifiers:
+      name: levantine-request-thanks
+    attrs:
+      fields:
+        - !KeyOf field-request-thanks
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-request
+      stage: !KeyOf request-prompt
+      order: 10
+  - model: authentik_flows.flowstagebinding
+    id: request-write-binding
+    identifiers:
+      target: !KeyOf flow-request
+      stage: !KeyOf request-write
+      order: 20
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf request-write-binding
+      policy: !KeyOf username-from-email
+      order: 0
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-request
+      stage: !KeyOf request-verify-email
+      order: 30
+  - model: authentik_flows.flowstagebinding
+    id: request-thanks-binding
+    identifiers:
+      target: !KeyOf flow-request
+      stage: !KeyOf request-thanks
+      order: 40
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf request-thanks-binding
+      policy: !KeyOf mark-request-verified
+      order: 0
+
+  # ---------------------------------------------------------- guest codes ---
+  # auth.levantine.io/guest: a short code made on service.levantine.io/__invite
+  # (ak-onboard: a `guests` user guest-<id> with attributes.guest_code_hash
+  # and guest_expires). The first public IP to use a code owns it; the
+  # session is bound to that IP and ends when ak-onboard deletes the user at
+  # expiry. Lands on Immich (view-only on the Public album).
+  - model: authentik_flows.flow
+    id: flow-guest
+    identifiers:
+      slug: levantine-guest
+    attrs:
+      name: Levantine guest code
+      title: Enter your guest code
+      designation: authentication
+      authentication: none
+
+  - model: authentik_stages_prompt.prompt
+    id: field-guest-code
+    identifiers:
+      name: levantine-field-guest-code
+    attrs:
+      field_key: guest_code
+      label: Guest code
+      type: text
+      required: true
+      placeholder: e.g. Q4T-8NW
+      placeholder_expression: false
+      order: 0
+
+  - model: authentik_policies_expression.expressionpolicy
+    id: guest-code-valid
+    identifiers:
+      name: levantine-guest-code-valid
+    attrs:
+      expression: |
+        import hashlib
+        from datetime import datetime, timezone
+        from authentik.core.models import User
+        data = request.context.get("prompt_data", {})
+        code = "".join(c for c in str(data.get("guest_code", "")).lower() if c.isalnum())
+        digest = hashlib.sha256(code.encode()).hexdigest() if code else "-"
+        user = User.objects.filter(attributes__guest_code_hash=digest, is_active=True,
+                                   ak_groups__name="guests").first()
+        if not user:
+            ak_message("That guest code isn't valid.")
+            return False
+        try:
+            expires = datetime.fromisoformat(user.attributes.get("guest_expires", ""))
+        except ValueError:
+            expires = datetime.now(timezone.utc)
+        if expires <= datetime.now(timezone.utc):
+            ak_message("That guest code has expired.")
+            return False
+        ip = str(ak_client_ip)
+        bound = user.attributes.get("guest_ip")
+        if bound and bound != ip:
+            ak_message("That guest code is already in use on another network.")
+            return False
+        if not bound:
+            user.attributes["guest_ip"] = ip
+            user.save()
+        data["guest_pk"] = user.pk
+        return True
+
+  - model: authentik_stages_prompt.promptstage
+    id: guest-prompt
+    identifiers:
+      name: levantine-guest-code
+    attrs:
+      fields:
+        - !KeyOf field-guest-code
+      validation_policies:
+        - !KeyOf guest-code-valid
+
+  # Side effect: the guest becomes the user to sign in; afterwards straight
+  # to Immich's "Sign in with Levantine".
+  - model: authentik_policies_expression.expressionpolicy
+    id: guest-sign-in
+    identifiers:
+      name: levantine-guest-sign-in
+    attrs:
+      expression: |
+        from authentik.core.models import User
+        plan = request.context.get("flow_plan")
+        pk = request.context.get("prompt_data", {}).get("guest_pk")
+        if not plan or not pk:
+            return False
+        plan.context["pending_user"] = User.objects.get(pk=pk)
+        plan.context["redirect"] = "https://immich.levantine.io/auth/login?autoLaunch=1"
+        return True
+
+  - model: authentik_stages_user_login.userloginstage
+    id: guest-login
+    identifiers:
+      name: levantine-guest-login
+    attrs:
+      session_duration: hours=24
+      network_binding: bind_asn_network_ip
+
+  - model: authentik_flows.flowstagebinding
+    identifiers:
+      target: !KeyOf flow-guest
+      stage: !KeyOf guest-prompt
+      order: 10
+  - model: authentik_flows.flowstagebinding
+    id: guest-login-binding
+    identifiers:
+      target: !KeyOf flow-guest
+      stage: !KeyOf guest-login
+      order: 20
+    attrs:
+      evaluate_on_plan: false
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf guest-login-binding
+      policy: !KeyOf guest-sign-in
+      order: 0
 
   # ------------------------------------------- admin app authorization ------
   - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
@@ -389,7 +1062,7 @@ entries:
       device_classes: [webauthn]
       # Skipped when a passkey was used within the last 12 hours.
       last_auth_threshold: hours=12
-      # Deny, not "configure": every account gets a passkey at sign-up, and
+      # Deny, not "configure": admins always get a passkey at set-up, and
       # "configure" sent an admin who has one to the set-up screen, where
       # 1Password refused a second passkey ("error creating credential",
       # 2026-12-30). An admin without one adds it under "Your account".
