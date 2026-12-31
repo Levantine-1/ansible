@@ -938,7 +938,7 @@ entries:
   # (ak-onboard: a `guests` user guest-<id> with attributes.guest_code_hash
   # and guest_expires). The first public IP to use a code owns it; the
   # session is bound to that IP and ends when ak-onboard deletes the user at
-  # expiry. Lands on Immich (view-only on the Public album).
+  # expiry. Lands on their app: today Immich (view-only on the Public album).
   - model: authentik_flows.flow
     id: flow-guest
     identifiers:
@@ -1035,8 +1035,9 @@ entries:
       validation_policies:
         - !KeyOf guest-code-valid
 
-  # Side effect: the guest becomes the user to sign in; afterwards straight
-  # to Immich's "Sign in with Levantine".
+  # Side effect: the guest becomes the user to sign in; afterwards their one
+  # app (today Photos, straight into "Sign in with Levantine"), or "My apps"
+  # once guests have more than one.
   - model: authentik_policies_expression.expressionpolicy
     id: guest-sign-in
     identifiers:
@@ -1054,8 +1055,20 @@ entries:
         pk = data.get("guest_pk")
         if not plan or not pk:
             return False
-        plan.context["pending_user"] = User.objects.get(pk=pk)
-        plan.context["redirect"] = "https://immich.levantine.io/auth/login?autoLaunch=1"
+        user = User.objects.get(pk=pk)
+        plan.context["pending_user"] = user
+        # Where to land: the guests' only app, signed in; with several (or
+        # none) "My apps", which lists just theirs. Guest access per app is
+        # the `guests` group binding (40-apps.yaml).
+        from authentik.core.models import Application
+        apps = list(Application.objects.filter(bindings__group__name="guests").distinct())
+        landing = "/if/user/"
+        if len(apps) == 1:
+            if apps[0].slug == "immich":
+                landing = "https://immich.levantine.io/auth/login?autoLaunch=1"
+            else:
+                landing = apps[0].get_launch_url(user) or landing
+        plan.context["redirect"] = landing
         return True
 
   - model: authentik_stages_user_login.userloginstage
@@ -1138,8 +1151,14 @@ entries:
           font-size: 0;
         }
         a[data-ouia-component-id="enroll"]::after {
-          content: "Need an account, or have an invite or guest code? Tap here.";
+          content: "Need an account, or have an invite or guest code? Click here.";
           font-size: 0.95rem;
+        }
+        /* Touch screens (phones, tablets): "Tap here." */
+        @media (hover: none) and (pointer: coarse) {
+          a[data-ouia-component-id="enroll"]::after {
+            content: "Need an account, or have an invite or guest code? Tap here.";
+          }
         }
       flow_authentication: !KeyOf flow-login
       flow_recovery: !KeyOf flow-recovery
