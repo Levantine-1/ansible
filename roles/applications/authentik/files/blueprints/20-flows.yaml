@@ -44,7 +44,7 @@ entries:
       slug: levantine-recovery
     attrs:
       name: Levantine account recovery
-      title: Get back into your account
+      title: Set up how you sign in
       designation: recovery
       authentication: require_unauthenticated
 
@@ -334,9 +334,11 @@ entries:
                   else "password" if choice.startswith("Password") else "email")
         user = User.objects.get(pk=pending.pk)
         user.attributes["signin_method"] = method
-        if method == "email":
-            user.set_unusable_password()
         user.save()
+        if method == "email":
+            # Passwords live on a PasswordDevice since Authentik 2026.x.
+            from authentik.stages.password.models import PasswordDevice
+            PasswordDevice.set_unusable_password(user)
         return True
 
   # A restored plan (the link in a welcome or recovery email) skips the
@@ -529,8 +531,8 @@ entries:
         if name not in ("family", "household", "admins", "guests"):
             name = "family"
         user = User.objects.get(pk=pending.pk)
-        user.ak_groups.add(Group.objects.get(name=name))
-        user.ak_groups.remove(*Group.objects.filter(name="pending"))
+        user.groups.add(Group.objects.get(name=name))
+        user.groups.remove(*Group.objects.filter(name="pending"))
         return True
 
   - model: authentik_flows.flowstagebinding
@@ -962,7 +964,7 @@ entries:
         code = "".join(c for c in str(data.get("guest_code", "")).lower() if c.isalnum())
         digest = hashlib.sha256(code.encode()).hexdigest() if code else "-"
         user = User.objects.filter(attributes__guest_code_hash=digest, is_active=True,
-                                   ak_groups__name="guests").first()
+                                   groups__name="guests").first()
         if not user:
             ak_message("That guest code isn't valid.")
             return False
