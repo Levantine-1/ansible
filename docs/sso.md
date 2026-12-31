@@ -88,7 +88,8 @@ Everything is on **service.levantine.io/__invite** ("Invite people" on the servi
 - **Guest codes** lock to the first public IP that uses them; the session is bound to that IP. When the code expires (or you press Revoke) `ak-onboard-cleanup.timer` deletes the guest's Authentik user and their Immich account within 5 minutes. No email is sent for guests.
 - **Requests** not approved within 30 days are deleted.
 - **Cameras:** add the person to `cam-<camera>` (plus `cam-audio` / `cam-ptz`) in the Authentik admin interface.
-- **One code box:** invite and guest codes both go in at **auth.levantine.io/code**; the page works out which it is. The sign-in page's "Need an account? Sign up." leads there, and it links to "Ask for access".
+- **One code box:** invite and guest codes both go in at **auth.levantine.io/code**; the page works out which it is. Every code also comes as a link, `auth.levantine.io/code?c=K7M-2QX`, which fills the box in: send whichever is easier.
+- **After signing in** everyone lands on **service.levantine.io** (tiles by group), unless an app started the sign-in, which it then returns to (`levantine-landing`). The sign-in page's "Need an account? Sign up." leads there, and it links to "Ask for access".
 
 **Firefox + 1Password: "Error creating credential" after the PIN.** Don't accept the passkey from 1Password's notification banner. Choose "Use another passkey", pick the passkey for this site, then enter the PIN. The banner path returns an object Authentik's page rejects (console: "The returned assertion was not a PublicKeyCredential"); it is the same passkey either way. A 1Password extension update should fix the banner.
 
