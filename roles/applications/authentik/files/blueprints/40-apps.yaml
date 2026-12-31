@@ -51,17 +51,17 @@ entries:
       group: !Find [authentik_core.group, [name, household]]
     attrs: {order: 1}
   - model: authentik_policies.policybinding
-    state: absent
     identifiers:
       target: !KeyOf app-service
       group: !Find [authentik_core.group, [name, family]]
+    attrs: {order: 2}
   - model: authentik_policies.policybinding
-    state: absent
     identifiers:
       target: !KeyOf app-service
       group: !Find [authentik_core.group, [name, guests]]
-  # (family and guests: removed 2026-12-30 -- anyone but admins and
-  # household gets Immich only; "My apps" is their page.)
+    attrs: {order: 3}
+  # family and guests too: anyone with more than one app lands here after
+  # signing in (20-flows.yaml, levantine-landing); its tiles follow groups.
 
   # --- Vault (OIDC) -------------------------------------------------------------
   # Vault's `oidc` auth method (roles/applications/hashicorp_vault/

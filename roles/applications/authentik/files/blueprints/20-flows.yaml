@@ -87,6 +87,46 @@ entries:
     attrs:
       session_duration: days=90
 
+  # Where a sign-in lands when no app asked for it (2026-12-31): Authentik's
+  # own "My apps" page is not used. One app -> that app; several ->
+  # service.levantine.io (excluded from the count). A sign-in started by an
+  # app (?next=..., e.g. OIDC authorize or the service page's gate) still
+  # returns there. Side effect only: always passes.
+  - model: authentik_policies_expression.expressionpolicy
+    id: landing
+    identifiers:
+      name: levantine-landing
+    attrs:
+      expression: |
+        from authentik.core.models import Application
+        from authentik.policies.engine import PolicyEngine
+        plan = request.context.get("flow_plan")
+        http = request.http_request
+        if not plan or "redirect" in plan.context or http is None:
+            return True
+        nxt = (http.session.get("authentik/flows/get", {}) or {}).get("next", "")
+        if nxt and nxt.rstrip("/") not in ("", "/if/user"):
+            return True
+        user = plan.context.get("pending_user")
+        if not getattr(user, "pk", None):
+            return True
+        direct = {"immich": "https://immich.levantine.io/auth/login?autoLaunch=1"}
+        urls = []
+        for app in Application.objects.exclude(slug="service-page"):
+            url = app.get_launch_url(user)
+            if not url:
+                continue
+            engine = PolicyEngine(app, user, http)
+            engine.use_cache = False
+            engine.build()
+            if engine.result.passing:
+                urls.append(direct.get(app.slug, url))
+        if len(urls) == 1:
+            plan.context["redirect"] = urls[0]
+        elif urls:
+            plan.context["redirect"] = "https://service.levantine.io/"
+        return True
+
   # -------------------------------------------------------- login flow ------
   - model: authentik_flows.flow
     id: flow-login
@@ -242,10 +282,18 @@ entries:
       failure_result: false
 
   - model: authentik_flows.flowstagebinding
+    id: login-login-binding
     identifiers:
       target: !KeyOf flow-login
       stage: !KeyOf login
       order: 100
+    attrs:
+      re_evaluate_policies: true
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf login-login-binding
+      policy: !KeyOf landing
+      order: 0
 
   # --------------------------------------- sign-in method (shared stages) ---
   # Everyone picks how they sign in when they set up (enrollment, a welcome
@@ -690,6 +738,11 @@ entries:
       target: !KeyOf enrollment-login-binding
       policy: !KeyOf apply-signin-method
       order: 0
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf enrollment-login-binding
+      policy: !KeyOf landing
+      order: 1
 
   - model: authentik_flows.flowstagebinding
     id: enrollment-passkey-binding
@@ -818,6 +871,11 @@ entries:
       target: !KeyOf recovery-login-binding
       policy: !KeyOf apply-signin-method
       order: 0
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf recovery-login-binding
+      policy: !KeyOf landing
+      order: 1
   - model: authentik_flows.flowstagebinding
     id: recovery-passkey-binding
     identifiers:
@@ -1081,8 +1139,8 @@ entries:
         - !KeyOf guest-code-valid
 
   # Side effect: the guest becomes the user to sign in; afterwards their one
-  # app (today Photos, straight into "Sign in with Levantine"), or "My apps"
-  # once guests have more than one.
+  # app (today Photos, straight into "Sign in with Levantine"), or the
+  # service page once guests have more than one.
   - model: authentik_policies_expression.expressionpolicy
     id: guest-sign-in
     identifiers:
@@ -1102,12 +1160,12 @@ entries:
             return False
         user = User.objects.get(pk=pk)
         plan.context["pending_user"] = user
-        # Where to land: the guests' only app, signed in; with several (or
-        # none) "My apps", which lists just theirs. Guest access per app is
+        # Where to land: the guests' only app, signed in; with several, the
+        # service page (levantine-landing does the same for everyone else). Guest access per app is
         # the `guests` group binding (40-apps.yaml).
         from authentik.core.models import Application
         apps = list(Application.objects.filter(bindings__group__name="guests").distinct())
-        landing = "/if/user/"
+        landing = "https://service.levantine.io/"
         if len(apps) == 1:
             if apps[0].slug == "immich":
                 landing = "https://immich.levantine.io/auth/login?autoLaunch=1"
