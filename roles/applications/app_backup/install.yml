@@ -1,0 +1,81 @@
+# Nightly encrypted backups of Zammad, Home Assistant, Semaphore and Grafana
+# to the private config-backups bucket (files/app_backup.py has the details
+# and the restore steps). Added 2026-12-31: until then these had no backup.
+#
+# One fixed S3 key per app; the bucket keeps 30 days of older versions and
+# then deletes them, so this never grows. Alert: AppBackupStale.
+#
+#   ansible-playbook -i inventories/production/production.ini \
+#     roles/applications/app_backup/install.yml
+#   sudo -u automation env $(cat /etc/vault-approle.env) app_backup zammad   # one app, by hand
+- name: Deploy the nightly app backups
+  hosts: service
+  become: yes
+  vars:
+    app_backup_apps: [zammad, homeassistant, semaphore, grafana]
+
+  tasks:
+    - name: Deploy the backup script
+      copy:
+        src: files/app_backup.py
+        dest: /usr/local/bin/app_backup
+        owner: automation
+        group: automation
+        mode: "0755"
+
+    # The textfile directory is root's; the job (as automation) only
+    # rewrites its own files.
+    - name: Check for the metric files
+      stat:
+        path: "/var/lib/node_exporter/textfile/app_backup_{{ item }}.prom"
+      loop: "{{ app_backup_apps }}"
+      register: app_backup_metrics
+
+    - name: Create the metric files for the job
+      file:
+        path: "/var/lib/node_exporter/textfile/app_backup_{{ item.item }}.prom"
+        state: touch
+        owner: automation
+        group: automation
+        mode: "0644"
+      loop: "{{ app_backup_metrics.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: not item.stat.exists
+
+    - name: Daily backup job
+      copy:
+        dest: "/etc/systemd/system/app-backup.{{ item.ext }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - ext: service
+          content: |
+            [Unit]
+            Description=Back up Zammad, Home Assistant, Semaphore and Grafana to S3 (roles/applications/app_backup)
+            After=network-online.target docker.service
+
+            [Service]
+            Type=oneshot
+            User=automation
+            EnvironmentFile=/etc/vault-approle.env
+            ExecStart=/usr/local/bin/app_backup
+        - ext: timer
+          content: |
+            [Timer]
+            OnCalendar=*-*-* 03:40
+            RandomizedDelaySec=20m
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "app-backup.{{ item.ext }}"
+      register: app_backup_units
+
+    - name: Enable the backup timer
+      systemd:
+        name: app-backup.timer
+        enabled: yes
+        state: started
+        daemon_reload: "{{ app_backup_units is changed }}"

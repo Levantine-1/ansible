@@ -798,3 +798,18 @@ groups:
           description: >-
             Every account, passkey and group lives in Authentik's database on
             dockerhost2. Check `journalctl -u authentik-backup` on service.
+
+      # Zammad, Home Assistant, Semaphore and Grafana (roles/applications/
+      # app_backup, 2026-12-31). 36h allows one missed night.
+      - alert: AppBackupStale
+        expr: (time() - app_backup_last_success_timestamp) > 129600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.app }}: no successful S3 backup for {{ $value | humanizeDuration }}"
+          description: >-
+            The nightly encrypted backup of {{ $labels.app }} to
+            s3://prod-levantine-config-backups failed or didn't run. Check
+            `journalctl -u app-backup` on service; rerun one app with
+            `sudo -u automation env $(cat /etc/vault-approle.env) app_backup {{ $labels.app }}`.
