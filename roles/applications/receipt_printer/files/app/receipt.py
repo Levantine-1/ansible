@@ -265,7 +265,8 @@ def collect_eod(start, end, zstats):
         "wan": [wan_in, wan_out] if wan_in is not None else None,
         "aws": [aws_day, aws_mo] if aws_mo is not None else None,
         "bkp": [bk_total - len(bk_stale), bk_total, bk_stale] if bk_total else None,
-        "ban": prom1("sum(cs_active_decisions)"),
+        # Our own bans only: the community blocklist (origin CAPI) is ~15k.
+        "ban": prom1('sum(cs_active_decisions{origin!="CAPI"})'),
         "auth": auth,
         "ssh": int(ssh[0][1]) if ssh else None,
         "unexp": zstats.get("unexp") if zstats else None,
