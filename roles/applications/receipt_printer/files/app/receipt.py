@@ -487,7 +487,8 @@ def classify(article):
         c = re.search(r"Classification:\s*(\w+)", text)
         return "model", "model " + (c.group(1) if c else subj)
     if not gm:  # written by a person
-        who = (article.get("from") or "").split("<")[0].strip().split(" ")[0].lower() or "note"
+        frm = (article.get("from") or "").split("<")[0].strip()
+        who = "agent" if frm.startswith("Incident Agent") else (frm.split(" ")[0].lower() or "note")
         return "human", f"{who}: {text.split('. ')[0]}"
     return "other", subj or text.split(". ")[0]
 
