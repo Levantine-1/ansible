@@ -1339,9 +1339,9 @@ store.finish(id_hc_old, "test")
 store.finish(id_hc_new, "test")
 
 # No eligible peer at all -- not a child.
-id_hc_lonely, _ = store.enqueue(make_alert("hc0005", alertname="InstanceDown", instance="vmwarebastion.internal.levantine.io:9100"), 404, "404", "vmwarebastion", None, past)
+id_hc_lonely, _ = store.enqueue(make_alert("hc0005", alertname="InstanceDown", instance="lonely-host.internal.levantine.io:9100"), 404, "404", "lonely-host", None, past)
 lonely_hc_incident = store.claim_next(limit_running=5)
-was_child3 = triage._try_host_cluster_child(lonely_hc_incident, "vmwarebastion", "InstanceDown", _hc_window)
+was_child3 = triage._try_host_cluster_child(lonely_hc_incident, "lonely-host", "InstanceDown", _hc_window)
 check("a host with no other recent incidents is never a cluster child", was_child3 is False)
 store.finish(id_hc_lonely, "test")
 
