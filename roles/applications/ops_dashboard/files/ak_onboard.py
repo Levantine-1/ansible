@@ -19,7 +19,8 @@ Authentik's API with the bootstrap token:
                 the code's sha256 and expiry. View-only Immich.
 
 `ak_onboard.py --cleanup` (ak-onboard-cleanup.timer, every 5 minutes):
-deletes expired guests -- their Authentik user (ends the sign-in) and their
+writes who is in `admins` (metric authentik_admin_member) and deletes
+expired guests -- their Authentik user (ends the sign-in) and their
 Immich account (ends Immich's session) -- and requests older than 30 days.
 
 Env: AK_URL, AK_TOKEN, IMMICH_URL, IMMICH_API_KEY, AK_ONBOARD_PORT.
@@ -402,8 +403,15 @@ def cleanup():
             print(f"request from {u['email']} older than 30 days: deleted", flush=True)
     os.makedirs("/var/lib/node_exporter/textfile", exist_ok=True)
     tmp = "/var/lib/node_exporter/textfile/ak_onboard.prom.tmp"
+    # Who is an admin, for the AuthentikAdminsChanged alert (alert_rules.yml):
+    # Authentik logs a membership change against the user, not the group,
+    # so this list is the reliable signal. No emails (30-notifications.yaml).
+    admins = sorted(u["username"] for u in all_pages("core/users/?groups_by_name=admins&is_active=true"))
     with open(tmp, "w") as f:
         f.write(f"ak_onboard_cleanup_last_success_timestamp {int(time.time())}\n")
+        for name in admins:
+            label = name.replace("\\", "").replace('"', "")
+            f.write(f'authentik_admin_member{{username="{label}"}} 1\n')
     os.replace(tmp, tmp[:-4])
 
 

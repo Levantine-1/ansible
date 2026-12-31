@@ -697,6 +697,23 @@ groups:
             nightly). Check `journalctl -u frigate-s3-archive` there (Vault
             sealed? the frigate_archive key? network?).
 
+      - alert: AuthentikAdminsChanged
+        # Someone joined or left `admins` (Authentik superusers: every admin
+        # app). Fires for 30 minutes after the change; one Zammad ticket.
+        expr: >-
+          (authentik_admin_member unless authentik_admin_member offset 30m)
+          or (authentik_admin_member offset 30m unless authentik_admin_member)
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Authentik admins changed: {{ $labels.username }}"
+          description: >-
+            {{ $labels.username }} was added to or removed from the Authentik
+            `admins` group in the last 30 minutes (full control of sign-in and
+            every admin app). Expected when Kevin or Nhi promote someone;
+            otherwise check Authentik admin -> Directory -> Users and Events.
+
       - alert: GuestCleanupStale
         expr: time() - ak_onboard_cleanup_last_success_timestamp > 30 * 60
         labels:
