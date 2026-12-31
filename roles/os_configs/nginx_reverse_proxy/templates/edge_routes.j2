@@ -119,6 +119,19 @@ server {
 {% if r.cold_archive is defined %}
 {{ cold_archive_locations(r) }}
 {% endif %}
+{% if r.home_hostname is defined %}
+  # route-banner.js's home switch: an open page asks this every 30 s while
+  # external, and moves to the home address once the visitor's IP is the
+  # house's (the in-page twin of the page-load redirect below).
+  location = /__route/home {
+    default_type text/plain;
+    add_header Cache-Control "no-store" always;
+    if ($homelab_house) {
+      return 200 "https://{{ r.home_hostname }}\n";
+    }
+    return 204;
+  }
+{% endif %}
   location ~ ^/(api|_app)/ {
 {{ proxy_common() }}  }
 
