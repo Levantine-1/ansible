@@ -26,55 +26,25 @@ entries:
       email_subject_prefix: "[Levantine Home] "
       send_once: false
 
-  # --- new sign-ups ---------------------------------------------------------
-  - model: authentik_policies_event_matcher.eventmatcherpolicy
-    id: user-created
-    identifiers:
-      name: levantine-user-created
-    attrs:
-      action: model_created
-      model: authentik_core.user
-
+  # --- new users: no notification rule (2026-12-31) -------------------------
+  # Rule emails are titled with the raw event name ("model_created") and a
+  # second policy once looped on email_sent. Access requests email the
+  # admins from the request flow instead (20-flows.yaml,
+  # levantine-mark-request-verified); invites and guest codes are made by an
+  # admin and need no alert.
   - model: authentik_events.notificationrule
-    id: rule-signup
-    identifiers:
-      name: levantine-new-signup
-    attrs:
-      transports:
-        - !KeyOf email
-      severity: notice
-      destination_group: !KeyOf group-admins
-
-  # One policy, not two: the rule passes when ANY bound policy passes, so a
-  # separate "not a guest" check matched every event -- including each
-  # email_sent -- and mailed admins in a loop (2026-12-31, ~900 emails).
-  - model: authentik_policies.policybinding
     state: absent
     identifiers:
-      target: !KeyOf rule-signup
-      policy: !KeyOf user-created
-  # A new account that isn't a guest code (guest-<id>, ak-onboard).
+      name: levantine-new-signup
   - model: authentik_policies_expression.expressionpolicy
-    id: new-person
+    state: absent
     identifiers:
       name: levantine-new-person
-    attrs:
-      expression: |
-        event = request.context.get("event")
-        if not event or event.action != "model_created":
-            return False
-        model = event.context.get("model", {}) or {}
-        if model.get("app") != "authentik_core" or model.get("model_name") != "user":
-            return False
-        return not str(model.get("name", "")).startswith("guest-")
-
-  - model: authentik_policies.policybinding
+  - model: authentik_policies_event_matcher.eventmatcherpolicy
+    state: absent
     identifiers:
-      target: !KeyOf rule-signup
-      policy: !KeyOf new-person
-      order: 0
+      name: levantine-user-created
 
-  # --- admins group changes -------------------------------------------------
   - model: authentik_policies_expression.expressionpolicy
     id: admins-changed
     identifiers:
