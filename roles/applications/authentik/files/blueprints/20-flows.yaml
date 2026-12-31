@@ -310,15 +310,23 @@ entries:
       label: How do you want to sign in?
       type: radio-button-group
       required: true
+      # Someone who already chose (a "trouble signing in?" link, not a
+      # welcome email) is offered to just be signed in, changing nothing.
       placeholder: |
-        return [
+        choices = [
             "Passkey (recommended): your phone or computer unlocks it, nothing to remember",
             "Password",
             "Email me a sign-in link each time",
         ]
+        if (getattr(user, "attributes", None) or {}).get("signin_method"):
+            choices.insert(0, "Just sign me in this time (keep how I sign in)")
+        return choices
       placeholder_expression: true
-      initial_value: "Passkey (recommended): your phone or computer unlocks it, nothing to remember"
-      initial_value_expression: false
+      initial_value: |
+        if (getattr(user, "attributes", None) or {}).get("signin_method"):
+            return "Just sign me in this time (keep how I sign in)"
+        return "Passkey (recommended): your phone or computer unlocks it, nothing to remember"
+      initial_value_expression: true
       order: 0
 
   - model: authentik_stages_prompt.promptstage
@@ -425,6 +433,8 @@ entries:
         plan = request.context.get("flow_plan")
         pending = plan.context.get("pending_user") if plan else None
         if not choice or not getattr(pending, "pk", None):
+            return True
+        if choice.startswith("Just sign me in"):
             return True
         method = ("passkey" if choice.startswith("Passkey")
                   else "password" if choice.startswith("Password") else "email")
@@ -779,8 +789,8 @@ entries:
     attrs:
       use_global_settings: true
       token_expiry: minutes=30
-      subject: Sign in to Levantine Home
-      template: email/password_reset.html
+      subject: Your sign-in link for Levantine Home
+      template: levantine/signin-link.html
       activate_user_on_success: true
       recovery_max_attempts: 5
       recovery_cache_timeout: minutes=5
@@ -1255,6 +1265,16 @@ entries:
         }
         a[data-ouia-component-id="enroll"]::after {
           content: "Need an account, or have an invite or guest code? Click here.";
+          font-size: 0.95rem;
+        }
+        /* "Forgot username or password?" (sign-in page) and "Forgot
+           password?" (password step): both lead to the one-time email
+           link (levantine-recovery). */
+        a[href*="/if/flow/levantine-recovery/"] {
+          font-size: 0;
+        }
+        a[href*="/if/flow/levantine-recovery/"]::after {
+          content: "Trouble signing in? Email me a one-time link.";
           font-size: 0.95rem;
         }
         /* Touch screens (phones, tablets): "Tap here." */
