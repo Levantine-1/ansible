@@ -1,0 +1,63 @@
+# The whole home lab, in dependency order (2026-12-31). This is the
+# "rebuild everything" playbook for docs/disaster-recovery.md Scenario B
+# Stage 3: run it once Vault is back with its secrets (its AppRoles minted
+# by configure_vault_auth.yml) and Terraform has created the VMs.
+#
+#   ansible-playbook -i inventories/production/production.ini site.yml \
+#     --user automation --private-key ~/.ssh/automation.pem
+#
+# Every import is an existing, idempotent install playbook, so re-running
+# it on a healthy lab only re-asserts the configuration. NOT included, on
+# purpose:
+#   - the app containers (portfolio, thisper, livecam, ...): deployed per
+#     container from ECR, see the loop in docs/disaster-recovery.md;
+#   - data restores (Authentik, Immich from S3, Zammad, Home Assistant,
+#     Semaphore, Grafana): human steps, docs/disaster-recovery.md;
+#   - the home router (openwrt/configure.yml, its own inventory: router.ini);
+#   - Vault's own one-off setup (configure_vault_auth/aws_engines/pki/...),
+#     which Stage 2 of the DR doc runs before this.
+
+# --- base OS on every host, Vault server, Docker, proxies, Frigate, theia,
+# --- WireGuard, monitoring agents, incident agent -------------------------
+- import_playbook: roles/os_configs/all.yml
+- import_playbook: roles/os_configs/ssh_certs.yml
+- import_playbook: roles/os_configs/hardware_monitoring.yml
+- import_playbook: roles/os_configs/hypervisor_nic_offload.yml
+- import_playbook: roles/os_configs/hypervisor_wol.yml
+- import_playbook: roles/os_configs/proxmox_dns.yml
+- import_playbook: roles/os_configs/home_lan_guard.yml
+
+# --- service: Vault clients, ops stack ------------------------------------
+- import_playbook: roles/applications/hashicorp_vault/unseal_watchdog.yml
+- import_playbook: roles/applications/vault_agent/install.yml
+- import_playbook: roles/applications/monitoring/install.yml
+- import_playbook: roles/applications/zammad/install.yml
+- import_playbook: roles/applications/semaphore/install.yml
+- import_playbook: roles/applications/ssl_renew/install.yml
+
+# --- sign-in, then everything behind it -----------------------------------
+- import_playbook: roles/applications/authentik/install.yml
+- import_playbook: roles/applications/ops_dashboard/install.yml
+
+# --- apps -----------------------------------------------------------------
+- import_playbook: roles/applications/cold_array/install.yml
+- import_playbook: roles/applications/immich/install.yml
+- import_playbook: roles/applications/immich/lan_proxy.yml
+- import_playbook: roles/applications/homeassistant/install.yml
+- import_playbook: roles/applications/homeassistant/lan_proxy.yml
+- import_playbook: roles/applications/clipboard/install.yml
+- import_playbook: roles/applications/filebrowser/install.yml
+- import_playbook: roles/applications/livecam/deploy_permissions.yml
+- import_playbook: roles/applications/livecam/lan_proxy.yml
+- import_playbook: roles/applications/timelapse/install.yml
+- import_playbook: roles/applications/github_runner/install.yml
+
+# --- backups, security, self-healing --------------------------------------
+- import_playbook: roles/applications/vault_backup/backup.yml
+- import_playbook: roles/applications/opnsense/backup.yml
+- import_playbook: roles/applications/app_backup/install.yml
+- import_playbook: roles/applications/credential_rotation/install.yml
+- import_playbook: roles/applications/crowdsec/install.yml
+- import_playbook: roles/applications/security_monitoring/install.yml
+- import_playbook: roles/applications/fleet_recovery/install.yml
+- import_playbook: roles/os_configs/deploy_fleet_rebuild_job.yml
