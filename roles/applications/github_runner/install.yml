@@ -25,6 +25,10 @@
 
   vars:
     runner_version: "2.336.0"
+    # Trimmed 2026-12-31 to the repos still in use. The five nhitruong96/*
+    # runners (unused since 2026-08) were removed on dockerhost1 only; their
+    # GitHub side is left alone (that account isn't touched) and GitHub drops
+    # offline runners after 14 days. Their images keep serving from ECR.
     runner_instances:
       - name: thisper
         repo: Levantine-1/thisper
@@ -38,21 +42,6 @@
       - name: livecam
         repo: Levantine-1/livecam
         pat_vault_path: github/token/runner-registration
-      - name: pet-care
-        repo: nhitruong96/pet-care
-        pat_vault_path: kv/data/github/nhitruong96_pat
-      - name: dental-care
-        repo: nhitruong96/dental-care
-        pat_vault_path: kv/data/github/nhitruong96_pat
-      - name: education-platform
-        repo: nhitruong96/education-platform
-        pat_vault_path: kv/data/github/nhitruong96_pat
-      - name: real_estate
-        repo: nhitruong96/real_estate
-        pat_vault_path: kv/data/github/nhitruong96_pat
-      - name: booking-movie-ticket
-        repo: nhitruong96/booking-movie-ticket
-        pat_vault_path: kv/data/github/nhitruong96_pat
 
   tasks:
     # Levantine-1 repos: a 1-hour GitHub App token from Vault
