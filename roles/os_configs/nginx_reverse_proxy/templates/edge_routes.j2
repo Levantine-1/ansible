@@ -7,8 +7,15 @@
 # are affected. Rendered on both layers: the bastion forwards to
 # vmwarebastion as usual; vmwarebastion's $docker_upstream map
 # (docker_upstreams.j2) sends the host to its own upstream.
-{% macro proxy_common() %}
+{% macro proxy_common(r={}) %}
+{% if r.upstream_tls | default(false) and rp_flow == 'downstream' %}
+    # The upstream only speaks HTTPS (service's own vhost, 2026-12-31).
+    proxy_pass https://{{ r.upstream }};
+    proxy_ssl_server_name on;
+    proxy_ssl_name $host;
+{% else %}
     proxy_pass {{ reverse_proxy_configs[rp_flow].proxy_pass_location }};
+{% endif %}
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -65,7 +72,7 @@
   }
 
   location ~ ^/api/assets/[^/]+/(original|video/playback|thumbnail)$ {
-{{ proxy_common() }}
+{{ proxy_common(r) }}
     proxy_intercept_errors on;
     error_page 404 500 = @cold_miss;
   }
@@ -133,7 +140,7 @@ server {
   }
 {% endif %}
   location ~ ^/(api|_app)/ {
-{{ proxy_common() }}  }
+{{ proxy_common(r) }}  }
 
   location / {
 {% if r.home_hostname is defined %}
@@ -141,18 +148,22 @@ server {
       return 302 https://{{ r.home_hostname }}$request_uri;
     }
 {% endif %}
-{{ proxy_common() }}
+{{ proxy_common(r) }}
     proxy_set_header Accept-Encoding "";
     sub_filter_once on;
     sub_filter '</head>' '<script src="/__route/banner.js" defer></script>{% if r.cold_archive is defined %}<script src="/__cold/archive.js" defer></script>{% endif %}</head>';
   }
 {% else %}
+{% for path in r.blocked_paths | default([]) %}
+  # Not published on the internet (home and lab only).
+  location ^~ {{ path }} { return 404; }
+{% endfor %}
 {% for path, target in (r.short_links | default({})) | dictsort %}
   location = {{ path }} { return 302 {{ target }}$is_args$args; }
 {% endfor %}
 
   location / {
-{{ proxy_common() }}  }
+{{ proxy_common(r) }}  }
 {% endif %}
 }
 {% endfor %}

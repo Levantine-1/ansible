@@ -43,6 +43,18 @@ edge_routes:
             /join: /if/flow/levantine-guest/
             /guest: /if/flow/levantine-guest/
             /request: /if/flow/levantine-request/
+    # The service home page and its admin tools (roles/applications/
+    # ops_dashboard), from anywhere since 2026-12-31. Everything is behind
+    # its Authentik gate. At home the router answers this name with service
+    # itself. Vault's API (/v1/, outside the gate; it checks its own tokens)
+    # stays home and lab only. Zammad/Semaphore on :8080/:3000 aren't carried
+    # (the edge is 443 only).
+    service.levantine.io:
+        upstream: service-page
+        server: service.internal.levantine.io:443
+        upstream_tls: true
+        max_body_size: 50M
+        blocked_paths: [/v1/]
     # No upstream/server: a container on a docker host, already routed by the
     # VIRTUAL_HOST map -- this entry only adds the dedicated server block
     # (websockets and long timeouts for Home Assistant's live UI).

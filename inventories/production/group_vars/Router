@@ -25,6 +25,7 @@ router_local_names:
   livecam.levantine.io: 10.69.69.50
   auth.levantine.io: 10.69.69.50       # sign-in (roles/applications/authentik)
   vault.levantine.io: 10.69.69.50      # Vault UI (hashicorp_vault/configure_vault_oidc.yml); lab uses :8443
+  service.levantine.io: 10.69.69.50    # home page; public DNS points at the AWS bastion since 2026-12-31
 
 # Public names under this domain may point at home addresses (service, files,
 # clipboard, *-lan, the Proxmox hosts...). dnsmasq otherwise drops such
