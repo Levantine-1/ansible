@@ -23,7 +23,7 @@
 #
 # By hand on service:
 #   sudo fleet-recover --dry-run          # what would it do right now
-#   sudo fleet-recover --only galera      # just the Galera recovery
+#   sudo fleet-recover --only cold_array  # just one phase
 #   sudo touch /etc/fleet-recovery/disabled   # switch it off
 #   journalctl -u fleet-recovery -f       # watch a run
 - name: Deploy fleet-recovery
@@ -48,7 +48,7 @@
       ssh_user: automation
       ssh_key: /home/automation/.ssh/automation.pem
       state_file: /var/lib/fleet-recovery/state.json
-      dns_probe_name: "{{ groups['PerconaCluster'][0] }}"
+      dns_probe_name: "{{ groups['Vault'][0] }}"
       # The dns phase: a public name must resolve too (OPNsense's Unbound can
       # come up answering only its local overrides), and if it doesn't while
       # the internet answers by IP, Unbound is restarted once through the
@@ -65,19 +65,11 @@
       # host booted: before that Proxmox's ordered start-all may still be
       # running; after that, a stopped VM was stopped on purpose.
       vm_start_window: [600, 3600]
-      # galera_nodes: added from [PerconaCluster] by the first task below.
-      # User decision 2026-11-11: availability over waiting. After this
-      # long without every node, bootstrap from the best one that is there.
-      galera_wait_for_all_seconds: 900
-      kube_host: "{{ groups['DataGatewayK8Cluster'][0] }}"
-      datagateway_selector: app=datagateway
       # The cold array (roles/applications/cold_array): report only, plus a
       # restart of a client's mounts if the array is fine and a client isn't.
       cold_array:
         host: "{{ cold_array_host }}"
         clients: "[{% for n, c in cold_array_clients.items() %}{'address': '{{ c.address }}', 'mounts': {{ c.mounts | length }}}{{ ', ' if not loop.last }}{% endfor %}]"
-      datagateway_probe_url: "http://{{ groups['DataGatewayK8Cluster'][0] }}:30080/mousey"
-      proxysql_host: "{{ groups['ProxySQL'][0] }}"
       vault_url: "{{ hashicorp.vault.address | default('https://vault.levantine.io:8443') }}"
       vault_dependent_units: "{{ fleet_recovery_vault_dependent_units }}"
       prometheus_url: http://localhost:9090/prometheus
@@ -90,18 +82,6 @@
       silence_minutes: 45
 
   tasks:
-    - name: Build the Galera node list from the inventory
-      # bootstrap=yes is the inventory's preferred bootstrap node -- only a
-      # tie-breaker here; the most advanced node always wins.
-      set_fact:
-        fleet_recovery_galera_nodes_list: >-
-          {{ fleet_recovery_galera_nodes_list | default([]) + [{
-               'name': item.split('.')[0],
-               'address': item,
-               'bootstrap': (hostvars[item].bootstrap | default('no') | string | lower) in ['yes', 'true']
-             }] }}
-      loop: "{{ groups['PerconaCluster'] }}"
-
     - name: Deploy the recovery script
       copy:
         src: files/fleet_recover.py
@@ -127,7 +107,7 @@
         owner: root
         group: root
         mode: "0644"
-        content: "{{ fleet_recovery_config | combine({'galera_nodes': fleet_recovery_galera_nodes_list}) | to_nice_json }}\n"
+        content: "{{ fleet_recovery_config | to_nice_json }}\n"
 
     - name: Deploy the systemd service
       copy:

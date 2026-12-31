@@ -13,13 +13,7 @@ docs/disaster-recovery.md Scenario C, automated:
   1. hypervisors     onboot VMs Proxmox didn't start; Wake-on-LAN a host
                      that doesn't answer
   2. nginx           on service (normally a no-op since the DNS-wait drop-in)
-  3. galera          full-cluster crash recovery: --wsrep-recover on every
-                     node, bootstrap from the most advanced, rejoin the rest
-     kube            kube-c-00's flannel (pod network) and CoreDNS ready; after
-                     a power loss flannel's pod can stay "Completed" and no new
-                     pod gets a network (2026-12-28) -- delete those pods once
-  4. datagateway     kick its pods (then proxysql) once Galera and kube are back
-     cold_array      the 3800XT's cold array mounted and its clients attached;
+  3. cold_array      the 3800XT's cold array mounted and its clients attached;
                      report only (a quarantine is NEVER touched), plus one
                      restart of a client's mount units if the array is fine
   5. vault           sealed -> say so in the ticket and wait, forever; once
@@ -31,16 +25,16 @@ token zammad-relay already keeps on disk, and Prometheus/Alertmanager on
 localhost. The one exception is restarting Unbound (the OPNsense API key is
 in Vault, read with service's own AppRole); if Vault isn't up yet, that
 waits for it.
-Decisions (user, 2026-11-11): Vault stays manually unsealed; Galera recovery
-is automatic and prefers availability over waiting (no sensitive or
-revenue-bearing data, loss acceptable); reporting is a Zammad ticket.
+Decisions (user, 2026-11-11): Vault stays manually unsealed; reporting is a
+Zammad ticket. The Galera, Kubernetes and DataGateway phases were removed
+with that stack on 2026-12-31.
 
 Stdlib only. Every side effect goes through Ops, so tests swap in a fake.
 
 Usage:
   fleet-recover                 normal run (what the systemd unit does)
   fleet-recover --dry-run       one pass, print what it would do, change nothing
-  fleet-recover --only galera   just one phase, by hand, no ticket/silence
+  fleet-recover --only nginx    just one phase, by hand, no ticket/silence
 Off switch: touch /etc/fleet-recovery/disabled
 """
 import argparse
@@ -204,82 +198,6 @@ def _maybe_json(raw):
 
 
 # --------------------------------------------------------------------------
-# Pure decision logic (unit-tested)
-# --------------------------------------------------------------------------
-_RECOVERED_RE = re.compile(r"Recovered position:?\s*([0-9a-fA-F-]{36}):(-?\d+)")
-
-
-def parse_position(output):
-    """(uuid, seqno) from --wsrep-recover log + grastate.dat output, or None.
-
-    The recovered position wins; grastate's seqno only counts when it is
-    real (>= 0, i.e. the node shut down cleanly), and then the higher wins.
-    """
-    uuid, seqno = None, None
-    m = _RECOVERED_RE.search(output or "")
-    if m:
-        uuid, seqno = m.group(1).lower(), int(m.group(2))
-    g_uuid = re.search(r"^uuid:\s*([0-9a-fA-F-]{36})", output or "", re.M)
-    g_seq = re.search(r"^seqno:\s*(-?\d+)", output or "", re.M)
-    if g_uuid and g_seq and int(g_seq.group(1)) >= 0:
-        gu, gs = g_uuid.group(1).lower(), int(g_seq.group(1))
-        if uuid is None or (gu == uuid and gs > seqno):
-            uuid, seqno = gu, gs
-    if uuid is None or seqno is None or seqno < 0:
-        return None
-    return uuid, seqno
-
-
-def choose_bootstrap(positions, preferred=None):
-    """Pick the node to bootstrap from. positions: {node: (uuid, seqno)|None}.
-
-    Majority cluster UUID first (a stray node from some other history must
-    not win on seqno alone), then highest seqno, then the inventory's
-    bootstrap=yes node, then name order. Returns (node, reason) or (None, why).
-    """
-    valid = {n: p for n, p in positions.items() if p}
-    if not valid:
-        return None, "no node reported a recoverable position"
-    counts = {}
-    for uuid, _ in valid.values():
-        counts[uuid] = counts.get(uuid, 0) + 1
-    top = max(counts.values())
-    uuids = [u for u, c in counts.items() if c == top]
-    if len(uuids) > 1 and preferred in valid and valid[preferred][0] in uuids:
-        uuids = [valid[preferred][0]]
-    elif len(uuids) > 1:
-        uuids = [max(uuids, key=lambda u: max(s for uu, s in valid.values() if uu == u))]
-    uuid = uuids[0]
-    cands = {n: s for n, (u, s) in valid.items() if u == uuid}
-    best = max(cands.values())
-    tied = sorted(n for n, s in cands.items() if s == best)
-    node = preferred if preferred in tied else tied[0]
-    shown = ", ".join(f"{n}={p[0][:8]}:{p[1]}" if p else f"{n}=?" for n, p in sorted(positions.items()))
-    return node, f"highest seqno {best} on cluster {uuid[:8]} (positions: {shown})"
-
-
-def galera_assess(states):
-    """Classify the cluster from per-node unit states.
-
-    states: {node: {"reachable": bool, "mysql": str, "bootstrap": str}}
-    where mysql/bootstrap are `systemctl is-active` words. Returns one of
-    "starting" (a unit is mid-start -- an SST can take minutes, leave it),
-    "primary" (some node is up: PXC's unit only reaches active after
-    joining a primary component), or "down".
-    """
-    reach = {n: s for n, s in states.items() if s.get("reachable")}
-    if any("activating" in (s["mysql"], s["bootstrap"]) for s in reach.values()):
-        return "starting"
-    if any("active" in (s["mysql"], s["bootstrap"]) for s in reach.values()):
-        return "primary"
-    return "down"
-
-
-def _up(s):
-    return s.get("reachable") and "active" in (s.get("mysql"), s.get("bootstrap"))
-
-
-# --------------------------------------------------------------------------
 # The recovery run
 # --------------------------------------------------------------------------
 class Recovery:
@@ -386,48 +304,6 @@ class Recovery:
         self.note(f"{name} still doesn't resolve 2 minutes after restarting Unbound. "
                   "Check OPNsense: Services > Unbound DNS, and its WAN gateway.")
         return PROBLEM
-
-    KUBE_CMD = (
-        "sudo kubectl get ds -n kube-flannel -o jsonpath='{range .items[*]}flannel {.status.numberReady}/{.status.desiredNumberScheduled}{\"\\n\"}{end}'; "
-        "sudo kubectl get deploy -n kube-system coredns -o jsonpath='coredns {.status.readyReplicas}/{.spec.replicas}{\"\\n\"}'"
-    )
-
-    def phase_kube(self):
-        """kube-c-00's pod network (flannel) and DNS (CoreDNS) must be ready."""
-        host = self.cfg["kube_host"]
-        ok, out = self.ops.ssh(host, self.KUBE_CMD, timeout=60)
-        if not ok:
-            self.note(f"Can't ask kubectl on {host} yet; waiting.")
-            return WAIT
-        ready = {}
-        for line in out.splitlines():
-            m = re.match(r"(\w+) (\d*)/(\d+)", line.strip())
-            if m:
-                ready[m.group(1)] = int(m.group(2) or 0) >= int(m.group(3)) > 0
-        if ready.get("flannel") and ready.get("coredns"):
-            for k in ("flannel_kicked_at", "coredns_kicked_at"):
-                self.state.pop(k, None)
-            return OK
-        now = self.ops.now()
-        for part, ns, sel in (("flannel", "kube-flannel", "app=flannel"), ("coredns", "kube-system", "k8s-app=kube-dns")):
-            if ready.get(part):
-                continue
-            if part == "coredns" and not ready.get("flannel"):
-                break  # CoreDNS can't start without the pod network
-            key = f"{part}_kicked_at"
-            if key not in self.state:
-                done, _ = self.act(f"recreate the {part} pods on {host} (not ready after the restart)",
-                                   lambda: self.ops.ssh(host, f"sudo kubectl delete pod -n {ns} -l {sel} --wait=false", timeout=60))
-                if done and not self.dry_run:
-                    self.state[key] = now
-                return PROGRESS
-            if now - self.state[key] < 300:
-                self.note(f"{part} pods recreated; waiting for them.")
-                return WAIT
-            self.note(f"{part} still not ready 5 minutes after recreating its pods on {host}: "
-                      f"`kubectl -n {ns} describe pod -l {sel}`.")
-            return PROBLEM
-        return WAIT
 
     CA_HOST_CMD = ("test -e /etc/cold-array/QUARANTINED && echo quarantined; "
                    "test -e /etc/cold-array/PARKED && echo parked; "
@@ -542,174 +418,6 @@ class Recovery:
             return OK
         self.act("restart nginx on service", lambda: self.ops.local(["systemctl", "restart", "nginx"], timeout=600))
         return PROGRESS
-
-    # ---- phase 3 ---------------------------------------------------------
-    GALERA_STATE_CMD = (
-        "printf 'mysql=%s bootstrap=%s mysqld=%s\\n' \"$(systemctl is-active mysql)\" "
-        "\"$(systemctl is-active mysql@bootstrap)\" "
-        "\"$(pgrep -x mysqld >/dev/null && echo yes || echo no)\""
-    )
-    RECOVER_CMD = (
-        "sudo rm -f /tmp/wsrep_recover.log; "
-        "sudo mysqld --wsrep-recover --user=mysql --log-error=/tmp/wsrep_recover.log >/dev/null 2>&1; "
-        "sudo grep -a 'Recovered position' /tmp/wsrep_recover.log | tail -n 1; "
-        "sudo grep -E '^(uuid|seqno):' /var/lib/mysql/grastate.dat"
-    )
-
-    def galera_states(self):
-        states = {}
-        for node in self.cfg["galera_nodes"]:
-            ok, out = self.ops.ssh(node["address"], self.GALERA_STATE_CMD, timeout=20)
-            m = re.search(r"mysql=(\S+) bootstrap=(\S+) mysqld=(\S+)", out or "")
-            if not ok or not m:
-                states[node["name"]] = {"reachable": False, "mysql": "", "bootstrap": "", "mysqld": ""}
-            else:
-                states[node["name"]] = {"reachable": True, "mysql": m.group(1),
-                                        "bootstrap": m.group(2), "mysqld": m.group(3)}
-        return states
-
-    def phase_galera(self):
-        nodes = {n["name"]: n for n in self.cfg["galera_nodes"]}
-        states = self.galera_states()
-        verdict = galera_assess(states)
-        if verdict == "starting":
-            self.note("Galera: a node is mid-start (joining/SST); waiting.")
-            return WAIT
-        if verdict == "primary":
-            self.state.pop("galera_down_since", None)
-            self.since("galera_primary_since")
-            return self._galera_complete(nodes, states)
-        # -- no primary component anywhere --------------------------------
-        self.state.pop("galera_primary_since", None)
-        reachable = [n for n, s in states.items() if s["reachable"]]
-        down_for = self.since("galera_down_since")
-        if not reachable:
-            self.note("Galera: no node reachable yet (waiting on their VMs/hypervisor).")
-            return PROBLEM
-        timeout = self.cfg.get("galera_wait_for_all_seconds", 900)
-        missing = sorted(set(nodes) - set(reachable))
-        if missing and down_for < timeout:
-            self.note(f"Galera: cluster is down; waiting up to {timeout // 60} min for "
-                      f"{', '.join(missing)} before bootstrapping without it.")
-            return WAIT
-        # Split-brain guard: "unreachable over SSH" must also mean "not
-        # serving Galera". If a missing node still answers on its group-comm
-        # or SQL port, a primary may well be running there, and bootstrapping
-        # here would start a second, diverging cluster.
-        alive = [n for n in missing
-                 if any(self.ops.tcp_open(nodes[n]["address"], p) for p in (4567, 3306))]
-        if alive:
-            self.note(f"Galera: {', '.join(alive)} unreachable over SSH but still answering on its "
-                      "Galera/SQL port -- not bootstrapping, that could split the cluster. Needs a look.")
-            return PROBLEM
-        return self._galera_full_recovery(nodes, states, reachable)
-
-    def _galera_complete(self, nodes, states):
-        """A primary exists: start stragglers one at a time, then move the
-        bootstrap node back onto the normal unit."""
-        for name in sorted(nodes):
-            s = states[name]
-            if not s["reachable"] or _up(s):
-                continue
-            last = self.state.get(f"galera_start:{name}", 0)
-            if self.ops.now() - last < 300:
-                self.note(f"Galera: {name} didn't rejoin on the last attempt; retrying shortly.")
-                return WAIT
-            if not self.dry_run:
-                self.state[f"galera_start:{name}"] = self.ops.now()
-            ok, out = self.act(f"start mysql on {name} (rejoin the running cluster)",
-                               lambda name=name: self.ops.ssh(nodes[name]["address"], "sudo systemctl start mysql", timeout=3600))
-            if ok:
-                self.state.pop(f"galera_start:{name}", None)
-            return PROGRESS
-        unreachable = sorted(n for n, s in states.items() if not s["reachable"])
-        boot = [n for n, s in states.items() if s["reachable"] and s["bootstrap"] == "active"]
-        if boot and not unreachable and all(s["mysql"] == "active" for n, s in states.items() if n not in boot):
-            name = boot[0]
-            self.act(f"move {name} off mysql@bootstrap onto the normal mysql unit (the other nodes hold quorum)",
-                     lambda: self.ops.ssh(nodes[name]["address"],
-                                          "sudo systemctl stop mysql@bootstrap && sudo systemctl start mysql",
-                                          timeout=3600))
-            return PROGRESS
-        if unreachable:
-            self.note(f"Galera is up but degraded: {', '.join(unreachable)} unreachable.")
-        return OK
-
-    def _galera_full_recovery(self, nodes, states, reachable):
-        positions = {n: None for n in nodes}
-        for name in sorted(reachable):
-            addr = nodes[name]["address"]
-            if states[name]["mysqld"] == "yes":
-                # mysqld running without an active unit: a wedged start.
-                self.act(f"stop the stuck mysqld on {name}",
-                         lambda addr=addr: self.ops.ssh(addr, "sudo systemctl stop mysql mysql@bootstrap", timeout=300))
-            if self.dry_run:
-                self.planned.append(f"run mysqld --wsrep-recover on {name}")
-                ok, out = self.ops.ssh(addr, "sudo grep -E '^(uuid|seqno):' /var/lib/mysql/grastate.dat", timeout=30)
-            else:
-                ok, out = self.ops.ssh(addr, self.RECOVER_CMD, timeout=600)
-            positions[name] = parse_position(out) if ok else None
-        preferred = next((n for n, v in nodes.items() if v.get("bootstrap")), None)
-        chosen, reason = choose_bootstrap(positions, preferred)
-        if not chosen:
-            if self.dry_run:
-                chosen, reason = preferred, "dry-run: positions come from --wsrep-recover, not run"
-            else:
-                self.note(f"Galera: can't bootstrap -- {reason}. Needs a look: "
-                          "docs/disaster-recovery.md Scenario C step 3.")
-                return PROBLEM
-        self._event(f"Galera full-cluster recovery: bootstrapping {chosen}: {reason}")
-        ok, out = self.act(
-            f"bootstrap Galera from {chosen}",
-            lambda: self.ops.ssh(nodes[chosen]["address"],
-                                 "sudo sed -i 's/^safe_to_bootstrap: 0/safe_to_bootstrap: 1/' /var/lib/mysql/grastate.dat"
-                                 " && sudo systemctl start mysql@bootstrap", timeout=1800))
-        if not ok:
-            self.note(f"Galera: bootstrapping {chosen} failed: {out[-200:]}")
-            return PROBLEM
-        # The rest rejoin through _galera_complete on the next pass, one at
-        # a time, and the bootstrap node moves back to `mysql` after that.
-        self.note(f"Galera bootstrapped from {chosen} ({reason}); the other nodes rejoin next.")
-        return PROGRESS
-
-    # ---- phase 4 ---------------------------------------------------------
-    def phase_datagateway(self, galera_ok):
-        url = self.cfg["datagateway_probe_url"]
-        status, _ = self.ops.http("GET", url, timeout=8)
-        if 200 <= status < 300:
-            for k in ("dg_fail_since", "dg_kicked_at", "proxysql_restarted_at"):
-                self.state.pop(k, None)
-            return OK
-        if not galera_ok:
-            self.note("DataGateway is down; waiting for Galera first.")
-            return WAIT
-        if self.since("galera_primary_since") < 120:
-            self.note("DataGateway is down; giving it 2 minutes after Galera came back.")
-            return WAIT
-        now = self.ops.now()
-        if "dg_kicked_at" not in self.state:
-            ok, _ = self.act("restart the DataGateway pods (skip their CrashLoopBackOff wait)",
-                             lambda: self.ops.ssh(self.cfg["kube_host"],
-                                                  f"sudo kubectl delete pod -l {self.cfg['datagateway_selector']} --wait=false",
-                                                  timeout=60))
-            if ok and not self.dry_run:
-                self.state["dg_kicked_at"] = now
-            return PROGRESS
-        if now - self.state["dg_kicked_at"] < 300:
-            self.note("DataGateway pods restarted; waiting for them to come up.")
-            return WAIT
-        if "proxysql_restarted_at" not in self.state:
-            ok, _ = self.act("restart proxysql (DataGateway still failing 5 min after its pods restarted)",
-                             lambda: self.ops.ssh(self.cfg["proxysql_host"], "sudo systemctl restart proxysql", timeout=120))
-            if ok and not self.dry_run:
-                self.state["proxysql_restarted_at"] = now
-            return PROGRESS
-        if now - self.state["proxysql_restarted_at"] < 300:
-            self.note("proxysql restarted; waiting for DataGateway.")
-            return WAIT
-        self.note(f"DataGateway ({url}) still failing after its pods and proxysql were restarted. "
-                  "Out of automatic fixes -- needs a look (kubectl logs on kube-c-00).")
-        return PROBLEM
 
     # ---- phase 5 ---------------------------------------------------------
     def phase_vault(self):
@@ -863,7 +571,7 @@ class Recovery:
             self._event("Lifted the alert silence: normal alerting resumes for anything still wrong.")
 
     # ---- driving ---------------------------------------------------------
-    PHASES = ("preconditions", "dns", "hypervisors", "nginx", "galera", "kube", "datagateway", "cold_array", "vault")
+    PHASES = ("preconditions", "dns", "hypervisors", "nginx", "cold_array", "vault")
 
     def pass_once(self):
         """One pass over the phases. Returns {phase: status}."""
@@ -880,14 +588,6 @@ class Recovery:
             results["hypervisors"] = self.phase_hypervisors()
         if "nginx" in want:
             results["nginx"] = self.phase_nginx()
-        if "galera" in want:
-            results["galera"] = self.phase_galera()
-        if "kube" in want:
-            results["kube"] = self.phase_kube()
-        if "datagateway" in want:
-            galera_ok = results.get("galera", OK) == OK if not self.only else galera_assess(self.galera_states()) == "primary"
-            # DataGateway's pods need the pod network and DNS as much as the database.
-            results["datagateway"] = self.phase_datagateway(galera_ok and results.get("kube", OK) == OK)
         if "cold_array" in want:
             results["cold_array"] = self.phase_cold_array()
         if "vault" in want:

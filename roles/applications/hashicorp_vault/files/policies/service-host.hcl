@@ -7,9 +7,6 @@ path "kv/metadata/ssl_certs/*" {
 path "kv/data/splunk/*" {
   capabilities = ["read"]
 }
-path "kv/data/k8clusters/*" {
-  capabilities = ["read", "create", "update"]
-}
 path "kv/data/proxmox/*" {
   capabilities = ["read"]
 }
@@ -36,9 +33,6 @@ path "kv/data/monitoring/*" {
 }
 path "kv/data/zammad/*" {
   capabilities = ["read"]
-}
-path "kv/data/percona_cluster/*" {
-  capabilities = ["read", "create", "update"]
 }
 path "kv/data/cameras/*" {
   capabilities = ["read"]

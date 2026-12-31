@@ -16,12 +16,9 @@ spec = importlib.util.spec_from_file_location("fleet_recover", os.path.join(HERE
 fr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fr)
 
-UUID = "b3bd4c7c-9da2-11f1-af8c-82b6d7a62ed3"
-OTHER = "aaaaaaaa-9da2-11f1-af8c-82b6d7a62ed3"
-
 CFG = {
     "ssh_user": "automation", "ssh_key": "/k",
-    "dns_probe_name": "pxdbc1.internal.levantine.io",
+    "dns_probe_name": "dockerhost2.internal.levantine.io",
     "lan_iface": "eth0", "lan_ip": "10.69.69.50",
     "hypervisors": [
         {"name": "3800xt", "address": "10.69.69.40", "mac": "a8:a1:59:37:7d:62"},
@@ -29,15 +26,6 @@ CFG = {
     ],
     "wol_broadcast": "10.69.69.255",
     "vm_start_window": [600, 3600],
-    "galera_nodes": [
-        {"name": "pxdbc1", "address": "pxdbc1", "bootstrap": True},
-        {"name": "pxdbc2", "address": "pxdbc2", "bootstrap": False},
-        {"name": "pxdbc3", "address": "pxdbc3", "bootstrap": False},
-    ],
-    "galera_wait_for_all_seconds": 900,
-    "kube_host": "kube-c-00", "datagateway_selector": "app=datagateway",
-    "datagateway_probe_url": "http://kube-c-00:30080/mousey",
-    "proxysql_host": "proxysql",
     "vault_url": "http://vault:8200",
     "public_dns_probe_name": "registry-1.docker.io",
     "internet_probe_url": "https://1.1.1.1",
@@ -60,21 +48,13 @@ class FakeFleet:
         self.t = 1_000_000.0
         self.hv = {"10.69.69.40": {"up": True, "uptime": 99999, "stopped": []},
                    "10.69.69.41": {"up": True, "uptime": 99999, "stopped": []}}
-        self.db = {n: {"reachable": True, "mysql": "active", "bootstrap": "inactive", "mysqld": "yes",
-                       "pos": (UUID, 28), "port_open": True}
-                   for n in ("pxdbc1", "pxdbc2", "pxdbc3")}
         self.sealed = False
-        self.dg_ok = True
-        self.dg_fixed_by = None  # "pods" | "proxysql" | None
         self.nginx = "active"
         self.dns = True
         self.public_dns = True
         self.internet = True
         self.unbound_restarts = 0
         self.unbound_fixes = True      # does restarting Unbound fix public DNS?
-        self.flannel_ready = True
-        self.coredns_ready = True
-        self.flannel_kicks = 0
         self.ca_quarantined = False
         self.ca_mounted = True
         self.ca_client_mounts = {"immich": 1, "dockerhost1": 2}
@@ -106,58 +86,12 @@ class FakeFleet:
                 return True, ""
             out = [str(h["uptime"])] + [f"STOPPED {i} onboot={o} template=" for i, o in h["stopped"]]
             return True, "\n".join(out)
-        if address in self.db:
-            n = self.db[address]
-            if not n["reachable"]:
-                return False, "timeout"
-            if "pgrep" in command:
-                return True, f"mysql={n['mysql']} bootstrap={n['bootstrap']} mysqld={n['mysqld']}"
-            if "--wsrep-recover" in command:
-                if n["pos"] is None:
-                    return True, f"uuid:    {UUID}\nseqno:   -1"
-                u, s = n["pos"]
-                return True, f"... WSREP: Recovered position: {u}:{s}\nuuid:    {u}\nseqno:   -1"
-            if "grastate.dat" in command and "sed" not in command:
-                return True, f"uuid:    {UUID}\nseqno:   -1"
-            if "mysql@bootstrap" in command and "sed" in command:
-                n["bootstrap"], n["mysqld"] = "active", "yes"
-                return True, ""
-            if "stop mysql@bootstrap && sudo systemctl start mysql" in command:
-                n["bootstrap"], n["mysql"] = "inactive", "active"
-                return True, ""
-            if command == "sudo systemctl start mysql":
-                if any("active" in (m["mysql"], m["bootstrap"]) for m in self.db.values()):
-                    n["mysql"], n["mysqld"] = "active", "yes"
-                    return True, ""
-                return False, "no primary to join"
-            if "systemctl stop" in command:
-                n["mysql"] = n["bootstrap"] = "inactive"
-                n["mysqld"] = "no"
-                return True, ""
-        if address == "kube-c-00" and "kubectl get ds" in command:
-            return True, (f"flannel {1 if self.flannel_ready else 0}/1\n"
-                          f"coredns {2 if self.coredns_ready else 0}/2")
-        if address == "kube-c-00" and "-n kube-flannel" in command and "delete pod" in command:
-            self.flannel_kicks += 1
-            self.flannel_ready = True
-            return True, ""
-        if address == "kube-c-00" and "-n kube-system" in command and "delete pod" in command:
-            self.coredns_ready = True
-            return True, ""
         if address in self.ca_client_mounts:
             if "findmnt" in command:
                 return True, str(self.ca_client_mounts[address])
             if "remote-fs.target" in command:
                 self.ca_client_mounts[address] = {"immich": 1, "dockerhost1": 2}[address]
                 return True, ""
-        if address == "kube-c-00" and "kubectl delete pod" in command:
-            if self.dg_fixed_by == "pods":
-                self.dg_ok = True
-            return True, ""
-        if address == "proxysql" and "restart proxysql" in command:
-            if self.dg_fixed_by == "proxysql":
-                self.dg_ok = True
-            return True, ""
         return False, f"unhandled {address}: {command}"
 
     def local(self, argv, timeout=60):
@@ -183,8 +117,6 @@ class FakeFleet:
             return 200, {"sealed": self.sealed, "initialized": True}
         if url == CFG["internet_probe_url"]:
             return (200, "") if self.internet else (0, "no route")
-        if "mousey" in url:
-            return (200, "ok") if self.dg_ok else (0, "refused")
         if "/api/v1/query" in url:
             return 200, {"data": {"result": []}}
         if url.endswith("/api/v2/silences"):
@@ -210,7 +142,7 @@ class FakeFleet:
         return 404, None
 
     def tcp_open(self, host, port, timeout=3):
-        return self.db.get(host, {}).get("port_open", False)
+        return False
 
     def resolves(self, name):
         if name == CFG["public_dns_probe_name"]:
@@ -241,7 +173,7 @@ class FakeFleet:
     # helpers
     def actions(self):
         return [c for a, c in self.commands if any(k in c for k in
-                ("qm start", "systemctl start", "systemctl restart", "kubectl delete", "sed -i", "reset-failed"))]
+                ("qm start", "systemctl start", "systemctl restart", "reset-failed"))]
 
 
 def make(fleet, **kw):
@@ -252,46 +184,6 @@ def make(fleet, **kw):
     cfg = dict(CFG, zammad_env_file=env)
     fr.DISABLED_FLAG = os.path.join(d, "disabled")
     return fr.Recovery(cfg, fleet, os.path.join(d, "state.json"), log=lambda m: None, **kw), d
-
-
-def all_down(fleet):
-    for n in fleet.db.values():
-        n.update(mysql="failed", bootstrap="inactive", mysqld="no", port_open=False)
-
-
-class PureLogic(unittest.TestCase):
-    def test_parse_position(self):
-        self.assertEqual(fr.parse_position(f"WSREP: Recovered position: {UUID}:28\nuuid: {UUID}\nseqno: -1"), (UUID, 28))
-        self.assertEqual(fr.parse_position(f"uuid:    {UUID}\nseqno:   41"), (UUID, 41))  # clean shutdown
-        self.assertIsNone(fr.parse_position(f"uuid:    {UUID}\nseqno:   -1"))
-        self.assertIsNone(fr.parse_position(""))
-
-    def test_choose_highest(self):
-        node, _ = fr.choose_bootstrap({"pxdbc1": (UUID, 28), "pxdbc2": (UUID, 31), "pxdbc3": (UUID, 30)}, "pxdbc1")
-        self.assertEqual(node, "pxdbc2")
-
-    def test_choose_tie_prefers_bootstrap_node(self):
-        node, _ = fr.choose_bootstrap({"pxdbc1": (UUID, 28), "pxdbc2": (UUID, 28), "pxdbc3": (UUID, 28)}, "pxdbc1")
-        self.assertEqual(node, "pxdbc1")
-        node, _ = fr.choose_bootstrap({"pxdbc1": (UUID, 20), "pxdbc2": (UUID, 28), "pxdbc3": (UUID, 28)}, "pxdbc1")
-        self.assertEqual(node, "pxdbc2")
-
-    def test_choose_majority_uuid_beats_higher_seqno(self):
-        node, _ = fr.choose_bootstrap({"pxdbc1": (UUID, 28), "pxdbc2": (UUID, 27), "pxdbc3": (OTHER, 999)}, "pxdbc1")
-        self.assertEqual(node, "pxdbc1")
-
-    def test_choose_with_missing_and_none(self):
-        self.assertEqual(fr.choose_bootstrap({"pxdbc1": None, "pxdbc2": (UUID, 5)}, "pxdbc1")[0], "pxdbc2")
-        self.assertIsNone(fr.choose_bootstrap({"pxdbc1": None, "pxdbc2": None}, "pxdbc1")[0])
-
-    def test_assess(self):
-        up = {"reachable": True, "mysql": "active", "bootstrap": "inactive"}
-        down = {"reachable": True, "mysql": "failed", "bootstrap": "inactive"}
-        joining = {"reachable": True, "mysql": "activating", "bootstrap": "inactive"}
-        gone = {"reachable": False, "mysql": "", "bootstrap": ""}
-        self.assertEqual(fr.galera_assess({"a": up, "b": down}), "primary")
-        self.assertEqual(fr.galera_assess({"a": down, "b": down, "c": gone}), "down")
-        self.assertEqual(fr.galera_assess({"a": up, "b": joining}), "starting")
 
 
 class Runs(unittest.TestCase):
@@ -335,57 +227,6 @@ class Runs(unittest.TestCase):
         self.assertEqual(f.silences, {})  # lifted while still waiting on Vault
         self.assertNotIn("vault-secrets-backup.service", f.failed_units)  # re-run after unseal
 
-    def test_galera_full_crash_bootstraps_most_advanced(self):
-        f = FakeFleet()
-        all_down(f)
-        f.db["pxdbc1"]["pos"] = (UUID, 28)
-        f.db["pxdbc2"]["pos"] = (UUID, 31)
-        f.db["pxdbc3"]["pos"] = (UUID, 30)
-        rec, _ = make(f)
-        self.assertEqual(rec.run(), 0)
-        acts = f.actions()
-        boot = [i for i, c in enumerate(acts) if "mysql@bootstrap" in c and "sed" in c]
-        self.assertEqual(len(boot), 1)
-        boot_node = [a for a, c in f.commands if "sed -i" in c][0]
-        self.assertEqual(boot_node, "pxdbc2")
-        for n in f.db.values():
-            self.assertEqual((n["mysql"], n["bootstrap"]), ("active", "inactive"))  # moved off bootstrap unit
-        self.assertEqual(f.tickets[1]["state"], "closed")
-
-    def test_galera_waits_for_missing_node_then_bootstraps_without_it(self):
-        f = FakeFleet()
-        all_down(f)
-        f.db["pxdbc3"]["reachable"] = False
-        f.db["pxdbc1"]["pos"] = (UUID, 40)
-        rec, _ = make(f)
-        rec.state = {"run_started_at": f.t}
-        rec.pass_once()
-        self.assertFalse(any("sed -i" in c for _, c in f.commands))  # waits first
-        f.t += 901
-        rec.pass_once()
-        self.assertEqual([a for a, c in f.commands if "sed -i" in c], ["pxdbc1"])
-
-    def test_galera_split_brain_guard(self):
-        f = FakeFleet()
-        all_down(f)
-        f.db["pxdbc2"]["reachable"] = False
-        f.db["pxdbc2"]["port_open"] = True  # SSH gone, but still serving Galera
-        rec, _ = make(f)
-        rec.state = {"run_started_at": f.t}
-        rec.pass_once()
-        f.t += 3600
-        res = rec.pass_once()
-        self.assertEqual(res["galera"], fr.PROBLEM)
-        self.assertFalse(any("sed -i" in c for _, c in f.commands))
-
-    def test_galera_one_node_crashed_rejoins_without_bootstrap(self):
-        f = FakeFleet()
-        f.db["pxdbc3"].update(mysql="failed", mysqld="no")
-        rec, _ = make(f)
-        self.assertEqual(rec.run(), 0)
-        self.assertFalse(any("sed -i" in c or "wsrep-recover" in c for _, c in f.commands))
-        self.assertEqual(f.db["pxdbc3"]["mysql"], "active")
-
     def test_vm_start_only_in_post_boot_window(self):
         for uptime, expect_start in ((300, False), (1200, True), (7200, False)):
             f = FakeFleet()
@@ -409,18 +250,6 @@ class Runs(unittest.TestCase):
         f.t += 60
         rec.pass_once()
         self.assertEqual(len(f.wol), 1)  # not every pass
-
-    def test_datagateway_escalates_pods_then_proxysql(self):
-        f = FakeFleet()
-        f.dg_ok = False
-        f.dg_fixed_by = "proxysql"
-        rec, _ = make(f)
-        self.assertEqual(rec.run(), 0)
-        acts = f.actions()
-        self.assertTrue(any("kubectl delete pod -l app=datagateway" in c for c in acts))
-        self.assertTrue(any("restart proxysql" in c for c in acts))
-        self.assertLess(next(i for i, c in enumerate(acts) if "kubectl" in c),
-                        next(i for i, c in enumerate(acts) if "proxysql" in c))
 
     def test_zammad_down_queues_updates(self):
         f = FakeFleet()
@@ -468,7 +297,7 @@ class Runs(unittest.TestCase):
 
 
 class NewPhases(unittest.TestCase):
-    """dns, kube and cold_array (added 2026-12-29 after two power cycles)."""
+    """dns and cold_array (added 2026-12-29 after two power cycles)."""
 
     def test_unbound_answering_only_local_names_gets_one_restart(self):
         f = FakeFleet()
@@ -494,20 +323,6 @@ class NewPhases(unittest.TestCase):
             f.sleep(60)
         self.assertEqual(f.unbound_restarts, 1)
         self.assertEqual(r.phase_dns(), fr.PROBLEM)
-
-    def test_flannel_completed_gets_its_pods_recreated_before_datagateway(self):
-        f = FakeFleet()
-        f.flannel_ready = f.coredns_ready = False
-        r, _ = make(f)
-        r.run()
-        self.assertEqual(f.flannel_kicks, 1)
-        self.assertTrue(f.flannel_ready and f.coredns_ready)
-
-    def test_healthy_kube_does_nothing(self):
-        f = FakeFleet()
-        r, _ = make(f, dry_run=True)
-        r.run()
-        self.assertEqual(r.planned, [])
 
     def test_quarantined_cold_array_is_never_touched(self):
         f = FakeFleet()

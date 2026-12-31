@@ -21,7 +21,6 @@
       - {repo: livecam, branch: master, policies: [github-ci]}
       - {repo: processMining, branch: master, policies: [github-ci]}
       - {repo: thisper, branch: master, policies: [github-ci]}
-      - {repo: DataGateway, branch: master, policies: [github-ci]}
       - {repo: portfolio, branch: master, policies: [github-ci]}
 
   tasks:

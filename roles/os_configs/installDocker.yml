@@ -3,7 +3,7 @@
 # https://www.digitalocean.com/community/tutorials/how-to-use-ansible-to-install-and-set-up-docker-on-ubuntu-20-04
 
 - name: Install Docker
-  hosts: DockerHosts:service:DataGatewayK8Cluster:Immich
+  hosts: DockerHosts:service:Immich
   become: true
 
   tasks:
@@ -55,10 +55,7 @@
       # that failed on large images) without TLS. Scoped to
       # DockerHosts only -- service itself never needs this (it only
       # ever pushes to its own localhost:5000, which Docker already trusts
-      # as insecure by default), and DataGatewayK8Cluster hosts manage
-      # their own separate daemon.json for their own local registry in
-      # kubernetes_clusters_baseline/setup_k8_baseline.yml -- writing this
-      # file unconditionally here would clobber that.
+      # as insecure by default).
       # registry-mirrors: routes public Docker Hub pulls (registry:latest,
       # jwilder/nginx-proxy) through the pull-through cache on `service`
       # (roles/applications/apt_cache_mirror/) instead of hitting Docker

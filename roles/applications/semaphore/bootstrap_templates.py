@@ -175,13 +175,6 @@ def make_template(name, playbook, arguments=None, survey_vars=None):
     return resp["id"]
 
 
-# --- Deploy DataGateway (was: deploy_datagateway Jenkins job) ---
-make_template(
-    "Deploy DataGateway",
-    "roles/applications/dataGateway/dataGatewayK8Configs.yml",
-    arguments=["-l", "DataGatewayK8Cluster"],
-)
-
 # --- Deploy Container (was: DeployContainer Jenkins job) ---
 container_choices = ["portfolio", "thisper", "real-estate", "booking-movie-ticket",
                       "education-platform", "dental-care", "pet-care", "processmining",

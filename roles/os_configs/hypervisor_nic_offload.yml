@@ -6,7 +6,7 @@
 # Why: on 2026-12-18 and again on 2026-12-20 (01:20-01:28 UTC) fx8200's nic2,
 # the uplink of vmbr1 (the lab LAN, 192.168.1.0/24), hung: the kernel logged
 # "e1000e ... nic2: Detected Hardware Unit Hang" every 4 seconds and every VM
-# on fx8200 (dockerhost2, the Percona cluster, proxysql, kube-c-00, frigate,
+# on fx8200 (dockerhost2, frigate,
 # theia) dropped off the network while still running, so most public sites
 # returned 502. This is a long-standing e1000e driver/hardware bug triggered by
 # TSO. The standard fix is TSO/GSO off; the CPU cost at these speeds is

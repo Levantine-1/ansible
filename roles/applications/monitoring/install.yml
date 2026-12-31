@@ -82,6 +82,7 @@
         - security.json
         - storage.json
         - network.json
+        - portfolio-visits.json
       register: dashboard_files
 
     - name: Create the Loki rules directory

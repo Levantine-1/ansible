@@ -69,37 +69,6 @@ hosts:
       Router/firewall for 192.168.1.0/24. Restarting it cuts the network the
       agent needs to reach anything, including the host it is restarting.
 
-  pxdbc1:
-    fqdn: pxdbc1.internal.levantine.io
-    hypervisor: fx8200
-    vm_id: 108
-    critical: true
-    critical_reason: &percona_reason >-
-      Percona XtraDB cluster node. A restart can trigger a full SST rather than
-      a clean rejoin, and a mistimed one risks split-brain. Cluster recovery is
-      a human decision, not a retry.
-  pxdbc2:
-    fqdn: pxdbc2.internal.levantine.io
-    hypervisor: fx8200
-    vm_id: 109
-    critical: true
-    critical_reason: *percona_reason
-  pxdbc3:
-    fqdn: pxdbc3.internal.levantine.io
-    hypervisor: fx8200
-    vm_id: 110
-    critical: true
-    critical_reason: *percona_reason
-
-  proxysql:
-    fqdn: proxysql.internal.levantine.io
-    hypervisor: fx8200
-    vm_id: 111
-    critical: true
-    critical_reason: >-
-      Sole database entry point for the app fleet. Bouncing it drops every
-      in-flight connection across every app at once.
-
   incident-agent:
     fqdn: incident-agent.internal.levantine.io
     hypervisor: 3800xt
@@ -146,12 +115,6 @@ hosts:
     vm_id: 200
     critical: false
 
-  kube-c-00:
-    fqdn: kube-c-00.internal.levantine.io
-    hypervisor: fx8200
-    vm_id: 112
-    critical: false
-
   vmwarebastion:
     fqdn: vmwarebastion.internal.levantine.io
     hypervisor: 3800xt
@@ -182,4 +145,3 @@ probe_targets:
   "https://clipboard.levantine.io/healthz": {host: dockerhost1, service: clipboard}
   "https://files.levantine.io/healthz": {host: dockerhost1, service: filebrowser}
   "http://frigate.internal.levantine.io:5000/api/version": {host: frigate, service: frigate}
-  "http://kube-c-00.internal.levantine.io:30080/mousey": {host: kube-c-00, service: datagateway}

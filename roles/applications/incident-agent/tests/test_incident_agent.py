@@ -82,7 +82,7 @@ check("dockerhost1 is not critical", not pol["critical"] and pol["known"])
 pol = config.host_policy("incident-agent")
 check("incident-agent excludes itself from triage", pol["self_exclude"])
 
-for critical in ("service", "opnsense", "vault", "pxdbc1", "pxdbc2", "pxdbc3", "proxysql"):
+for critical in ("service", "opnsense", "vault"):
     check(f"{critical} is protected", config.host_policy(critical)["critical"])
 
 
@@ -121,7 +121,7 @@ config.reset_cache()
 
 
 print("\n== remote actions refuse protected hosts ==")
-for host in ("vault", "opnsense", "service", "pxdbc1", "3800xt", "undeclared-host"):
+for host in ("vault", "opnsense", "service", "3800xt", "undeclared-host"):
     try:
         remote.restart_host(host)
         check(f"restart_host({host}) refused", False, "it was NOT refused")
@@ -353,7 +353,7 @@ check("mixed rule-based and LLM-decided labels both count",
 
 print("\n== storm detection ==")
 _storm_ids = []
-for i, h in enumerate(["dockerhost1", "frigate", "theia", "kube-c-00"]):
+for i, h in enumerate(["dockerhost1", "frigate", "theia", "dockerhost2"]):
     sid, _ = store.enqueue(make_alert(f"storm{i}", instance=f"{h}.internal.levantine.io:9100"), 200 + i, str(200 + i), h, None, past)
     _storm_ids.append(sid)
 hosts = store.distinct_hosts_alerting(600)
@@ -1339,9 +1339,9 @@ store.finish(id_hc_old, "test")
 store.finish(id_hc_new, "test")
 
 # No eligible peer at all -- not a child.
-id_hc_lonely, _ = store.enqueue(make_alert("hc0005", alertname="InstanceDown", instance="proxysql.internal.levantine.io:9100"), 404, "404", "proxysql", None, past)
+id_hc_lonely, _ = store.enqueue(make_alert("hc0005", alertname="InstanceDown", instance="vmwarebastion.internal.levantine.io:9100"), 404, "404", "vmwarebastion", None, past)
 lonely_hc_incident = store.claim_next(limit_running=5)
-was_child3 = triage._try_host_cluster_child(lonely_hc_incident, "proxysql", "InstanceDown", _hc_window)
+was_child3 = triage._try_host_cluster_child(lonely_hc_incident, "vmwarebastion", "InstanceDown", _hc_window)
 check("a host with no other recent incidents is never a cluster child", was_child3 is False)
 store.finish(id_hc_lonely, "test")
 

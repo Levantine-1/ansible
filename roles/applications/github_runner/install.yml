@@ -29,9 +29,6 @@
       - name: thisper
         repo: Levantine-1/thisper
         pat_vault_path: github/token/runner-registration
-      - name: DataGateway
-        repo: Levantine-1/DataGateway
-        pat_vault_path: github/token/runner-registration
       - name: processMining
         repo: Levantine-1/processMining
         pat_vault_path: github/token/runner-registration

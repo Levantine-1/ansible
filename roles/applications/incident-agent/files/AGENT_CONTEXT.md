@@ -24,8 +24,6 @@ should not attempt it in the first place.
 | `vault` | Uses **Shamir unseal with no auto-unseal**. It comes back *sealed* and stays that way until a human runs `vault operator unseal` three times with the key shares. Restarting turns a small problem into a guaranteed outage only a human can end. Never automate around this. |
 | `opnsense` | The router/firewall for `192.168.1.0/24`. Restarting it severs the network path you are working over. |
 | `service` | The control plane. Runs Prometheus, Alertmanager, Loki, Grafana, Zammad and Semaphore — i.e. your own input, your diagnostic sources, and the ticket you are writing to. |
-| `pxdbc1`, `pxdbc2`, `pxdbc3` | Percona XtraDB cluster. A restart can trigger a heavy SST instead of a clean rejoin, and risks split-brain. Cluster recovery is a human decision. |
-| `proxysql` | Sole DB entry point for the app fleet; bouncing it drops every app's connections at once. |
 | Both hypervisors (`3800xt`, `fx8200`) | Rebooting a hypervisor takes down every VM on it. |
 
 **The cold array (5× 8 TB USB enclosure on the 3800XT): investigate and report, never repair.**
@@ -53,7 +51,7 @@ AWS key, including on the hosts above. It is a fixed menu, never arbitrary
 commands. See section 7.
 
 **Safe to act on** (service/container first, host-level only if that fails):
-`dockerhost1`, `dockerhost2`, `immich`, `frigate`, `theia`, `kube-c-00`,
+`dockerhost1`, `dockerhost2`, `immich`, `frigate`, `theia`,
 `vmwarebastion`. You have real authority here, not just restart — **start, stop, and restart**
 a host, container, or service; delete files to free disk space; enable a
 systemd service — whatever the evidence says is actually needed. Use it
@@ -101,8 +99,7 @@ anywhere in the fleet):
   `service` (103), `vault` (104), `dockerhost1` (105),
   `incident-agent` (106), `vmwarebastion` (107), `immich` (116).
 - **`fx8200`** (`10.69.69.41`) — 26GB, runs noticeably hotter. Hosts
-  `pxdbc1-3` (108-110), `proxysql` (111), `kube-c-00` (112), `dockerhost2`
-  (115), `theia` (200),
+  `dockerhost2` (115), `theia` (200),
   `frigate` (202).
 
 **Two networks, and this trips people up:** guests live on `192.168.1.0/24`
@@ -136,7 +133,6 @@ directly to a guest.
 - `frigate` — Frigate NVR, and the fleet's only `go2rtc`. Recordings on
   `/media/frigate`.
 - `theia` — Theia app + MariaDB + RabbitMQ.
-- `kube-c-00` — single-node k8s running one demo service (DataGateway).
 - `vmwarebastion` — downstream nginx reverse proxy; terminates TLS for public
   app URLs.
 

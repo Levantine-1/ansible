@@ -37,6 +37,11 @@ limits_config:
     - selector: '{job="journal", unit=~"ssh.service|sshd.service"}'
       priority: 1
       period: 2160h
+    # Portfolio page views (thisper, 2026-12-31; replaced DataGateway's
+    # database). A few hundred lines a year: keep a year of them.
+    - selector: '{container="thisper"}'
+      priority: 1
+      period: 8760h
 
 compactor:
   retention_enabled: true

@@ -75,8 +75,7 @@ rules:
   # host per hypervisor, 2026-12 -- see `docker_host` in the ansible repo's
   # group_vars/DockerHosts).
   # Portfolio/demo apps. Nothing here has a real user or any persistent state
-  # that a container restart endangers -- the databases live elsewhere
-  # (PerconaCluster), which is exactly why these are safe and pxdbc* is not.
+  # that a container restart endangers.
   - alert: ProbeFailed
     host: dockerhost1
     service: livecam

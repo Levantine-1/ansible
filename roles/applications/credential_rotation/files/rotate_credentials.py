@@ -107,18 +107,6 @@ def new_password(n=32):
     return "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(n))
 
 
-def mysql(host, user, password, sql, port=None, tcp_host=None, sudo=False):
-    """Run SQL on `host` over ssh. The password and the SQL (which may hold
-    a new password) travel on stdin -- never on a command line: the remote
-    side reads the option file's three lines, then mysql reads the SQL."""
-    opts = f"[client]\nuser={user}\npassword={password}\n"
-    conn = (f" -h {tcp_host}" if tcp_host else "") + (f" -P {port}" if port else "")
-    remote = ("set -e; f=$(mktemp); trap 'rm -f $f' EXIT; "
-              "for i in 1 2 3; do IFS= read -r l; printf '%s\\n' \"$l\" >> $f; done; "
-              f"{'sudo ' if sudo else ''}mysql --defaults-extra-file=$f -N -B{conn}")
-    return ssh(host, remote, stdin=opts + sql + "\n")
-
-
 def semaphore_run(template, environment):
     """Run a Semaphore template and wait for it (used to redeploy a
     consumer after its credential changed)."""
@@ -215,94 +203,6 @@ class OpnsenseApiKey:
         for kid in old_ids:
             self.call(nauth, f"auth/user/delApiKey/{kid}", {})
         return f"new key ...{nauth[0][-6:]} (removed {len(old_ids)} old)"
-
-
-PXC_NODE = "pxdbc1.internal.levantine.io"
-PXC_PEER = "pxdbc2.internal.levantine.io"
-PROXYSQL = "proxysql.internal.levantine.io"
-
-
-class PerconaRoot:
-    """MySQL root on the Percona cluster (Galera replicates ALTER USER).
-    Used only by Ansible (setup, health checks)."""
-    name, kv_path, interval, stamp = "percona-root", "percona_cluster/pxc-cluster", 90, "rotated_at"
-
-    def current(self):
-        return kv_read(self.kv_path)
-
-    def rotate(self):
-        old, new = self.current()["root_password"], new_password()
-        mysql(PXC_NODE, "root", old, f"ALTER USER 'root'@'%' IDENTIFIED BY '{new}'; "
-                                     f"ALTER USER 'root'@'localhost' IDENTIFIED BY '{new}';", sudo=True)
-        assert mysql(PXC_PEER, "root", new, "SELECT 1;", sudo=True).strip() == "1"
-        kv_update(self.kv_path, {"root_password": new}, self.stamp)
-        return "root@% and root@localhost changed, login on a second node OK"
-
-
-class ProxysqlField:
-    """Base for the three ProxySQL-related secrets in percona_cluster/proxy_sql
-    (fields admin_password, proxysql, sbuser); each has its own stamp."""
-    kv_path, interval = "percona_cluster/proxy_sql", 90
-
-    def current(self):
-        return kv_read(self.kv_path)
-
-    def admin(self, sql, pw=None):
-        return mysql(PROXYSQL, "admin", pw or self.current()["admin_password"], sql, port=6032, tcp_host="127.0.0.1")
-
-
-class ProxysqlAdmin(ProxysqlField):
-    """ProxySQL's own admin interface (127.0.0.1:6032 on the proxysql VM)."""
-    name, stamp = "proxysql-admin", "admin_password_rotated_at"
-
-    def rotate(self):
-        old, new = self.current()["admin_password"], new_password()
-        creds = self.admin("SELECT variable_value FROM global_variables WHERE variable_name='admin-admin_credentials';").strip()
-        parts = [f"admin:{new}" if c.split(":")[0] == "admin" else c for c in creds.split(";")]
-        self.admin(f"UPDATE global_variables SET variable_value='{';'.join(parts)}' "
-                   "WHERE variable_name='admin-admin_credentials'; LOAD ADMIN VARIABLES TO RUNTIME; SAVE ADMIN VARIABLES TO DISK;", old)
-        assert self.admin("SELECT 1;", new).strip() == "1"
-        kv_update(self.kv_path, {"admin_password": new}, self.stamp)
-        return "admin credentials changed, login OK"
-
-
-class ProxysqlMonitor(ProxysqlField):
-    """The `proxysql` monitor user: a MySQL account ProxySQL health-checks
-    the nodes with, also stored in ProxySQL's mysql-monitor_password."""
-    name, stamp = "proxysql-monitor", "proxysql_rotated_at"
-
-    def rotate(self):
-        new = new_password()
-        root = kv_read("percona_cluster/pxc-cluster")["root_password"]
-        mysql(PXC_NODE, "root", root, f"ALTER USER 'proxysql'@'%' IDENTIFIED BY '{new}';", sudo=True)
-        self.admin(f"UPDATE global_variables SET variable_value='{new}' WHERE variable_name='mysql-monitor_password'; "
-                   "LOAD MYSQL VARIABLES TO RUNTIME; SAVE MYSQL VARIABLES TO DISK;")
-        kv_update(self.kv_path, {"proxysql": new}, self.stamp)
-        time.sleep(20)  # let the monitor reconnect with the new password
-        errs = self.admin("SELECT count(*) FROM monitor.mysql_server_connect_log "
-                          "WHERE connect_error IS NOT NULL AND time_start_us > (strftime('%s','now')-15)*1000000;").strip()
-        assert errs == "0", f"monitor connect errors after the change: {errs}"
-        return "monitor user changed in MySQL and ProxySQL, no connect errors"
-
-
-class DatagatewayDbUser(ProxysqlField):
-    """`sbuser`, DataGateway's database account. It lives in three places:
-    the MySQL account, ProxySQL's mysql_users (frontend and backend), and
-    the DataGateway pods (from Vault at deploy). So: change MySQL and
-    ProxySQL, store it, then redeploy DataGateway through Semaphore. New
-    connections can fail for the minute the pods take to restart."""
-    name, stamp = "datagateway-db-user", "sbuser_rotated_at"
-
-    def rotate(self):
-        new = new_password()
-        root = kv_read("percona_cluster/pxc-cluster")["root_password"]
-        mysql(PXC_NODE, "root", root, f"ALTER USER 'sbuser'@'%' IDENTIFIED BY '{new}';", sudo=True)
-        self.admin(f"UPDATE mysql_users SET password='{new}' WHERE username='sbuser'; "
-                   "LOAD MYSQL USERS TO RUNTIME; SAVE MYSQL USERS TO DISK;")
-        kv_update(self.kv_path, {"sbuser": new}, self.stamp)
-        assert mysql(PROXYSQL, "sbuser", new, "SELECT 1;", port=6033, tcp_host="127.0.0.1").strip() == "1"
-        task = semaphore_run("Deploy DataGateway", {})
-        return f"sbuser changed in MySQL + ProxySQL, login through ProxySQL OK, DataGateway redeployed (Semaphore task {task})"
 
 
 SEMAPHORE = "http://127.0.0.1:13000"
@@ -463,10 +363,6 @@ HANDLERS = [
     ProxmoxToken("proxmox-token-3800xt", "10.69.69.40", "proxmox/api_token", env_file=PROXMOX_ENV),
     ProxmoxToken("proxmox-token-fx8200", "10.69.69.41", "proxmox/host2/api_token"),
     OpnsenseApiKey(),
-    PerconaRoot(),
-    ProxysqlAdmin(),
-    ProxysqlMonitor(),
-    DatagatewayDbUser(),
     SemaphoreAdmin(),
     SemaphoreCiToken(),
     GrafanaAdmin(),

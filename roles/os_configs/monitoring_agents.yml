@@ -13,7 +13,7 @@
 # interface whatever the security group says. Prometheus scrapes it over the
 # tunnel (prometheus.yml.j2, job node_exporter_bastion).
 - name: Deploy node_exporter (host metrics agent)
-  hosts: BastionHosts:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
+  hosts: BastionHosts:Theia:DockerHosts:Vault:service:ProxmoxHosts:Frigate:IncidentAgent:Immich
   become: yes
 
   vars:
@@ -113,7 +113,7 @@
         state: started
 
 - name: Deploy cAdvisor (container/cgroup metrics agent)
-  hosts: BastionHosts:!bastion.prod.levantine.io:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
+  hosts: BastionHosts:!bastion.prod.levantine.io:Theia:DockerHosts:Vault:service:ProxmoxHosts:Frigate:IncidentAgent:Immich
   become: yes
 
   vars:
@@ -192,7 +192,7 @@
   # only record of who is knocking. It pushes to Loki over WireGuard
   # (promtail_loki_url in the inventory). The bastion still runs no
   # node_exporter or cAdvisor, to spare its 512 MB of RAM.
-  hosts: BastionHosts:Theia:DockerHosts:Vault:service:PerconaCluster:ProxySQL:DataGatewayK8Cluster:ProxmoxHosts:Frigate:IncidentAgent:Immich
+  hosts: BastionHosts:Theia:DockerHosts:Vault:service:ProxmoxHosts:Frigate:IncidentAgent:Immich
   become: yes
 
   vars:
