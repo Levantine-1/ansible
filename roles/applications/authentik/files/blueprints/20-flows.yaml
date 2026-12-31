@@ -1126,5 +1126,20 @@ entries:
     attrs:
       default: true
       branding_title: Levantine Home
+      # The sign-in page's built-in "Need an account? Sign up." can't be
+      # reworded in settings; this swaps the text (the link itself, to the
+      # code page, is the identification stage's enrollment_flow). The whole
+      # sentence becomes the link.
+      branding_custom_css: |
+        .pf-c-login__main-footer-band-item:has(> a[data-ouia-component-id="enroll"]) {
+          font-size: 0;
+        }
+        a[data-ouia-component-id="enroll"] {
+          font-size: 0;
+        }
+        a[data-ouia-component-id="enroll"]::after {
+          content: "Need an account, or have an invite or guest code? Tap here.";
+          font-size: 0.95rem;
+        }
       flow_authentication: !KeyOf flow-login
       flow_recovery: !KeyOf flow-recovery
