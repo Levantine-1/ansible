@@ -32,18 +32,7 @@ entries:
   # admins from the request flow instead (20-flows.yaml,
   # levantine-mark-request-verified); invites and guest codes are made by an
   # admin and need no alert.
-  - model: authentik_events.notificationrule
-    state: absent
-    identifiers:
-      name: levantine-new-signup
-  - model: authentik_policies_expression.expressionpolicy
-    state: absent
-    identifiers:
-      name: levantine-new-person
-  - model: authentik_policies_event_matcher.eventmatcherpolicy
-    state: absent
-    identifiers:
-      name: levantine-user-created
+  # (The old levantine-new-signup rule and its policies were deleted by hand.)
 
   - model: authentik_policies_expression.expressionpolicy
     id: admins-changed

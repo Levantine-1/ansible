@@ -215,7 +215,7 @@
 
     # --- run ------------------------------------------------------------------
     # `up -d` recreates only what changed: a new email.env restarts the
-    # worker alone, so the sign-in pages stay up during a key rotation.
+    # worker and the server (both load it; a few seconds of sign-in downtime once a month).
     - name: Start Authentik
       command: docker compose up -d --remove-orphans
       args:
