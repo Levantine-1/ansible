@@ -27,9 +27,10 @@ server {
 
     # Short links for onboarding (same as the edge route's short_links).
     # /code: one box for invite and guest codes (/join and /guest: older names).
-    location = /code    { return 302 /if/flow/levantine-guest/; }
-    location = /join    { return 302 /if/flow/levantine-guest/; }
-    location = /guest   { return 302 /if/flow/levantine-guest/; }
+    # ?c=CODE is passed on: it fills the box in (code links, ak-onboard).
+    location = /code    { return 302 /if/flow/levantine-guest/$is_args$args; }
+    location = /join    { return 302 /if/flow/levantine-guest/$is_args$args; }
+    location = /guest   { return 302 /if/flow/levantine-guest/$is_args$args; }
     location = /request { return 302 /if/flow/levantine-request/; }
 
     location / {

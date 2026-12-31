@@ -97,6 +97,10 @@ def new_code():
     return raw, f"{raw[:3]}-{raw[3:]}"
 
 
+def code_link(shown):
+    return f"{AK_URL}/code?c={shown}"
+
+
 def code_hash(code):
     norm = "".join(c for c in code.lower() if c.isalnum())
     return hashlib.sha256(norm.encode()).hexdigest()
@@ -182,9 +186,8 @@ def act_invite_code(f):
         "name": raw.lower(), "expires": expires, "single_use": True,
         "flow": flow_pk("levantine-enrollment"),
         "fixed_data": {"attributes.invite_group": group}})
-    link = f"{AK_URL}/code"
     return (f"Invite code <span class=code>{shown}</span> ({group}, {days} day{'s' if days != 1 else ''}, one person). "
-            f"They go to <b>{link}</b> and type it in.")
+            f"Send them the link <b>{code_link(shown)}</b>, or the code to type in at <b>{AK_URL}/code</b>.")
 
 
 def act_guest_code(f):
@@ -199,8 +202,8 @@ def act_guest_code(f):
         "attributes": {"guest_code_hash": code_hash(raw), "guest_code": shown,
                        "guest_expires": expires.isoformat(), "guest_label": label}})
     return (f"Guest code <span class=code>{shown}</span> for {html.escape(label)}: works until "
-            f"{when(expires.isoformat())}, on the first network that uses it. They go to "
-            f"<b>{AK_URL}/code</b>.")
+            f"{when(expires.isoformat())}, on the first network that uses it. Send them the link "
+            f"<b>{code_link(shown)}</b>, or the code to type in at <b>{AK_URL}/code</b>.")
 
 
 def act_revoke_guest(f):
@@ -291,7 +294,7 @@ def page(result_html=""):
         out.append("<table><tr><th>Code</th><th>Group</th><th>Expires</th><th></th></tr>")
         for i in codes:
             n = i["name"].upper()
-            out.append(f"<tr><td><span class=code>{n[:3]}-{n[3:]}</span></td>"
+            out.append(f"<tr><td><span class=code>{n[:3]}-{n[3:]}</span><br><span class=muted>{code_link(n[:3] + '-' + n[3:])}</span></td>"
                        f"<td>{html.escape(str((i.get('fixed_data') or {}).get('attributes.invite_group', 'family')))}</td>"
                        f"<td>{when(i.get('expires'))}</td><td>{button('revoke-code', i['pk'], 'Revoke', 'ghost')}</td></tr>")
         out.append("</table>")
@@ -308,7 +311,9 @@ def page(result_html=""):
         out.append("<table><tr><th>Code</th><th>For</th><th>Until</th><th>Network</th><th></th></tr>")
         for u in guests:
             a = u["attributes"]
-            out.append(f"<tr><td><span class=code>{html.escape(a.get('guest_code', '(hidden)'))}</span></td>"
+            gc = a.get("guest_code", "")
+            out.append(f"<tr><td><span class=code>{html.escape(gc or '(hidden)')}</span>"
+                       + (f"<br><span class=muted>{html.escape(code_link(gc))}</span>" if gc else "") + "</td>"
                        f"<td>{html.escape(a.get('guest_label', u['name']))}</td><td>{when(a.get('guest_expires'))}</td>"
                        f"<td>{html.escape(a.get('guest_ip') or 'not used yet')}</td>"
                        f"<td>{button('revoke-guest', u['pk'], 'Revoke', 'ghost', 'End this guest code now?')}</td></tr>")

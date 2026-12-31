@@ -148,7 +148,7 @@ server {
   }
 {% else %}
 {% for path, target in (r.short_links | default({})) | dictsort %}
-  location = {{ path }} { return 302 {{ target }}; }
+  location = {{ path }} { return 302 {{ target }}$is_args$args; }
 {% endfor %}
 
   location / {
